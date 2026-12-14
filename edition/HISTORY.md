@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r126. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r127. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| r127 | Changed equipped neck healing to hold-to-use. Reoriented the kit on the left palm and the syringe across the curled fingers. Constrained thumb poses and tracked the plunger with the thumb pad. Rebuilt liquid geometry and glass ordering. Replaced the can recording and added distinct stopper, metal crown and twist-cap sounds. |
 | r126 | Added two-cycle handling and distinct press and release pulses. Adjusted grips across the catalogue and added device finger targets, injector feedback, a can crack and 94 liquid volumes. |
 | r125 | Carried items drop on grip release after a fresh squeeze. The pickup grip keeps the item in hand. Caps still fall on trigger release. Strengthened item cues for proximity, pickup, opening, use and release. |
 | r124 | Added per-hand trigger edges, grip toggles, contact cues, palm and fingertip checks, independent medkit and syringe handling, and one-shot feedback for each interaction zone. Included VRConsume in the main patch. |

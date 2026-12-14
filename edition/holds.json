@@ -2675,16 +2675,16 @@
     "id": 226,
     "mesh": "rx_health_booster.mesh",
     "name": "Health Booster",
-    "hold": "Pack",
+    "hold": "Kit",
     "centre_mm": [
-      -22.0,
+      0.0,
       10.0,
-      61.0
+      76.0
     ],
     "half_mm": [
-      26.0,
-      10.0,
-      46.0
+      52.0,
+      10.5,
+      76.0
     ]
   },
   {
