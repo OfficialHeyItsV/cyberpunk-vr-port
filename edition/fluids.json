@@ -544,8 +544,8 @@
   },
   "107": {
     "integrated": true,
-    "rgb": "411e0b",
-    "solid": false,
+    "rgb": "39170d",
+    "solid": true,
     "stages": [
       "sealed_107_0.mesh",
       "sealed_107_1.mesh",

@@ -56,7 +56,7 @@ Each license below applies to its photograph and the adapted texture from that p
 
 ## Release materials
 
-The public pack uses new procedural colour textures for the fried fish, chips and salmon. These replace the photographic test samples. The drink materials resolve 40 texture references through the game's depot. The original mod archives are separate dependencies. Classic Drinks 1.3 supplied can and cup studies and Improved Bottles and Tableware 0.2 supplied bottle and glass references. The game icons informed packaging proportions, colour and typography. The new geometry, textures and scripts are for this mod. Existing third-party credits and individual asset licenses still apply.
+The public pack uses new procedural colour textures for the fried fish, chips and salmon. These replace the photographic test samples. The packager copies 37 can and cup maps and two bottle atlases into a private archive from the user’s local sources. The remaining stock bottle atlas comes from the game. The original mod archives are separate dependencies. Classic Drinks 1.3 supplied can and cup studies and Improved Bottles and Tableware 0.2 supplied bottle and glass references. The game icons informed packaging proportions, colour and typography. The new geometry, textures and scripts are for this mod. Existing third-party credits and individual asset licenses still apply.
 
 ## Opening audio
 

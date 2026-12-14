@@ -1348,11 +1348,17 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             // CON-09: a bar taken again with a bite out of it: its bitten end where the mouth will be, past the thumb
             (lp, lq) = con::turned((lp, lq), t.centre, flip);
         }
-        let hole = h.model.spout.and_then(|a| palm(side).and_then(|p| con::spout_turn(t.hold, f64::from(a), lq, &p)));
-        if let Some(yaw) = hole.filter(|_|fit.is_none()) {
-            // CON-11: a can's opening, a cup's straw, a carton's cap: turned about its own axis to lie over the thumb
-            (lp, lq) = con::turned((lp, lq), t.centre, yaw);
-            cvr_host::vlog!("[Consume] the drinking hole turned {:.0} degrees to lie over the thumb of the {} hand (CON-11) (from Rust)\n", yaw.to_degrees(), SIDE[side]);
+        // Settle the opening once per grasp. It must then stay fixed to the
+        // hand while the player turns the container, inspects it or takes a sip.
+        if let Some(spout) = h.model.spout.filter(|_| t.hold == con::UP) {
+            let target = slot_pose(pl, side).zip(mouth_world()).map(|((pos, rot), mouth)| {
+                let rel = sub(mouth, add(pos, qrot(rot, sp_)));
+                qrot([-rot[0], -rot[1], -rot[2], rot[3]], rel)
+            });
+            if let Some(yaw) = drink_facing(h.model, f64::from(spout), lq, target, palm(side)) {
+                (lp, lq) = con::turned((lp, lq), t.centre, yaw);
+                cvr_host::vlog!("[Consume] the drinking hole turned {:.0} degrees toward the player in the {} hand (CON-11) (from Rust)\n", yaw.to_degrees(), SIDE[side]);
+            }
         }
         let on = prop_attach(&mut h.glass, pl, side, lp, lq) & h.liquid.as_mut().is_none_or(|l| prop_attach(l, pl, side, lp, lq));
         if !on {
@@ -1856,10 +1862,44 @@ fn fixed_side(model:&Model)->Option<usize> {
 fn touch_point(a:Accessory)->V3 {
     if matches!(a.kind, AccessKind::Fish|AccessKind::Beans) && !(a.bits==28 && a.min[0]>0.0) { [0.0,0.0,-0.005] } else { mul(add(a.min,a.max),0.5) }
 }
+// The fitted fingers own the centre and the long axis. Rotate only about
+// that axis. Project the mouth vector onto the cross-section in model space.
+// When the hand is almost directly below the mouth, use the wrist direction.
+fn drink_facing(model: &Model, spout: f64, q: Q, target: Option<V3>, palm: Option<con::Palm>) -> Option<f64> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let angle = target.and_then(|delta| {
+        let v = qrot([-q[0], -q[1], -q[2], q[3]], delta);
+        let radial = v[0].hypot(v[1]);
+        if !radial.is_finite() || radial < 0.08 || radial < 0.35 * v[2].abs() {
+            return None;
+        }
+        Some((v[1].atan2(v[0]) - spout + PI).rem_euclid(TAU) - PI)
+    }).or_else(|| con::spout_turn(con::UP, spout, q, &palm?))?;
+    // Keep flats seated on fingers. Circular sleeves can turn freely.
+    let step = match pose_number(model) {
+        64 | 66 | 78 | 79 | 115 | 116 | 151 | 156 => FRAC_PI_2,
+        102 | 152 | 155 | 209 | 212 | 213 => PI,
+        _ => return Some(angle),
+    };
+    Some((angle / step).round() * step)
+}
+
 // The usable end is not the nearest corner of a packet. Measure in the same frame
 // as the hand's packed model, including the retreating edge of a bitten cake.
 fn snack_point(model:&Model,bites:u8)->Option<V3> {
     match pose_number(model) {
+        // Match the exposed hole, including the offset screw neck on the fuel can.
+        72 | 74 | 169 => return Some([-0.020, 0.0, 0.191]),
+        73 => return Some([-0.020, 0.0, 0.166]),
+        100 | 159 | 192 => return Some([-0.018, 0.0, 0.194]),
+        113 | 121..=124 | 158 | 161 | 162 | 164..=166 | 170 | 171 =>
+            return Some([-0.014, 0.0, 0.137]),
+        119 | 120 => return Some([-0.014, 0.0, 0.184]),
+        167 | 168 => return Some([-0.017, 0.0, 0.192]),
+        75..=77 => return Some([-0.034, 0.0, 0.145]),
+        112 | 114 | 117 => return Some([-0.032, 0.0, 0.135]),
+        160 => return Some([-0.037, 0.0, 0.165]),
+        111 => return Some([0.0, 0.064, 0.257]),
         59 => return Some([-0.0319752, 0.0010600, -0.0031324]),
         163 => return Some([0.0503000, 0.0000000, -0.1320000]),
         172 => return Some([0.0663500, 0.0000000, -0.1514000]),
