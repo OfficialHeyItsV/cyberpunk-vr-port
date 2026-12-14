@@ -925,3 +925,53 @@ fn eat_detached_portion(s:&mut State){
   }
  }
 }
+
+#[test]fn fitted_drinks_face_the_player_in_either_hand_and_retain_the_grasp(){
+ let mut cans=0;
+ let mut vessels=0;
+ for model in data::MODELS.iter().filter(|m|m.spout.is_some() && (59..217).contains(&pose_number(m))) {
+  let id=pose_number(model);
+  if id==111 { continue; } // The fuel can seats on the handle, with an offset opening.
+  let can=accessory(model).is_some_and(|a|a.kind==AccessKind::Tab);
+  if can {cans+=1;}
+  vessels+=1;
+  let spout=f64::from(model.spout.unwrap());
+  for side in 0..2 {
+   let mut p=palm(side).unwrap();
+   p.n=[if side==0 {1.}else{-1.},0.,0.];
+   for stage in 0..=3 {
+    let mut t=catalogue_take(model,&p).unwrap();
+    assert_eq!(t.hold,con::UP,"{id}");
+    let fit=hand_fit(model,0,stage).unwrap();
+    let (centre,q)=fit.place(&p,side,&mut t).unwrap();
+    let local=con::origin(centre,q,t.centre);
+    for n in 0..24 {
+     let a=n as f64*std::f64::consts::TAU/24.;
+     let dir=[a.cos(),a.sin(),0.];
+     let v=[0.32*dir[0],0.32*dir[1],0.25];
+     let yaw=drink_facing(model,spout,q,Some(v),Some(p)).unwrap();
+     let (at,rot)=con::turned(local,t.centre,yaw);
+     assert!(super::belt::dist(centre,add(at,qrot(rot,t.centre)))<1e-6);
+     assert!(super::belt::dist(qrot(q,[0.,0.,1.]),qrot(rot,[0.,0.,1.]))<1e-6);
+     let front=qrot(rot,[spout.cos(),spout.sin(),0.]);
+     let limit=match id {
+      64|66|78|79|115|116|151|156=>0.7070,
+      102|152|155|209|212|213=>-1e-5,
+      _=>0.99999
+     };
+     assert!(sp::dot(front,dir)>=limit,"{id} {side} {n}");
+     if can || matches!(id,75..=77|112|114|117|160) {
+      let mut tip=snack_point(model,stage).unwrap();
+      assert!(tip[2]>0.12 && tip[0] < -0.01);
+      tip[2]=0.;
+      assert!(sp::dot(qrot(rot,sp::norm(tip)),dir)>0.99999);
+     }
+    }
+    let fallback=drink_facing(model,spout,q,None,Some(p)).unwrap();
+    assert_eq!(Some(fallback),drink_facing(model,spout,q,Some([0.,0.,0.5]),Some(p)));
+   }
+  }
+ }
+ assert_eq!(cans,24);
+ assert_eq!(vessels,72);
+}

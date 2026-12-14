@@ -208,3 +208,6 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-45 | r133 | Remove Hot Roddy’s cap, or tear the SOOP and SynthSnack tabs. Check the direction and position of the exposed spout for each sip. |
 | CON-46 | r133 | Play the health monitor effect and the game’s inhaler sound after successful Black Lace, AssKick and Oxy Booster use. |
 | CON-47 | r133 | Draw a supported world item with Eat, Drink or Consume. Spend a unit on first use. Keep ordinary pickup intact. |
+| CON-48 | r134 | Build and verify the private texture archive for 21 cans, three coffee cups and eight bottle labels. |
+| CON-49 | r134 | Face the opening toward the player when grasping a drink. Align the sleeve print with the can tab and add sip lids for Matapang and Coffee. |
+| CON-50 | r134 | Use translucent amber bottle glass and a dark brown wet surface for all three 21st Stout volumes. |

@@ -1,8 +1,10 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**r133** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
+**r134** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
 
 Choose **Eat**, **Drink** or **Consume** on a supported world item to put it in hand just like a wheel selection. The first accepted bite or sip spends one unit. The remaining food or drink stays with the object. Of the [169 named item records](edition/world-records.tsv), 155 use the VR designs in the world and 14 retain their original world appearances. The wheel still supplies the interactive models for all 169. Tear open bars and burritos with the opposite trigger. Shwabshwab pouches contain three termite gummies. [Opening and bite sounds](edition/README.md#opening-and-bite-sounds) follow each closure and accepted chip bite.
+
+The port sets the drinking opening and front label toward you when you take a drink. Round containers turn about their grip axis. Shaped bottles keep their flats against the hand. [Build the private texture archive](edition/README.md#build-an-mo2-package) from your local drink packs.
 
 Pass a consumable to your free hand with grip, set it down and pick it up again. Use trigger to take the kit syringe. The [hand poses](edition/poses.json) cover both hands and the [liquids](edition/fluids.json) follow the tilt of each vessel at each sip stage.
 

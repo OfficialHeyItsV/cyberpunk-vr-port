@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 from world_items import make_world
 from held_surfaces import make_hands
+from drink_maps import classic_archive, pack_drink_maps, tableware_archive
 
 ROOT = Path(__file__).resolve().parent
 DLL = "cyberpunkvrport/cyberpunkvrport.dll"
@@ -69,9 +70,13 @@ def main():
     p.add_argument("--wk", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path, help="New output directory")
     p.add_argument("--mods", type=Path, help="Read-only MO2 mods directory")
+    p.add_argument("--classic-drinks", type=Path, help="Classic Drinks 1.3 .archive if outside the MO2 mods folder")
+    p.add_argument("--tableware", type=Path, help="Improved Bottles and Tableware 0.2 .archive")
     p.add_argument("--addon", action="append", default=[], help="Optional patch name from addons.json, or all")
     p.add_argument("--dll", type=Path, help="Use a locally built DLL in place of the included build")
     args = p.parse_args()
+    classic = classic_archive(args.classic_drinks, args.mods)
+    tableware = tableware_archive(args.tableware, args.mods)
     game = args.game.resolve()
     tool = args.wk.resolve(strict=True)
     exe = game / "bin/x64/Cyberpunk2077.exe"
@@ -114,6 +119,7 @@ def main():
         if not (core / CELLAR).is_file():
             raise SystemExit("WolvenKit did not produce the item archive")
         print("Items", sha(core / CELLAR), flush=True)
+        pack_drink_maps(tool, classic, tableware, tmp, core, wk, require)
         make_world(tool, game, tmp, core, wk, require)
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)

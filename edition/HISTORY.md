@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r133. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r134. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| r134 | Bundle locally verified drink maps, align openings and labels on pickup, add two sip lids and separate 21st Stout’s dark beer from its amber glass. Check the installed archives against the active profile. |
 | r133 | Route world Eat, Drink and Consume choices through the wheel’s physical handoff. Add a removable angled coffee cap, tearable SOOP and SynthSnack tabs and directional sip checks. Add healing feedback to the three inhaled medications. |
 | r132 | Give 40 tearable packages a tear sound, five metal crowns a bottle-opening sound and 21 caps and lids a short pop. Use the first crunch for each accepted pepper chip. Keep can tabs and fitted stoppers unchanged. |
 | r131 | Add three Shwabshwab and three Burrito XXL packages with left-hand support and right-trigger opening. Use 155 VR world appearances and keep 14 original. Add reverse faces to opaque surfaces, connect the split hot dog rolls, center the Pitorro gauge, adjust Pingo Pálido and redraw Baalbek, Capacity Booster, RAM Jolt and Stamina Booster. Darken Kopi Kadal coffee. Synchronize Trailerbrew grain with the liquid surface. |
