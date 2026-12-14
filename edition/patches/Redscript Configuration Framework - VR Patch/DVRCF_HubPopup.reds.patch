@@ -1,0 +1,243 @@
+diff --git a/original/r6/scripts/RedscriptConfigFramework/DVRCF_HubPopup.reds b/changed/r6/scripts/RedscriptConfigFramework/DVRCF_HubPopup.reds
+index 923c321..c2da2bd 100644
+--- a/original/r6/scripts/RedscriptConfigFramework/DVRCF_HubPopup.reds
++++ b/changed/r6/scripts/RedscriptConfigFramework/DVRCF_HubPopup.reds
+@@ -5,7 +5,6 @@ import RedFunctions.*
+ import RedFunctions.Api0_14_2.*
+ import RedFunctions.Json.*
+ 
+-// DVRCF Hub Popup - Codeware popup, two swappable views (mod picker + a mod's config). (ﾉ◕ヮ◕)ﾉ*:･ﾟ✧
+ 
+ public func DVRCF_DrawFrame(content: ref<inkCompoundWidget>) -> Void {
+   let bg: ref<inkImage> = new inkImage();
+@@ -214,6 +213,12 @@ public class DVRCF_HubPopup extends InGamePopup {
+   private let m_rowWidth0: Float;
+   private let m_contentH0: Float;
+   private let m_createScale: Float;
++  private let m_vrProbe: wref<inkCanvas>;
++  private let m_vrWindowProbe: wref<inkCanvas>;
++  private let m_vrTries: Int32;
++  private let m_vrFitDone: Bool;
++  private let m_vrDone: Bool;
++  private let m_vrUppLogged: Vector2;
+ 
+   private let m_gi: GameInstance;
+   private let m_host: wref<inkVerticalPanel>;
+@@ -452,6 +457,141 @@ public class DVRCF_HubPopup extends InGamePopup {
+     return true;
+   }
+ 
++
++  private func VRPatchSquare(parent: wref<inkCompoundWidget>, name: CName, side: Float) -> wref<inkCanvas> {
++    let square: ref<inkCanvas> = new inkCanvas();
++    square.SetName(name);
++    square.SetAnchor(inkEAnchor.TopLeft);
++    square.SetAnchorPoint(0.0, 0.0);
++    square.SetSize(side, side);
++    square.SetInteractive(false);
++    square.Reparent(parent);
++    return square;
++  }
++
++  private func VRPatchTick() -> Void {
++    if this.m_vrDone || this.m_isClosed {
++      return;
++    }
++    let root: ref<inkCompoundWidget> = this.GetRootCompoundWidget();
++    if !IsDefined(root) {
++      return;
++    }
++    if this.m_vrTries == 0 {
++      this.m_vrTries = 1;
++      this.m_vrProbe = this.VRPatchSquare(root, n"RCFVRPatchProbe", 1000.0);
++      if this.m_pregame && IsDefined(this.m_pregameWrapper) {
++        this.m_vrWindowProbe = this.VRPatchSquare(this.m_pregameWrapper, n"RCFVRPatchWindowProbe", 400.0);
++      } else {
++        this.m_vrFitDone = true;
++      }
++      return;
++    }
++    this.m_vrTries += 1;
++    if !this.m_vrFitDone {
++      this.VRPatchFit(root);
++    }
++    let pp: RectF;
++    if IsDefined(this.m_vrProbe) {
++      pp = GetScreenPosition(this.m_vrProbe);
++    }
++    let pw: Float = pp.Right - pp.Left;
++    let ph: Float = pp.Bottom - pp.Top;
++    if this.m_vrFitDone && pw >= 1.0 && ph >= 1.0 {
++      this.m_vrDone = true;
++      return;
++    }
++    if this.m_vrTries > 100 {
++      this.m_vrDone = true;
++      if RCFVRDebugOn() {
++      ModLog(n"RCFVRPatch", "RCF-01 RCF-02: not everything was on screen within 100 ticks (the root's square "
++        + FloatToStringPrec(pw, 1) + " x " + FloatToStringPrec(ph, 1) + " px, the menu fit "
++        + (this.m_vrFitDone ? "done or not needed" : "not done") + "): where nothing was measured the mod's own "
++        + "scale and factors stay");
++      }
++      if !this.m_vrFitDone {
++        this.m_vrFitDone = true;
++        if IsDefined(this.m_vrWindowProbe) && IsDefined(this.m_pregameWrapper) {
++          this.m_pregameWrapper.RemoveChild(this.m_vrWindowProbe);
++        }
++      }
++    }
++  }
++
++  private func VRPatchFit(root: ref<inkCompoundWidget>) -> Void {
++    if !IsDefined(this.m_vrWindowProbe) || !IsDefined(this.m_pregameWrapper) {
++      this.m_vrFitDone = true;
++      return;
++    }
++    let qp: RectF = GetScreenPosition(this.m_vrWindowProbe);
++    let wp: RectF = GetScreenPosition(this.m_pregameWrapper);
++    let qw: Float = qp.Right - qp.Left;
++    let qh: Float = qp.Bottom - qp.Top;
++    let ww: Float = wp.Right - wp.Left;
++    let wh: Float = wp.Bottom - wp.Top;
++    if qw < 1.0 || qh < 1.0 || ww < 10.0 || wh < 10.0 {
++      return;
++    }
++    this.m_vrFitDone = true;
++    this.m_pregameWrapper.RemoveChild(this.m_vrWindowProbe);
++    let w: Float = ww * 400.0 / qw;
++    let h: Float = wh * 400.0 / qh;
++    let s: Float = MinF(w / 3840.0, h / 2160.0);
++    let s0: Vector2 = root.GetScale();
++    let size0: Vector2 = root.GetSize();
++    if s <= 0.0 {
++      return;
++    }
++    if AbsF(s - s0.X) <= 0.01 * s0.X && AbsF(s - s0.Y) <= 0.01 * s0.Y
++        && AbsF(w / s - size0.X) <= 0.01 * size0.X && AbsF(h / s - size0.Y) <= 0.01 * size0.Y {
++      return;
++    }
++    root.SetAnchor(inkEAnchor.Centered);
++    root.SetAnchorPoint(0.5, 0.5);
++    root.SetSize(w / s, h / s);
++    root.SetScale(new Vector2(s, s));
++    if RCFVRDebugOn() {
++    ModLog(n"RCFVRPatch", "RCF-01 hub root fitted to the menu window: " + FloatToStringPrec(w, 1) + " x "
++      + FloatToStringPrec(h, 1) + " units (" + FloatToStringPrec(ww, 1) + " x " + FloatToStringPrec(wh, 1)
++      + " px; the 400-unit square " + FloatToStringPrec(qw, 1) + " x " + FloatToStringPrec(qh, 1) + " px), scale "
++      + FloatToStringPrec(s0.X, 4) + " -> " + FloatToStringPrec(s, 4) + ", root " + FloatToStringPrec(size0.X, 1)
++      + " x " + FloatToStringPrec(size0.Y, 1) + " -> " + FloatToStringPrec(w / s, 1) + " x "
++      + FloatToStringPrec(h / s, 1) + " units");
++    }
++  }
++
++  private func VRUnitsPerPixel(scr: Vector2) -> Vector2 {
++    let own: Vector2;
++    own.X = scr.X > 0.0 ? 3840.0 / scr.X : 1.0;
++    own.Y = scr.Y > 0.0 ? 2160.0 / scr.Y : 1.0;
++    if !IsDefined(this.m_vrProbe) {
++      return own;
++    }
++    let pp: RectF = GetScreenPosition(this.m_vrProbe);
++    let pw: Float = pp.Right - pp.Left;
++    let ph: Float = pp.Bottom - pp.Top;
++    if pw < 1.0 || ph < 1.0 {
++      return own;
++    }
++    let got: Vector2;
++    got.X = 1000.0 / pw;
++    got.Y = 1000.0 / ph;
++    if AbsF(got.X - own.X) <= 0.01 * own.X && AbsF(got.Y - own.Y) <= 0.01 * own.Y {
++      return own;
++    }
++    if AbsF(got.X - this.m_vrUppLogged.X) > 0.01 * got.X || AbsF(got.Y - this.m_vrUppLogged.Y) > 0.01 * got.Y {
++      this.m_vrUppLogged = got;
++      if RCFVRDebugOn() {
++      ModLog(n"RCFVRPatch", "RCF-02 units per pixel " + FloatToStringPrec(got.X, 4) + " x "
++        + FloatToStringPrec(got.Y, 4) + " measured (the 1000-unit square " + FloatToStringPrec(pw, 1) + " x "
++        + FloatToStringPrec(ph, 1) + " px); the mod's own " + FloatToStringPrec(own.X, 4) + " x "
++        + FloatToStringPrec(own.Y, 4) + " from the Resolution setting " + FloatToStringPrec(scr.X, 0) + "x"
++        + FloatToStringPrec(scr.Y, 0));
++      }
++    }
++    return got;
++  }
++
+   public func IsShowingConfig(modId: String) -> Bool {
+     return this.m_inConfigView && Equals(this.m_activeModId, modId);
+   }
+@@ -4109,8 +4249,9 @@ public class DVRCF_HubPopup extends InGamePopup {
+     scrim.Reparent(this.m_overlay);
+ 
+     let scrSize: Vector2 = ScreenHelper.GetScreenSize(this.m_gi);
+-    let scaleX: Float = scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0;
+-    let scaleY: Float = scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0;
++    let vrUpp: Vector2 = this.VRUnitsPerPixel(scrSize);   // [VR patch RCF-02] measured, not from the setting
++    let scaleX: Float = vrUpp.X;   // [VR patch RCF-02] the mod: scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0
++    let scaleY: Float = vrUpp.Y;   // [VR patch RCF-02] the mod: scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0
+     let cp: RectF = GetScreenPosition(rt.ddControl);
+     let op: RectF = GetScreenPosition(this.m_overlay);
+     let relX: Float = scaleX * (cp.Left - op.Left);
+@@ -5129,8 +5270,9 @@ public class DVRCF_HubPopup extends InGamePopup {
+     let boxH: Float = Cast<Float>(lines) * 34.0 * this.FontMult() + 2.0 * pad;
+ 
+     let scrSize: Vector2 = ScreenHelper.GetScreenSize(this.m_gi);
+-    let scaleX: Float = scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0;
+-    let scaleY: Float = scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0;
++    let vrUpp: Vector2 = this.VRUnitsPerPixel(scrSize);   // [VR patch RCF-02] measured, not from the setting
++    let scaleX: Float = vrUpp.X;   // [VR patch RCF-02] the mod: scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0
++    let scaleY: Float = vrUpp.Y;   // [VR patch RCF-02] the mod: scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0
+     let cp: RectF = GetScreenPosition(anchor);
+     let lp: RectF = GetScreenPosition(this.m_tooltipLayer);
+     let relX: Float = scaleX * (cp.Left - lp.Left);
+@@ -6037,8 +6179,9 @@ public class DVRCF_HubPopup extends InGamePopup {
+     let boxH: Float = Cast<Float>(lines) * 40.0 * this.FontMult() + 2.0 * pad;
+ 
+     let scrSize: Vector2 = ScreenHelper.GetScreenSize(this.m_gi);
+-    let scaleX: Float = scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0;
+-    let scaleY: Float = scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0;
++    let vrUpp: Vector2 = this.VRUnitsPerPixel(scrSize);   // [VR patch RCF-02] measured, not from the setting
++    let scaleX: Float = vrUpp.X;   // [VR patch RCF-02] the mod: scrSize.X > 0.0 ? 3840.0 / scrSize.X : 1.0
++    let scaleY: Float = vrUpp.Y;   // [VR patch RCF-02] the mod: scrSize.Y > 0.0 ? 2160.0 / scrSize.Y : 1.0
+     let cp: RectF = GetScreenPosition(rt.container);
+     let lp: RectF = GetScreenPosition(this.m_tooltipLayer);
+     let relX: Float = scaleX * (cp.Left - lp.Left) + 60.0;
+@@ -7771,8 +7914,9 @@ public class DVRCF_HubPopup extends InGamePopup {
+       return;
+     }
+     let scr: Vector2 = ScreenHelper.GetScreenSize(this.m_gi);
+-    let sx: Float = scr.X > 0.0 ? 3840.0 / scr.X : 1.0;
+-    let sy: Float = scr.Y > 0.0 ? 2160.0 / scr.Y : 1.0;
++    let vrUpp: Vector2 = this.VRUnitsPerPixel(scr);   // [VR patch RCF-02] measured, not from the setting
++    let sx: Float = vrUpp.X;   // [VR patch RCF-02] the mod: scr.X > 0.0 ? 3840.0 / scr.X : 1.0
++    let sy: Float = vrUpp.Y;   // [VR patch RCF-02] the mod: scr.Y > 0.0 ? 2160.0 / scr.Y : 1.0
+     let lp: RectF = GetScreenPosition(this.m_focusLayer);
+     let pad: Float = 6.0;
+     this.m_focusRing.SetMargin(inkMargin(sx * (cp.Left - lp.Left) - pad, sy * (cp.Top - lp.Top) - pad, 0.0, 0.0));
+@@ -8293,6 +8437,7 @@ public class DVRCF_HubPopup extends InGamePopup {
+   }
+ 
+   public func Refresh() -> Void {
++    this.VRPatchTick();   // [VR patch RCF-01] [VR patch RCF-02] the one added call: see VRPatchTick
+     if this.m_captureGuard > 0 { this.m_captureGuard -= 1; }
+     if this.m_padClickGuard > 0 { this.m_padClickGuard -= 1; }
+     if this.m_capturing {
+@@ -8358,3 +8503,19 @@ public class DVRCF_HubPopup extends InGamePopup {
+     }
+   }
+ }
++
++public func RCFVRDebugOn() -> Bool {
++  let slot: ref<ReflectionStaticFunc> = Reflection.GetGlobalFunction(n"GetVRSharedSlot");
++  let args: array<Variant>;
++  let ok: Bool;
++  let value: Variant;
++  if !IsDefined(slot) {
++    return false;
++  }
++  ArrayPush(args, ToVariant(156));
++  value = slot.Call(args, ok);
++  if !ok {
++    return false;
++  }
++  return FromVariant<Float>(value) > 0.5;
++}

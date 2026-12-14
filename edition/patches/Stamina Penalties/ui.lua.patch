@@ -1,0 +1,251 @@
+diff --git a/original/bin/x64/plugins/cyber_engine_tweaks/mods/ReflexEngine/UI/ui.lua b/changed/bin/x64/plugins/cyber_engine_tweaks/mods/ReflexEngine/UI/ui.lua
+index a39e837..fe7b7fc 100644
+--- a/original/bin/x64/plugins/cyber_engine_tweaks/mods/ReflexEngine/UI/ui.lua
++++ b/changed/bin/x64/plugins/cyber_engine_tweaks/mods/ReflexEngine/UI/ui.lua
+@@ -1,25 +1,3 @@
+-------------------------------------------------
+--- Reflex Engine
+--- Module: UI
+---
+--- Description:
+--- Reusable CET ImGui UI components for
+--- professional Reflex menu layout.
+---
+--- UI v1.4:
+--- - Red/black cyberpunk theme
+--- - Cyan alternate theme
+--- - Stronger title/window styling
+--- - Bordered panels
+--- - Banner helpers
+--- - Status badges with colors
+--- - Tooltip-aware buttons
+--- - ON/OFF toggle buttons
+--- - Profile buttons with tooltips
+--- - Fixed-width sliders:
+---   TEXT [-] SLIDER [+] VALUE
+--- - Tooltips on slider +/- buttons
+-------------------------------------------------
+ 
+ local UI = {}
+ 
+@@ -80,9 +58,6 @@ local function CopyDefaultSectionOpenStates()
+ 
+ end
+ 
+-------------------------------------------------
+--- Runtime Interface Settings
+-------------------------------------------------
+ 
+ UI.scrollbarEnabled = false
+ UI.tooltipsEnabled = true
+@@ -101,9 +76,6 @@ UI.sectionOpenStates = CopyDefaultSectionOpenStates()
+ UI.sectionGroupForce = {}
+ UI.OnSectionStateChanged = nil
+ 
+-------------------------------------------------
+--- Theme
+-------------------------------------------------
+ 
+ UI.themeRed = true
+ UI.themeName = "Red"
+@@ -331,25 +303,16 @@ local function PushAccentTheme(accent)
+     local windowAlpha = UI.GetMenuOpacity()
+     local panelAlpha = UI.GetPanelOpacity()
+ 
+-    ------------------------------------------------
+-    -- Core window / panel
+-    ------------------------------------------------
+ 
+     ImGui.PushStyleColor(ImGuiCol.WindowBg, 0.025, 0.030, 0.036, windowAlpha)
+     ImGui.PushStyleColor(ImGuiCol.Border, r, g, b, 0.90)
+     ImGui.PushStyleColor(ImGuiCol.ChildBg, 0.035, 0.042, 0.050, panelAlpha)
+ 
+-    ------------------------------------------------
+-    -- Title bar / active window
+-    ------------------------------------------------
+ 
+     ImGui.PushStyleColor(ImGuiCol.TitleBg, 0.015, 0.018, 0.022, 1.00)
+     ImGui.PushStyleColor(ImGuiCol.TitleBgActive, r * 0.28, g * 0.28, b * 0.28, 1.00)
+     ImGui.PushStyleColor(ImGuiCol.TitleBgCollapsed, 0.015, 0.018, 0.022, 1.00)
+ 
+-    ------------------------------------------------
+-    -- Headers / tabs
+-    ------------------------------------------------
+ 
+     ImGui.PushStyleColor(ImGuiCol.Header, r * 0.55, g * 0.55, b * 0.55, 0.90)
+     ImGui.PushStyleColor(ImGuiCol.HeaderHovered, r * 0.82, g * 0.82, b * 0.82, 0.96)
+@@ -359,9 +322,6 @@ local function PushAccentTheme(accent)
+     ImGui.PushStyleColor(ImGuiCol.TabHovered, r * 0.78, g * 0.78, b * 0.78, 1.00)
+     ImGui.PushStyleColor(ImGuiCol.TabActive, r * 0.55, g * 0.55, b * 0.55, 1.00)
+ 
+-    ------------------------------------------------
+-    -- Buttons / frames
+-    ------------------------------------------------
+ 
+     ImGui.PushStyleColor(ImGuiCol.Button, r * 0.38, g * 0.38, b * 0.38, 0.96)
+     ImGui.PushStyleColor(ImGuiCol.ButtonHovered, r * 0.82, g * 0.82, b * 0.82, 1.00)
+@@ -371,9 +331,6 @@ local function PushAccentTheme(accent)
+     ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, r * 0.34, g * 0.34, b * 0.34, 1.00)
+     ImGui.PushStyleColor(ImGuiCol.FrameBgActive, r * 0.48, g * 0.48, b * 0.48, 1.00)
+ 
+-    ------------------------------------------------
+-    -- Sliders / misc active UI
+-    ------------------------------------------------
+ 
+     ImGui.PushStyleColor(ImGuiCol.SliderGrab, r, g, b, 1.00)
+     ImGui.PushStyleColor(ImGuiCol.SliderGrabActive, math.min(r + 0.18, 1.0), math.min(g + 0.18, 1.0), math.min(b + 0.18, 1.0), 1.00)
+@@ -398,25 +355,16 @@ function UI.PushTheme()
+ 
+     if themeName == "Red" then
+ 
+-        ------------------------------------------------
+-        -- Core window / panel
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.WindowBg, 0.035, 0.025, 0.030, windowAlpha)
+         ImGui.PushStyleColor(ImGuiCol.Border, 0.90, 0.08, 0.12, 0.90)
+         ImGui.PushStyleColor(ImGuiCol.ChildBg, 0.055, 0.035, 0.045, panelAlpha)
+ 
+-        ------------------------------------------------
+-        -- Title bar / active window
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.TitleBg, 0.020, 0.015, 0.018, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TitleBgActive, 0.18, 0.025, 0.040, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TitleBgCollapsed, 0.020, 0.015, 0.018, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Headers / tabs
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.Header, 0.36, 0.04, 0.07, 0.90)
+         ImGui.PushStyleColor(ImGuiCol.HeaderHovered, 0.68, 0.06, 0.10, 0.96)
+@@ -426,9 +374,6 @@ function UI.PushTheme()
+         ImGui.PushStyleColor(ImGuiCol.TabHovered, 0.58, 0.055, 0.090, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TabActive, 0.42, 0.045, 0.075, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Buttons / frames
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.Button, 0.22, 0.030, 0.050, 0.96)
+         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0.65, 0.06, 0.10, 1.00)
+@@ -438,9 +383,6 @@ function UI.PushTheme()
+         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, 0.210, 0.065, 0.085, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.FrameBgActive, 0.340, 0.070, 0.100, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Sliders / misc active UI
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.SliderGrab, 0.86, 0.10, 0.15, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.SliderGrabActive, 1.00, 0.22, 0.28, 1.00)
+@@ -457,25 +399,16 @@ function UI.PushTheme()
+ 
+     elseif themeName == "Cyan" then
+ 
+-        ------------------------------------------------
+-        -- Core window / panel
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.WindowBg, 0.025, 0.040, 0.050, windowAlpha)
+         ImGui.PushStyleColor(ImGuiCol.Border, 0.08, 0.72, 0.86, 0.90)
+         ImGui.PushStyleColor(ImGuiCol.ChildBg, 0.035, 0.060, 0.075, panelAlpha)
+ 
+-        ------------------------------------------------
+-        -- Title bar / active window
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.TitleBg, 0.015, 0.025, 0.030, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TitleBgActive, 0.030, 0.18, 0.22, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TitleBgCollapsed, 0.015, 0.025, 0.030, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Headers / tabs
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.Header, 0.035, 0.28, 0.34, 0.90)
+         ImGui.PushStyleColor(ImGuiCol.HeaderHovered, 0.055, 0.52, 0.64, 0.96)
+@@ -485,9 +418,6 @@ function UI.PushTheme()
+         ImGui.PushStyleColor(ImGuiCol.TabHovered, 0.055, 0.46, 0.56, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.TabActive, 0.050, 0.32, 0.40, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Buttons / frames
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.Button, 0.035, 0.24, 0.30, 0.96)
+         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0.055, 0.52, 0.64, 1.00)
+@@ -497,9 +427,6 @@ function UI.PushTheme()
+         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, 0.050, 0.210, 0.260, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.FrameBgActive, 0.050, 0.320, 0.390, 1.00)
+ 
+-        ------------------------------------------------
+-        -- Sliders / misc active UI
+-        ------------------------------------------------
+ 
+         ImGui.PushStyleColor(ImGuiCol.SliderGrab, 0.08, 0.70, 0.82, 1.00)
+         ImGui.PushStyleColor(ImGuiCol.SliderGrabActive, 0.18, 0.92, 1.00, 1.00)
+@@ -539,13 +466,9 @@ function UI.PopTheme()
+ 
+ end
+ 
+-------------------------------------------------
+--- Basic Helpers
+-------------------------------------------------
+ 
+ function UI.Help(text)
+ 
+-    -- Preserve existing tooltip call sites without drawing visible "(?)" markers.
+     UI.AttachTooltip(text)
+ 
+ end
+@@ -790,6 +713,16 @@ function UI.CollapsingSection(label, defaultOpen, drawFn, groupName)
+     if open then
+         ImGui.Spacing()
+         drawFn()
++        if sectionKey == "Stamina" and sectionGroup == "Tuning" then
++            local staminaPenalties = GetMod and GetMod("StaminaPenalties")
++            if type(staminaPenalties) == "table" and type(staminaPenalties.DrawReflexSection) == "function" then
++                local drawn, drawError = pcall(staminaPenalties.DrawReflexSection, UI)
++                if not drawn and not UI.staminaPenaltiesWarned then
++                    UI.staminaPenaltiesWarned = true
++                    print("[ReflexEngine] Stamina Penalties settings failed: " .. tostring(drawError))
++                end
++            end
++        end
+         ImGui.Spacing()
+     end
+ 
+@@ -864,9 +797,6 @@ function UI.EndScrollablePanel()
+ 
+ end
+ 
+-------------------------------------------------
+--- Tooltip-Aware Buttons
+-------------------------------------------------
+ 
+ function UI.PushCenteredButtonText()
+ 
+@@ -910,9 +840,6 @@ function UI.Button(label, width, height, tooltip)
+ 
+ end
+ 
+-------------------------------------------------
+--- Toggle Button
+-------------------------------------------------
+ 
+ function UI.ToggleButton(label, value, tooltip)
+ 
+@@ -976,11 +903,6 @@ function UI.ToggleButton(label, value, tooltip)
+     return value, false
+ 
+ end
+-------------------------------------------------
+--- Step Sliders
+--- Layout:
+--- TEXT [-] SCALED SLIDER WITH VALUE [+] (?)
+-------------------------------------------------
+ 
+ local function GetFloatSliderFormat(step)
+ 

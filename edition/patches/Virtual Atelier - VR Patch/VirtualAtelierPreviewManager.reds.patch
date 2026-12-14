@@ -1,0 +1,91 @@
+diff --git a/original/r6/scripts/virtual-atelier-full/core/systems/VirtualAtelierPreviewManager.reds b/changed/r6/scripts/virtual-atelier-full/core/systems/VirtualAtelierPreviewManager.reds
+index 4120b5f..33faa28 100644
+--- a/original/r6/scripts/virtual-atelier-full/core/systems/VirtualAtelierPreviewManager.reds
++++ b/changed/r6/scripts/virtual-atelier-full/core/systems/VirtualAtelierPreviewManager.reds
+@@ -11,6 +11,8 @@ public class VirtualAtelierPreviewManager extends ScriptableSystem {
+   private let screenWidthLimit: Float;
+   private let isVirtualStorePreview: Bool;
+   private let weaponPreview: ref<VirtualAtelierWeaponPreview>;
++  private let vrPatchLimitLogged: Float;
++  private let vrPatchSameLogged: Bool;
+ 
+   private func OnPlayerAttach(request: ref<PlayerAttachRequest>) {
+     this.InitializeInternals();
+@@ -233,6 +235,10 @@ public class VirtualAtelierPreviewManager extends ScriptableSystem {
+   }
+ 
+   public func GetScreenWidthLimit() -> Float {
++    let vrPatchLimit: Float = this.VRPatchWidthLimit();
++    if vrPatchLimit > 0.0 {
++      return vrPatchLimit;
++    };
+     return this.screenWidthLimit;
+   }
+ 
+@@ -243,4 +249,66 @@ public class VirtualAtelierPreviewManager extends ScriptableSystem {
+     let dimensions: array<String> = StrSplit(resolution, "x");
+     return StringToFloat(dimensions[0]) / 2.0;
+   }
++
++  private func VRPatchWidthLimit() -> Float {
++    if !IsDefined(this.compatibilityHelper) {
++      return 0.0;
++    };
++    let root: wref<inkCompoundWidget> = this.compatibilityHelper.GetRootCompoundWidget();
++    if !IsDefined(root) {
++      return 0.0;
++    };
++    let rp: RectF = GetScreenPosition(root);
++    let rw: Float = rp.Right - rp.Left;
++    let middle: Float = rp.Left + 0.5 * rw;
++    if rw < 10.0 || middle <= 0.0 {
++      return 0.0;
++    };
++    let own: Float = this.screenWidthLimit;
++    if AbsF(middle - own) <= 0.01 * own {
++      if !this.vrPatchSameLogged {
++        this.vrPatchSameLogged = true;
++        if VAVRDebugOn() {
++        ModLog(n"VirtualAtelierVRPatch", "VA-01 measured, nothing to change: the middle on screen of the preview's root is "
++          + FloatToStringPrec(middle, 1) + " px (left " + FloatToStringPrec(rp.Left, 1) + ", right "
++          + FloatToStringPrec(rp.Right, 1) + " px), within 1% of the mod's own limit " + FloatToStringPrec(own, 1)
++          + " px from the Resolution setting");
++        };
++      };
++      return 0.0;
++    };
++    if AbsF(middle - this.vrPatchLimitLogged) > 0.01 * middle {
++      this.vrPatchLimitLogged = middle;
++      let size: Vector2 = root.GetSize();
++      let corner: Vector2 = WidgetUtils.LocalToGlobal(root);
++      let far: Vector2 = WidgetUtils.LocalToGlobal(root, size);
++      if VAVRDebugOn() {
++      ModLog(n"VirtualAtelierVRPatch", "VA-01 limit for moving and zooming V with the pointer: "
++        + FloatToStringPrec(middle, 1) + " px, the middle on screen of the preview's root (left "
++        + FloatToStringPrec(rp.Left, 1) + ", top " + FloatToStringPrec(rp.Top, 1) + ", right "
++        + FloatToStringPrec(rp.Right, 1) + ", bottom " + FloatToStringPrec(rp.Bottom, 1) + " px; root "
++        + FloatToStringPrec(size.X, 1) + " x " + FloatToStringPrec(size.Y, 1) + " units; the game's LocalToGlobal of "
++        + "its corner " + FloatToStringPrec(corner.X, 1) + ", " + FloatToStringPrec(corner.Y, 1) + " and of its far "
++        + "corner " + FloatToStringPrec(far.X, 1) + ", " + FloatToStringPrec(far.Y, 1) + "); the mod's own "
++        + FloatToStringPrec(own, 1) + " px from the Resolution setting");
++      };
++    };
++    return middle;
++  }
++}
++
++public func VAVRDebugOn() -> Bool {
++  let slot: ref<ReflectionStaticFunc> = Reflection.GetGlobalFunction(n"GetVRSharedSlot");
++  let args: array<Variant>;
++  let ok: Bool;
++  let value: Variant;
++  if !IsDefined(slot) {
++    return false;
++  }
++  ArrayPush(args, ToVariant(156));
++  value = slot.Call(args, ok);
++  if !ok {
++    return false;
++  }
++  return FromVariant<Float>(value) > 0.5;
+ }

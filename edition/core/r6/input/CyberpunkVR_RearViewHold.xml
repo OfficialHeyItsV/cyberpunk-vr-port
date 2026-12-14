@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+
+<bindings>
+	<hold action="VehicleInverseCameraToggle" timeout="0.4" />
+</bindings>

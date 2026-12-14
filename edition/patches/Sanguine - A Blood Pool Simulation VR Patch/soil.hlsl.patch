@@ -1,0 +1,120 @@
+diff --git a/original/red4ext/plugins/CazanuBloodPools/shaders/soil.hlsl b/changed/red4ext/plugins/CazanuBloodPools/shaders/soil.hlsl
+index a601ff0..de8cae7 100644
+--- a/original/red4ext/plugins/CazanuBloodPools/shaders/soil.hlsl
++++ b/changed/red4ext/plugins/CazanuBloodPools/shaders/soil.hlsl
+@@ -32,9 +32,79 @@ Texture2D<float4> FloorMaterial : register(t10);
+ Texture2D<float> Clot : register(t11);
+ #endif
+ 
+-float3 worldAt(float2 uv,float depth) {
+-    float4 p=mul(float4(uv.x*2-1,1-uv.y*2,depth,1),ClipToWorld); return p.xyz/p.w;
++// ---- VR port (engine stereo: both eyes side by side in one frame) ------------------------------------------
++// The VR patch of the plugin hands over the left eye's clip-to-world matrix in ClipToWorld and the right eye's
++// in WorldToClip, and marks that with VrMark in ClipToWorld[0][3] (0 in any clip-to-world matrix). Without the
++// mark (a flat screen, or the plugin without its patch) every function below gives the original's result.
++static const float VrMark=7340033.0;
++static int VrEye=0; // the eye of this pixel, vertex or probe: 0 left, 1 right
++bool vrOn() { return ClipToWorld[0][3]==VrMark; }
++float4x4 vrEyeToWorld(int eye) {
++    float4x4 m=ClipToWorld; m[0][3]=0;
++    if(eye!=0)m=WorldToClip;
++    return m;
+ }
++float3 vrEyePosition(int eye) { float4 r=eye!=0?WorldToClip[2]:ClipToWorld[2]; return r.xyz/r.w; }
++// A point given from the eye (world - eye position) -> that eye's clip: xy/w its own NDC (y up), w the view depth.
++float4 vrClipFrom(int eye,float3 fromEye) {
++    float4x4 m=vrEyeToWorld(eye);
++    float3 e=m[2].xyz/m[2].w,a=m[0].xyz,b=m[1].xyz,c=m[3].xyz-e*m[3].w;
++    float3 bc=cross(b,c);
++    return float4(dot(fromEye,bc),dot(fromEye,cross(c,a)),0,dot(fromEye,cross(a,b)))/dot(a,bc);
++}
++float4 vrClip(int eye,float3 world) { return vrClipFrom(eye,world-vrEyePosition(eye)); }
++// The original's mul(float4(world,1),WorldToClip), for the eye in VrEye (its z is not kept: no caller reads it).
++float4 vrToClip(float3 world) {
++    if(vrOn())return vrClip(VrEye,world);
++    return mul(float4(world,1),WorldToClip);
++}
++// A uv within the eye's own window -> the uv of that point in the frame, and back.
++float2 vrFrame(float2 uv) { if(vrOn())uv.x=(uv.x+VrEye)*.5; return uv; }
++float2 vrWindow(float2 uv) { if(vrOn())uv.x=uv.x*2-VrEye; return uv; }
++// clamp(uv,m,1-m) within the eye's own window.
++float2 vrInset(float2 uv,float m) {
++    float2 lo=m,hi=1-m;
++    if(vrOn()){lo.x=(VrEye+m)*.5;hi.x=(VrEye+1-m)*.5;}
++    return clamp(uv,lo,hi);
++}
++// A pixel position kept inside the frame, or inside the eye's own half of it.
++float2 vrKeep(float2 pixel) {
++    float2 lo=.5,hi=Resolution.xy-.5;
++    if(vrOn()){lo.x=VrEye*Resolution.x*.5+.5;hi.x=(VrEye+1)*Resolution.x*.5-.5;}
++    return clamp(pixel,lo,hi);
++}
++// A pass with no pixel of its own (compute): take the eye that has this point in its window, the left one first.
++float4 vrSee(float3 world) {
++    VrEye=0;
++    if(vrOn()) {
++        float4 c=vrClip(0,world);
++        if(c.w<=.03||any(abs(c.xy)>=c.w))VrEye=1;
++    }
++    return vrToClip(world);
++}
++// A pixel shader: the eye is the half of the frame the pixel is in.
++void vrPixel(float x) { VrEye=(vrOn()&&x>=Resolution.x*.5)?1:0; }
++// The original's world position of a frame uv and depth, for the eye in VrEye.
++float3 vrWorldAt(float2 uv,float depth) {
++    float4x4 m=ClipToWorld; float x=uv.x*2-1;
++    if(vrOn()){m=vrEyeToWorld(VrEye);x=uv.x*4-2*VrEye-1;}
++    float4 p=mul(float4(x,1-uv.y*2,depth,1),m); return p.xyz/p.w;
++}
++// The same point given from the eye, without the difference of two far world positions.
++float3 vrFromEye(float2 uv,float depth) {
++    float4x4 m=vrEyeToWorld(VrEye);
++    float4 a=m[0]*(uv.x*4-2*VrEye-1)+m[1]*(1-uv.y*2)+m[3],b=m[2];
++    return (a.xyz*b.w-b.xyz*a.w)/(b.w*(a.w+b.w*depth));
++}
++// A vertex of a draw the plugin issues twice (instance&1 = the eye): into that eye's half of the frame, cut at
++// the half's edge. On a flat screen the second copy is not drawn (the caller hides it).
++float4 vrHalf(float4 clip,out float cut) {
++    cut=1;
++    if(vrOn()){clip.x=clip.x*.5+(VrEye!=0?.5:-.5)*clip.w;cut=VrEye!=0?clip.x:-clip.x;}
++    return clip;
++}
++// ---- end of the VR port's block ---------------------------------------------------------------------------
++float3 worldAt(float2 uv,float depth) { return vrWorldAt(uv,depth); }
+ float lattice(int2 q,uint seed) {
+     uint h=uint(q.x)*73856093u^uint(q.y)*19349663u^seed*83492791u;
+     h^=h>>13;h*=0x5bd1e995u;h^=h>>15;
+@@ -57,10 +127,10 @@ bool floorShown(uint2 cell,uint n,out int2 pixel) {
+     bool shown=false;
+     float4 g=Ground.Load(int3(cell,0));
+     float3 world=float3(OriginSide.xy+((float2(cell)+.5)/float(n)-.5)*OriginSide.w,OriginSide.z+g.r);
+-    float4 clip=mul(float4(world,1),WorldToClip);
++    float4 clip=vrSee(world);
+     float2 uv=float2(clip.x,-clip.y)/max(clip.w,.0001)*.5+.5;
+     if(g.b<=.25&&clip.w>.03&&all(isfinite(uv))&&all(uv>0)&&all(uv<1)) {
+-        pixel=min(int2(uv*Resolution.xy),int2(Resolution.xy)-1);
++        pixel=min(int2(vrFrame(uv)*Resolution.xy),int2(Resolution.xy)-1);
+         if(all(pixel>=int2(CopyRect.xy))&&all(pixel<int2(CopyRect.zw))) {
+             float depth=SceneDepth.Load(int3(pixel,0));
+             float2 centre=(float2(pixel)+.5)/Resolution.xy;
+@@ -100,10 +170,10 @@ void RoadCS(uint3 id:SV_DispatchThreadID) {
+             const float2 offset=dir*RoadRings[r];
+             const float4 g=Ground.Load(int3(clamp(cell+int2(round(offset/dx)),0,int(n)-1),0));
+             const float3 at=float3(OriginSide.xy+centre+offset,OriginSide.z+g.r);
+-            const float4 clip=mul(float4(at,1),WorldToClip);
++            const float4 clip=vrSee(at);
+             const float2 uv=float2(clip.x,-clip.y)/max(clip.w,.0001)*.5+.5;
+             if(g.b>.25||!(clip.w>.03&&all(uv>0)&&all(uv<1)))continue;
+-            const int2 pixel=min(int2(uv*Resolution.xy),int2(Resolution.xy)-1);
++            const int2 pixel=min(int2(vrFrame(uv)*Resolution.xy),int2(Resolution.xy)-1);
+             if(any(pixel<int2(CopyRect.xy))||any(pixel>=int2(CopyRect.zw)))continue;
+             const float depth=SceneDepth.Load(int3(pixel,0));
+             const float2 middle=(float2(pixel)+.5)/Resolution.xy;
+@@ -261,6 +331,7 @@ float3 groundLie(int2 cell,uint n) {
+ }
+ struct SoakOut { float4 albedo:SV_Target0; float4 normal:SV_Target1; float4 material:SV_Target2; };
+ SoakOut SoakPS(SoakVertex input) {
++    vrPixel(input.position.x);
+     int2 pixel=int2(input.position.xy);
+     float depth=SceneDepth.Load(int3(pixel,0));
+     float2 centre=(float2(pixel)+.5)/Resolution.xy;
