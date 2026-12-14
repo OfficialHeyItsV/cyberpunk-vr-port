@@ -975,3 +975,76 @@ fn eat_detached_portion(s:&mut State){
  assert_eq!(cans,24);
  assert_eq!(vessels,72);
 }
+
+#[test]
+fn printed_faces_follow_the_grip_and_unwrapped_portions_keep_their_fit() {
+    let mut seen = std::collections::BTreeSet::new();
+    for model in &data::MODELS {
+        let id = pose_number(model);
+        if !matches!(id, 59..=226 | 301..=303) { continue; }
+        seen.insert(id);
+        for side in 0..2 {
+            let sign = if side == 0 { 1. } else { -1. };
+            let p = con::Palm { skin: ZERO, n: [1.,0.,0.], d: [0.,1.,0.], t: [0.,0.,sign] };
+            for bites in 0..=3 {
+                let mut t = catalogue_take(model,&p).unwrap();
+                let part = if snack_bag(model) { 2 } else { 0 };
+                let fit = hand_fit(model,part,bites).unwrap();
+                let (seat,q) = fit.place(&p,side,&mut t).unwrap();
+                let local = con::origin(seat,q,t.centre);
+                let pose = |target| face_label(model,bites,false,t.hold,t.centre,local,target,p);
+                for target in [None,Some(ZERO),Some([0.,0.,0.5]),Some([f64::NAN,0.,0.])] {
+                    let (at,rot) = pose(target);
+                    assert!(at.iter().chain(rot.iter()).all(|v| v.is_finite()),"{id}");
+                    assert!((rot.iter().map(|v|v*v).sum::<f64>()-1.).abs()<1e-5);
+                }
+                let flat = wrapped_bar(model) || snack_bag(model) || matches!(id,131|132|148|226);
+                let v = if flat { [0.37,-0.12,0.13*sign] } else { [0.22,-0.29,0.19*sign] };
+                let (at,rot) = pose(Some(v));
+                let score = |face| sp::dot(qrot(rot,face),sp::norm(v));
+                let front = score([0.,-1.,0.]);
+                let top = score([0.,0.,1.]);
+                let left = score([-1.,0.,0.]);
+                assert_eq!(face_label(model,bites,true,t.hold,t.centre,local,Some(v),p),local);
+                if wrapped_bar(model) && bites>0 {
+                    assert_eq!((at,rot),local);
+                    continue;
+                }
+                if model.spout.is_some() && t.hold == con::UP {
+                    assert!(super::belt::dist(add(at,qrot(rot,t.centre)),seat)<1e-6);
+                    continue;
+                }
+                let ok = match id {
+                    97|219|220|223..=225 => front>0.85,
+                    187|188|205 => left>0.85,
+                    217 => left>0.7 && front>0.4,
+                    59|60|62|71|110|118|128..=130|133|134|136..=139|149|163|172|
+                    180..=182|184|185|189|193|197|198|218|221|222|226 => front>0.5,
+                    111 => left.abs()>0.60,
+                    126 => left>0.5,
+                    61|86|87|131|132|135|140..=144|146..=148|150|174..=178|186|190 => top>0.8,
+                    _ => (at,rot)==local,
+                };
+                assert!(ok,"{id} hand {side} at {bites}: front {front} top {top} left {left}");
+            }
+        }
+    }
+    assert_eq!(seen,(59..=226).chain(301..=303).collect());
+}
+
+#[test]
+fn facing_is_chosen_at_attachment_not_recomputed_while_held() {
+    for id in [60,71,86,113,131,140,180,217,218,219,220,221,222,223,224,225,226] {
+        reset_rx();
+        let model=data::MODELS.iter().find(|m|pose_number(m)==id).unwrap();
+        let mut s=new(model,42,FOOD);
+        AT_LEFT.set([-0.27,0.34,1.30]);
+        held_frame(&mut s,&(),0,0.,false,0.015,false);
+        let start=s.held[0].as_ref().unwrap().local.unwrap();
+        AT_LEFT.set([0.31,-0.32,1.25]);
+        held_frame(&mut s,&(),0,0.,false,0.015,false);
+        assert_eq!(s.held[0].as_ref().unwrap().local,Some(start),"{id}");
+        assert_eq!(BITES.get(),0);
+    }
+    reset_rx();
+}
