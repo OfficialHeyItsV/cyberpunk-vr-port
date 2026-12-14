@@ -78,6 +78,12 @@ fn oriented_mask(mask: u64, first: u8, q: Q) -> u64 {
     (mask & !(FILLS << first)) | (1u64 << (first as usize + best))
 }
 
+// Trailerbrew has a second 50-chunk layer for grains. A single RED component has only 64 mask bits.
+const MASH: [&str;3] = [
+    r"betapatch\vr_cellar\grain_195_0.mesh",
+    r"betapatch\vr_cellar\grain_195_1.mesh",
+    r"betapatch\vr_cellar\grain_195_2.mesh",
+];
 fn level_liquid(h: &mut Held, q: Q) {
     // These lids hide the surface. Retain one upright fill and never animate it.
     if matches!(pose_number(h.model),75..=77|112|114|117|160) {return;}
@@ -96,6 +102,17 @@ fn level_liquid(h: &mut Held, q: Q) {
         p.mask = next;
         p.dirty = true;
         if p.shown && prop_frame(p) { prop_show(p, true); }
+    }
+    // Follow the chosen liquid plane, including its hysteresis at sector boundaries.
+    if pose_number(h.model)==195 {
+        if let Some(layer)=h.liquid.as_mut() {
+            let bits=(next>>k)&FILLS;
+            if layer.mask!=bits {
+                layer.mask=bits;
+                layer.dirty=true;
+                if layer.shown && prop_frame(layer) { prop_show(layer,true); }
+            }
+        }
     }
 }
 fn pour(model: &Model) -> Option<Pour> {

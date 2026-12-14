@@ -1506,7 +1506,7 @@
     "records": [
       "Items.MediumQualityFood12"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper with right hand, extract and eat in three bites",
     "meshes": [
       "pic_burrito_xxl_gold.mesh",
       "pic_burrito_xxl_gold_eaten1.mesh",
@@ -1519,7 +1519,7 @@
     "records": [
       "Items.MediumQualityFood13"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper with right hand, extract and eat in three bites",
     "meshes": [
       "pic_burritoxxxturquesa.mesh",
       "pic_burritoxxxturquesa_eaten1.mesh",
@@ -1571,11 +1571,12 @@
     "records": [
       "Items.MediumQualityFood17"
     ],
-    "action": "Eat in stages",
+    "action": "Tear open, then take three termite gummies individually",
     "meshes": [
       "pic_shwabshwab_grape.mesh",
       "pic_shwabshwab_grape_eaten1.mesh",
-      "pic_shwabshwab_grape_eaten2.mesh"
+      "pic_shwabshwab_grape_eaten2.mesh",
+      "pic_shwabshwab_grape_eaten3.mesh"
     ]
   },
   {
@@ -1584,11 +1585,12 @@
     "records": [
       "Items.MediumQualityFood18"
     ],
-    "action": "Eat in stages",
+    "action": "Tear open, then take three termite gummies individually",
     "meshes": [
       "pic_shwabshwab_ketchup.mesh",
       "pic_shwabshwab_ketchup_eaten1.mesh",
-      "pic_shwabshwab_ketchup_eaten2.mesh"
+      "pic_shwabshwab_ketchup_eaten2.mesh",
+      "pic_shwabshwab_ketchup_eaten3.mesh"
     ]
   },
   {
@@ -1597,11 +1599,12 @@
     "records": [
       "Items.MediumQualityFood19"
     ],
-    "action": "Eat in stages",
+    "action": "Tear open, then take three termite gummies individually",
     "meshes": [
       "pic_shwabshwab_blue.mesh",
       "pic_shwabshwab_blue_eaten1.mesh",
-      "pic_shwabshwab_blue_eaten2.mesh"
+      "pic_shwabshwab_blue_eaten2.mesh",
+      "pic_shwabshwab_blue_eaten3.mesh"
     ]
   },
   {
@@ -1652,7 +1655,7 @@
     "records": [
       "Items.MediumQualityFood4"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper with right hand, extract and eat in three bites",
     "meshes": [
       "pic_burrito.mesh",
       "pic_burrito_eaten1.mesh",

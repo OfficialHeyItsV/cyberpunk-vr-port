@@ -143,7 +143,7 @@ struct Prop {
 }
 struct Held {
     syringe: bool,
-    extracted: bool, // Independent Moonchies treat, with its own bite and recovery state.
+    extracted: bool, // Independent unwrapped food, with its own bite and recovery state.
     opened: bool,
     portion: bool,
     served: u8,
@@ -359,6 +359,7 @@ fn prop_write(p: &Prop) {
         }
     }
 }
+include!("consume_surfaces.rs");
 /// One frame of a prop: its model asked once its component is there (hidden first: the host's own bottle is never
 /// seen), switched on when the model has loaded, its chunks and size written when they change. True once it draws the
 /// model asked.
@@ -367,7 +368,7 @@ fn prop_frame(p: &mut Prop) -> bool {
     if !p.asked {
         super::belt::toggle(&c, false);
         p.shown = false;
-        if !crate::engine_objects::component_change_resource_and_appearance(&c, p.mesh, CName::hashed(p.look).0, false) {
+        if !crate::engine_objects::component_change_resource_and_appearance(&c, held_surface(p.mesh), CName::hashed(p.look).0, false) {
             return false;
         }
         (p.asked, p.pending, p.dirty) = (true, true, true);
@@ -508,6 +509,11 @@ fn seat(side: usize, t: &con::Take) -> Option<(V3, Q)> {
 // ---------------------------------------------------------------- the held thing
 /// The liquid's chunks alone, at the level after `bites` sips; None for a thing with no liquid of its own, or none left.
 fn liquid_for(pl: &Handle, model: &'static Model, bites: u8) -> Option<Prop> {
+    if pose_number(model)==195 {
+        let mut layer=prop_spawn(pl,*MASH.get(bites as usize)?,"default")?;
+        layer.mask=1;
+        return Some(layer);
+    }
     match pour(model) {
         Some(Pour::Inside(..)) => return None,
         Some(Pour::Separate(stages)) => {
@@ -552,7 +558,7 @@ fn dress(h: &mut Held) {
             if !model.empty.is_empty() {
                 look = model.empty;
             }
-        } else if h.liquid.is_some() {
+        } else if h.liquid.is_some() && pose_number(model)!=195 {
             mask = !model.fluid;
         }
     }
@@ -577,6 +583,14 @@ fn dress(h: &mut Held) {
         (h.glass.mask, h.glass.scale, h.glass.dirty) = (mask, [scale; 3], true);
     }
     if let Some(l) = h.liquid.as_mut() {
+        if pose_number(model)==195 {
+            if let Some(&mesh)=MASH.get(h.bites as usize) {
+                prop_model(l,mesh,"default");
+                let bit=(h.glass.mask>>1)&FILLS;
+                if l.mask!=bit { l.mask=bit; l.dirty=true; }
+            }
+            return;
+        }
         if let Some(Pour::Separate(stages))=pour(model) {
             if let Some(&stage)=stages.get(h.bites as usize) { prop_model(l,stage,"default"); }
             return;
@@ -1303,7 +1317,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             palm(side).and_then(|p| con::take(h.model.hold, v3(h.model.min), v3(h.model.max), &p, false))
         };
         let device=if h.syringe {226} else if h.kind==HEAL {if std::ptr::eq(h.model,&INJECTOR){2}else{1}} else {drug(h.model)};
-        let fit=if h.syringe {None} else {hand_fit(h.model,if moon_bag(h.model) && !h.extracted {2}else{0},h.bites)};
+        let fit=if h.syringe {None} else {hand_fit(h.model,if snack_bag(h.model) && !h.extracted {2}else{0},h.bites)};
         let seated = take.and_then(|mut t| {
             let at=if let Some(f)=fit {f.place(&palm(side)?,side,&mut t)}
                 else if matches!(device,1|2|217|226) {Some((t.p,t.q))} else {seat(side,&t)};
@@ -1652,15 +1666,21 @@ impl AccessKind {
 fn wrapped_bar(model:&Model)->bool {
     matches!(pose_number(model),61|86|87|140..=144|147|150|174|177|178|190)
 }
-fn moon_bag(model:&Model)->bool {matches!(pose_number(model),135|146)}
+fn burrito(model:&Model)->bool {matches!(pose_number(model),175|176|186)}
+fn snack_bag(model:&Model)->bool {matches!(pose_number(model),135|146) || burrito(model)}
+fn snack_bits(model:&Model)->u64 {if burrito(model) {28} else {4}}
 fn strip(model:&Model)->Option<Accessory>{
-    if moon_bag(model) {
+    if burrito(model) {
+        return Some(Accessory{kind:AccessKind::Strip,bits:1,min:[0.010,-0.033,-0.006],max:[0.088,0.033,0.042]})
+    }
+    if snack_bag(model) {
         return Some(Accessory{kind:AccessKind::Strip,bits:1,min:[0.003,-0.050,0.0],max:[0.078,0.050,0.038]})
     }
     if let Some(top)=rx_top(model){return Some(top)}
     let x=if model.mesh.ends_with("pic_sardines.mesh"){0.055}
         else if model.mesh.ends_with("pic_pepper_chips.mesh"){0.053}
         else if model.mesh.ends_with("pic_dolphin_jerky.mesh"){0.074}
+        else if matches!(pose_number(model),180..=182){0.066}
         else if model.mesh.ends_with("pic_popturd.mesh"){0.063}
         else{return None};
     Some(Accessory{kind:AccessKind::Strip,bits:1,min:[-x,-0.017,-0.002],max:[x,0.017,0.014]})
@@ -1689,10 +1709,18 @@ fn sushi(model:&Model) -> Option<[Accessory;6]> {
     })
 }
 fn accessory(model:&Model) -> Option<Accessory> {
+    // Like the jerky, only the top piece is selectable. Each stage promotes one more gummy.
+    if matches!(pose_number(model),180..=182) {
+        return Some(Accessory {kind: AccessKind::Fish, bits: 2,
+            min: [-0.025,-0.014,-0.016], max: [0.024,0.014,-0.004]})
+    }
     if wrapped_bar(model) {
         return Some(Accessory{kind:AccessKind::Top,bits:3,min:[0.018,-0.025,-0.002],max:[0.095,0.025,0.034]})
     }
-    if moon_bag(model) {
+    if burrito(model) {
+        return Some(Accessory{kind:AccessKind::Fish,bits:snack_bits(model),min:[0.003,-0.021,-0.002],max:[0.060,0.021,0.038]})
+    }
+    if snack_bag(model) {
         return Some(Accessory{kind:AccessKind::Fish,bits:4,min:[0.006,-0.024,-0.002],max:[0.056,0.024,0.044]})
     }
     if let Some(a)=rx_pick(model,0){return Some(a)}
@@ -1792,7 +1820,7 @@ fn fixed_side(model:&Model)->Option<usize> {
     accessory(model).map(|a| if a.kind.right() {0} else {1})
 }
 fn touch_point(a:Accessory)->V3 {
-    if matches!(a.kind, AccessKind::Fish|AccessKind::Beans) { [0.0,0.0,-0.005] } else { mul(add(a.min,a.max),0.5) }
+    if matches!(a.kind, AccessKind::Fish|AccessKind::Beans) && !(a.bits==28 && a.min[0]>0.0) { [0.0,0.0,-0.005] } else { mul(add(a.min,a.max),0.5) }
 }
 // The usable end is not the nearest corner of a packet. Measure in the same frame
 // as the hand's packed model, including the retreating edge of a bitten cake.
@@ -2015,12 +2043,17 @@ fn dress_access(h:&Held,look:&mut &'static str,mask:&mut u64,bounds:&mut ([f32;3
         }
         return
     }
-    if moon_bag(h.model) {
+    if snack_bag(h.model) {
         if h.extracted {
             // Reduced pieces and the stick are standalone meshes.
-            if h.bites==0 {*mask=4;}
+            if h.bites==0 {*mask=snack_bits(h.model);}
         } else {
-            *mask=if h.done {2} else if h.opened {6} else {7};
+            let food=snack_bits(h.model);
+            *mask=if h.done {2} else if h.opened {2|food} else {3|food};
+            if burrito(h.model) {
+                *bounds=([-0.094,-0.035,-0.008],[if h.done {0.003} else {0.088},0.035,0.044]);
+                return
+            }
             *bounds=([-0.106,-0.065,-0.005],[if h.done {0.008} else {0.079},0.065,0.048]);
         }
         return
@@ -2211,7 +2244,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
     // A fresh trigger takes the syringe. Subsequent grip edges carry it like any item.
     // Detached lids, strips and portions release on the second trigger-up.
     let needle=x.spec.kind==AccessKind::Dose && drug(x.model)==226;
-    let snack=moon_bag(x.model) && x.spec.kind==AccessKind::Fish;
+    let snack=snack_bag(x.model) && x.spec.kind==AccessKind::Fish;
     let release=!needle && !snack && x.button.step(side,pressed[side],trig[side]<FREE,block);
     if release && x.local.is_none() {prop_drop(x.part);return used}
     if release {

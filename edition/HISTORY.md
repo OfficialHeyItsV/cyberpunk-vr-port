@@ -4,6 +4,7 @@ These are development milestones. Later changes supersede earlier controls. Use 
 
 | Revision | Change |
 | --- | --- |
+| r131 | Add three Shwabshwab and three Burrito XXL packages with left-hand support and right-trigger opening. Use 155 VR world appearances and keep 14 original. Add reverse faces to opaque surfaces, connect the split hot dog rolls, center the Pitorro gauge, adjust Pingo Pálido and redraw Baalbek, Capacity Booster, RAM Jolt and Stamina Booster. Darken Kopi Kadal coffee. Synchronize Trailerbrew grain with the liquid surface. |
 | r130 | Select 149 VR world appearances and preserve 20 vanilla models. Add 14 tearable wrappers with new Sojasil and Mr. Whitey prints. Extract Sour Planet or Moonchies Original from separate pouches. Add Omniflave’s tear tab and five flavor tabs. Update Toomato and Soulhiker, close all pizza crusts, contour moving liquids through three fills and hold lidded drinks static. |
 | r129 | Run the full game action on the first accepted bite or sip. Keep the remaining portions on the physical item independently of inventory. Use catalog models for vendor purchases and 169 named world item records. |
 | r128 | Fitted both hands across the full catalog and separate parts. Added trigger pickup for the syringe, hand transfers and nearby recovery without a timer. Let portions keep their parent item while it rests. Changed the controller pulse timing for short events. Replaced displaced fills with enclosed, gravity-selected volumes for 131 vessels at all sip levels. |

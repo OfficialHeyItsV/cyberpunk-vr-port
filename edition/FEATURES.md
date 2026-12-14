@@ -200,3 +200,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-37 | r130 | Detach 14 bar seals, extract two Moonchies treats and sip Omniflave after removing the right tab. |
 | CON-38 | r130 | Fit moving fills to 124 vessel interiors. Hold seven lidded surfaces still. Keep the Hooch shell consistent and remove baked coffee foam. |
 | CON-39 | r130 | Correct Toomato reverse print, Soulhiker portrait and all four pizza rims across three stages each. |
+| CON-40 | r131 | Use reverse faces on opaque hand surfaces and continuous split buns on all five hot dog variants. Keep local game resources in a separate private archive. |
+| CON-41 | r131 | Tear open Shwabshwab and take three termite gummies separately. Tear a Burrito XXL wrapper with the right trigger and transfer the food to the right hand. Keep the wrapper discardable. |
+| CON-42 | r131 | Select matching grain and liquid geometry for each Trailerbrew angle at all three volumes. Darken Kopi Kadal. |
+| CON-43 | r131 | Center the Pitorro bars and resize the Pingo Pálido artwork. Update Baalbek Arak and all three booster labels. Give Capacity Booster metallic red lettering. |

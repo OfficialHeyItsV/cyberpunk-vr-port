@@ -206,7 +206,7 @@ mod test_world{
  #[test] fn beans_need_a_right_hand_for_each_portion(){
    let mut count=0;
    for model in &data::MODELS{
-    let Some(a)=accessory(model)else{continue};if moon_bag(model)||a.kind==AccessKind::Dose||!a.kind.portion()||sushi(model).is_some(){continue}
+    let Some(a)=accessory(model)else{continue};if snack_bag(model)||a.kind==AccessKind::Dose||!a.kind.portion()||sushi(model).is_some(){continue}
     count+=1;BITES.set(0);COUNT.set(2);AT.set(ZERO);
     let mut s=new(model,402,FOOD);
     let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
@@ -237,7 +237,7 @@ mod test_world{
     assert_eq!(COUNT.get(),1);assert!(s.held[0].as_ref().unwrap().done);
     assert_eq!(s.held[0].as_ref().unwrap().glass.mask,if strip(model).is_some(){!1u64}else{u64::MAX});
    }
-   assert_eq!(count,8)
+   assert_eq!(count,11)
  }
  #[test]fn sushi_and_drink_records_use_the_right_interactions(){
   for (id,name) in [(0x16C4624E94,"pic_norimaki.mesh"),(0x165D6B1F2E,"pic_nigiri.mesh")]{
