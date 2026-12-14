@@ -1,3 +1,13 @@
+# OfficialHeyItsV · Cyberpunk VR 2.50
+
+**r124** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
+
+[Build the MO2 package](edition/README.md#build-an-mo2-package) · [Controls](edition/README.md#controls) · [All items](edition/CATALOG.md) · [Changes](edition/HISTORY.md) · [Features](edition/FEATURES.md) · [Backports](edition/README.md#backports) · [Credits](edition/CREDITS.md)
+
+Use the [2.50 edition guide](edition/README.md) for the fork. The original project's documentation follows for reference.
+
+---
+
 # CyberpunkVR Port
 
 A full 6DoF **VR mod for Cyberpunk 2077**. Both eyes are rendered by the engine itself, the headset is tracked
