@@ -29,7 +29,7 @@
 //! settle into the pose it lies in: a cigarette rolls on to its side, the lighter falls flat on the broad face it was
 //! already showing.
 //!
-//! WHAT IS LEFT. At most KEEP of them lie about; each goes after LIFE seconds, or once V is FAR away, and all of them
+//! WHAT IS LEFT. The smoke props use KEEP and LIFE. Nearby consumables persist until pickup or distance cleanup. All of them
 //! with no player (a save loading, the main menu). A lit cigarette keeps its glow and its smoke where it lands, and they
 //! die down a minute or so after it has come to rest; the first time it hits something harder than LAND_SPARK a few
 //! sparks jump off its tip (vrp_land_sparks) and are gone within a second. Its effects are its own: started without
@@ -786,8 +786,9 @@ impl Toss {
             floor: None,
             fx: Vec::new(),
         });
-        while self.live.len() > KEEP {
-            self.remove(0);
+        while self.live.iter().filter(|x|!food(x,x.id)).count() > KEEP {
+            let Some(i)=self.live.iter().position(|x|!food(x,x.id)) else {break};
+            self.remove(i);
         }
         if self.throws <= TOLD {
             let spin = len3(w);
@@ -872,7 +873,7 @@ impl Toss {
             } else if e.is_null() && age > RESOLVE_FOR {
                 once(&mut self.told, "resolve".to_string(), || format!("the thrown {} never came into the world", b.def.name));
                 true
-            } else if age > LIFE || (!b.settled && b.t > FLIGHT_MAX) {
+            } else if (age > LIFE && !food(b,b.id)) || (!b.settled && b.t > FLIGHT_MAX) {
                 true
             } else if let Some(p) = vp {
                 b.c[2] < p[2] - 60.0 || (far_check && super::belt::dist(b.c, p) > FAR)
@@ -1061,7 +1062,7 @@ pub(super) fn body(name: &'static str, centre: V3, long: V3, thin: Option<V3>, p
 }
 /// CON-04: the held thing itself flies -- no copy: `id` is the entity consume.rs held, let go of its slot -- with the
 /// cigarette's release (the peak of the hand's last 0.2 s, V's own travel under it, the spin of its last 0.06 s), its
-/// flight and landing, and its end: at most KEEP lie about, each goes after LIFE seconds or once V is FAR away. False
+/// flight and landing. Consumables stay recoverable until V is FAR away. False
 /// when there was no path to throw it along (it is the caller's to delete then).
 pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
     let mut g = TOSS.lock().unwrap_or_else(|p| p.into_inner());
@@ -1113,8 +1114,10 @@ pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
         floor: None,
         fx: Vec::new(),
     });
-    while s.live.len() > KEEP {
-        s.remove(0);
+    // Removed lids and smoke should never evict a recoverable drink.
+    while s.live.iter().filter(|x| !food(x,x.id)).count() > KEEP {
+        let Some(i)=s.live.iter().position(|x|!food(x,x.id)) else {break};
+        s.remove(i);
     }
     true
 }
@@ -1124,7 +1127,7 @@ pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
 // simulation atomically on pickup. Never touch a smoking prop or delete a
 // reclaimed entity. No calls back into consume while holding TOSS.
 fn food(b: &Flying, id: u64) -> bool {
-    id != 0 && b.id == id && matches!(b.def.name, "food or drink" | "upright drink")
+    id != 0 && b.id == id && matches!(b.def.name, "food or drink" | "upright drink" | "removed lid")
 }
 pub(super) fn food_pose(id: u64) -> Option<(V3,Q)> {
     let g = TOSS.lock().unwrap_or_else(|p| p.into_inner());

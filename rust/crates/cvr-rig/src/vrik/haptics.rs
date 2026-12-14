@@ -21,7 +21,7 @@ use std::sync::Mutex;
 
 pub const LEFT: i32 = 1;
 pub const RIGHT: i32 = 2;
-const SEGS: usize = 3;
+use crate::haptic_timing::{Envelope, ENVELOPE0, SEGS};
 const PROFILE_COUNT: i32 = 17;
 /// The row of a lodged blade sliding along the struck model.
 const BLADE_SLIDE_ROW: i32 = 16;
@@ -51,19 +51,7 @@ extern "system" {
 #[no_mangle]
 pub static CyberpunkVR_BladeSlideApplied: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
-#[derive(Clone, Copy)]
-struct Envelope {
-    amp: [f32; SEGS],
-    start: [i64; SEGS],
-    end: [i64; SEGS],
-    /// First segment not yet started; SEGS = idle.
-    next: usize,
-    priority: i32,
-    row: i32,
-    /// When the last segment ends.
-    done: i64,
-}
-const ENVELOPE0: Envelope = Envelope { amp: [0.0; SEGS], start: [0; SEGS], end: [0; SEGS], next: SEGS, priority: 0, row: -1, done: 0 };
+
 
 struct State {
     hand: [Envelope; 2],
@@ -409,16 +397,8 @@ pub unsafe extern "C" fn cvr_haptics_tick() {
                 e.done = e.end[0];
                 CyberpunkVR_HapticStats[0] += 1;
             }
-            let mut started: i32 = -1;
-            while e.next < SEGS && e.start[e.next] <= now {
-                started = e.next as i32;
-                e.next += 1;
-            }
-            if started >= 0 && e.amp[started as usize] > 0.0 {
-                let left = (e.end[started as usize] - now) as f64 / qpc_freq() as f64;
-                if left > 0.003 {
-                    due[h] = (e.amp[started as usize], left as f32, e.row == BLADE_SLIDE_ROW);
-                }
+            if let Some((amp, seconds)) = e.advance(now, qpc_freq()) {
+                due[h] = (amp, seconds, e.row == BLADE_SLIDE_ROW);
             }
             if now >= e.done && haptic_route::vehicle_gain() > 0.0 && vehicle_fresh(g_isDriving.load(Relaxed), now_ms, vehicle_ms) {
                 let held = super::wheel_grab::cvr_anim_wheel_blend(h as i32) > 0.01;

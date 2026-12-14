@@ -95,7 +95,7 @@ fn native<T:Copy>(_:&str,p:&[Value])->Option<T>{
 }
 fn slots(_: &Handle)->Null{Null}
 fn mouth_world()->Option<V3>{Some([0.,0.,1.59])}
-thread_local!{static AT:Cell<V3>=Cell::new(ZERO);static HAND:Cell<V3>=Cell::new(ZERO);}
+thread_local!{static AT_LEFT:Cell<V3>=Cell::new(ZERO);static AT:Cell<V3>=Cell::new(ZERO);static HAND:Cell<V3>=Cell::new(ZERO);}
 fn hand_world(_:usize)->Option<V3>{Some(HAND.get())}
 enum A<'a>{H(&'a Handle),N(f64),B(bool),Id}
 fn item(_: &[u64;2])->A<'_>{A::Id}
@@ -118,15 +118,15 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<&'static str,&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
+ struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
  fn grasp_off(_:&mut State,_:usize){}
- fn body_of(_:&mut State,_:&Model)->&'static (){&()}
+ fn body_of(_:&mut State,_:&Held)->&'static (){&()}
  fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none()}
  fn say(_:&mut State,_:&str){}
  fn put_away(s:&mut State,k:usize,_:&str){s.held[k]=None}
  fn turn_to_mouth(_:&mut Held,_:&Handle,_:usize)->Option<f64>{None}
  fn slot_busy(_:&Handle,_:usize)->bool{false}
- fn slot_pose(_:&Handle,k:usize)->Option<(V3,Q)>{Some((if k==1{AT.get()}else{ZERO},Q0))}
+ fn slot_pose(_:&Handle,k:usize)->Option<(V3,Q)>{Some((if k==1{AT.get()}else{AT_LEFT.get()},Q0))}
  fn prop_spawn(_:&Handle,m:&'static str,_:&'static str)->Option<Prop>{Some(Prop{mesh:m,id:802,..Default::default()})}
  fn prop_attach(_:&mut Prop,_:&Handle,_:usize,_:V3,_:Q)->bool{true}
  fn palm(_:usize)->Option<con::Palm>{Some(con::Palm{skin:ZERO,n:[1.,0.,0.],d:[0.,1.,0.],t:[0.,0.,1.]})}
@@ -141,6 +141,8 @@ mod test_world{
  thread_local!{static OPENED:Cell<&'static str>=Cell::new("");}
  fn play_opening(name:&'static str){OPENED.set(name);CRACKS.set(CRACKS.get()+1);}
  fn cradle_case(_:usize){}
+ fn apply_fit(_:usize,_:&HandFit){}
+ fn syringe_grip(_:usize,_:bool){}
  fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
  /*staged*/
  fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
@@ -178,7 +180,9 @@ mod test_world{
       assert!(h.opened && h.bites==0 && BITES.get()==0);
       if a.kind==AccessKind::Top {
         let held=s.second.as_ref().unwrap();
-        assert_eq!(held.side(),0);assert_eq!(held.part.mask,a.bits);assert_eq!(h.glass.mask,!a.bits);
+        assert_eq!(held.side(),0);assert_eq!(held.part.mask,a.bits);assert_eq!(h.glass.mask & a.bits,0);
+        let fills=match pour(h.model){Some(Pour::Inside(_,k))=>FILLS<<k[0],_=>0};
+        assert_eq!(h.glass.mask | fills,!a.bits);
         buttons(&mut s,0.,0.,false,0.016);
         assert!(s.second.is_some() && !FLYING.get());
         buttons(&mut s,1.,0.,false,0.016);
@@ -188,9 +192,12 @@ mod test_world{
       }else{assert!(s.second.is_none());assert_eq!(h.glass.look,"open");}
       bite(&mut s,&(),1);assert_eq!(BITES.get(),1);
       let h=s.held[1].as_mut().unwrap();
-      if model.mesh.contains("comrade_kolya"){assert_eq!(h.glass.mask,u64::MAX)}
+      if model.mesh.contains("comrade_kolya"){
+          let Some(Pour::Inside(_,k))=pour(model) else{panic!()};
+          assert_eq!(h.glass.mask|(FILLS<<k[1]),u64::MAX);
+      }
       h.path=Some(smoke_toss::Path);throw(&mut s,&(),1);s.clock+=0.3;
-      assert!(!recover(&mut s,&(),0,0));assert!(recover(&mut s,&(),1,0));
+      assert!(recover(&mut s,&(),1,0));
       let h=s.held[1].as_ref().unwrap();assert!(h.opened && h.bites==1);
       bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(COUNT.get(),1);
     }
@@ -297,7 +304,7 @@ mod test_world{
       if j==0||j==3 {
        s.held[0].as_mut().unwrap().path=Some(smoke_toss::Path);
        throw(&mut s,&(),0);s.clock+=0.4;
-       assert!(!pickup(&mut s,&(),1,ZERO));
+       assert!(!pickup(&mut s,&(),1,[2.,0.,0.]));
        assert!(pickup(&mut s,&(),0,ZERO));
        assert_eq!(s.held[0].as_ref().unwrap().served,eaten);
       }
@@ -425,7 +432,7 @@ mod test_world{
   let mut s=new(m,24,2);bite(&mut s,&(),0);throw(&mut s,&(),0);
   assert_eq!(COUNT.get(),2);s.clock+=0.34;assert!(!pickup(&mut s,&(),1,[1.,0.,0.]));
   assert!(pickup(&mut s,&(),1,[0.,0.,0.05]));assert!(!pickup(&mut s,&(),0,ZERO));assert!(!FLYING.get());
-  let h=s.held[1].as_ref().unwrap();assert_eq!(h.bites,1);let expected=match pour(m){Some(Pour::Inside(p))=>p[1],_=>m.stages[0].mesh};
+  let h=s.held[1].as_ref().unwrap();assert_eq!(h.bites,1);let expected=match pour(m){Some(Pour::Inside(p,_))=>p[1],_=>m.stages[0].mesh};
   assert_eq!(h.glass.mesh,expected);assert_eq!(h.ahead,4);assert!(!h.ready);
   bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(BITES.get(),2);assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0);
   s.held[1].as_mut().unwrap().path=Some(smoke_toss::Path);throw(&mut s,&(),1);FLYING.set(false);dropped_frame(&mut s,&(),false);

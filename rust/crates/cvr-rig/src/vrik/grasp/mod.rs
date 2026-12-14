@@ -41,6 +41,26 @@ use std::sync::{Mutex, MutexGuard};
 
 mod baked;
 mod close;
+mod syringe;
+pub use syringe::syringe_grip;
+
+/// Apply a fitted five-digit pose to an item already owned by this hand.
+pub fn item_fit(side: usize, joints: &[[i16; 4]; 15]) {
+    if side >= 2 { return; }
+    let mut st = lock(side);
+    if !st.active || st.person { return; }
+    st.item_pads = None;
+    st.req.baked = true;
+    st.req.baked_kind = Kind::Wrap as i32;
+    st.req.baked_delta = [ID; SLOTS];
+    for (i, finger) in joints.chunks_exact(3).enumerate() {
+        let slots = if i == 0 { THUMB_SLOTS } else { FINGERS[i - 1].slot };
+        for j in 0..3 {
+            st.req.baked_delta[slots[j]] = finger[j].map(|x| f32::from(x) / 32767.);
+        }
+    }
+    st.rev = st.rev.wrapping_add(1);
+}
 mod natives;
 mod person;
 mod seat;
@@ -1103,9 +1123,6 @@ pub fn item_contacts(side:usize, pads:[Option<[f32;3]>;3]) {
     let mut st=lock(side);
     if !st.active || st.req.baked || st.person {return;}
     st.rev=st.rev.wrapping_add(1);
-    // A plunger target marks the syringe. The narrow barrel needs a wrap
-    // below the wings instead of a three-tip pinch around its middle.
-    if pads[0].is_some() {st.req.force=Kind::Wrap as i32;}
     st.item_pads=Some((st.rev,pads));
 }
 
