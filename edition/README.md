@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**r137** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**r138** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -15,7 +15,7 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --classic-drinks "D:\Sources\######HD Drinks.archive" --tableware "D:\Sources\0ImprovedBottlesAndTableware.archive" --out "D:\VR-pack-r137"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --classic-drinks "D:\Sources\######HD Drinks.archive" --tableware "D:\Sources\0ImprovedBottlesAndTableware.archive" --out "D:\VR-pack-r138"
 ```
 
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the seven item archives (`vr_cellar_r123`, `vr_drink_maps`, `vr_hand_surfaces`, `vr_pour_r126`, `vr_pour_r130_01`, `vr_pour_r130_02` and `vr_world_items`), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
@@ -72,6 +72,13 @@ The [425 original fit records](poses.json) cover 244 catalog entries, two equipp
 The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For 124 moving fills, each vessel has a measured inner contour with a clearance margin. For each of three nonempty levels the renderer selects one of 50 closed shapes cut at a constant volume. The seven lidded teas and coffees reuse one upright surface. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
 
 Bolshevik uses clear glass around an opaque amber-brown liquid. Its shell and portrait use smooth normals with no metallic grain. Ab-Synth uses green-tinted glass around brighter green liquid. The glass keeps its tint when empty. Each drink has its own color texture with a uniform value across all mip levels. The same colors apply to the static models and to every moving fill.
+
+In r138, 31 more bottles use smooth translucent liquid without reflections on either face. The five water variants retain 58% opacity and the others retain 83%. Where the glass shared the patterned texture, the interior no longer reflects light and the exterior keeps a softer highlight. The print masks, glass tints and fill geometry are unchanged. The 87 static liquid materials use the same colors as their moving counterparts. Both Abydos bottles retain their opaque shells.
+
+| Material change | Catalog IDs |
+| --- | --- |
+| Liquid and glass | 64, 65, 68, 69, 70, 102, 105, 106, 108, 109, 151, 152, 154, 155, 156, 157, 195, 196, 209, 210, 211, 212, 213, 216 |
+| Liquid only | 63, 67, 78, 79, 103, 104, 207 |
 
 ### Drink alignment and texture checks
 
@@ -151,6 +158,8 @@ cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p 
 ```
 
 Blender checked all 150 Trailerbrew grain and liquid combinations against the glass. The grain and beer components share one orientation decision at each of three fill levels. The [private surface builder](held_surfaces.py) prepares 53 held props from installed assets. It preserves original game paths and creates a separate archive for the hand renderer. The custom catalog uses cooked mesh backs for opaque films and printed surfaces. Transparent shells retain their original wall geometry.
+
+The r138 audit checked all 1,707 resources and compared the 4,650 bottle fill meshes with the offline viewer. All 77 simulated interaction tests passed. Test the bottles in the headset under bright and dark lighting to assess the final glass rendering.
 
 For r137, the archive audit checked all 1,707 resources and 218 external references. All 300 liquid meshes for these two bottles matched the geometry in the offline viewer. The 77 simulated interaction tests passed. Check transparency and highlights under in-game lighting in both eyes.
 

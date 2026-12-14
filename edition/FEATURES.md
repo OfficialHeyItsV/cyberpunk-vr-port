@@ -214,3 +214,4 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-51 | r135 | Present printed food and medication packaging in either hand. Keep tear ends accessible and the grip fixed to the hand after pickup. |
 | CON-52 | r136 | Use fitted contacts for each hand and stage. Preserve orientation and input state when removing a wrapper. Select the closest supported turn on pickup. |
 | CON-53 | r137 | Separate liquid color from shell tint for Bolshevik and Ab-Synth. Use opaque fills with smooth glass at every sip and while set down. |
+| CON-54 | r138 | Remove patterned reflections from 31 translucent liquid materials and from the inside walls of 24 matching bottles. Preserve the exterior glass color and printed artwork. |
