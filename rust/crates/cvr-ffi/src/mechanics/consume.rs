@@ -143,6 +143,7 @@ struct Prop {
 }
 struct Held {
     syringe: bool,
+    extracted: bool, // Independent Moonchies treat, with its own bite and recovery state.
     opened: bool,
     portion: bool,
     served: u8,
@@ -633,6 +634,7 @@ fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model
     let liquid = liquid_for(pl, model, bites);
     let mut h = Held {
         syringe: detached,
+        extracted: false,
         opened: kind <= ALCOHOL && s.opened.remove(&tdbid).is_some(),
         portion:false,
         served: 0, sushi_slot:0,
@@ -1301,7 +1303,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             palm(side).and_then(|p| con::take(h.model.hold, v3(h.model.min), v3(h.model.max), &p, false))
         };
         let device=if h.syringe {226} else if h.kind==HEAL {if std::ptr::eq(h.model,&INJECTOR){2}else{1}} else {drug(h.model)};
-        let fit=if h.syringe {None} else {hand_fit(h.model,0,h.bites)};
+        let fit=if h.syringe {None} else {hand_fit(h.model,if moon_bag(h.model) && !h.extracted {2}else{0},h.bites)};
         let seated = take.and_then(|mut t| {
             let at=if let Some(f)=fit {f.place(&palm(side)?,side,&mut t)}
                 else if matches!(device,1|2|217|226) {Some((t.p,t.q))} else {seat(side,&t)};
@@ -1407,7 +1409,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
         return;
     }
     // at the mouth
-    if h.done || block || h.syringe || is_puff(h.model) || keg(h.model) || locked(h) || accessory(h.model).is_some_and(|a|a.kind.portion()) {
+    if h.done || block || h.syringe || is_puff(h.model) || keg(h.model) || locked(h) || (!h.extracted && accessory(h.model).is_some_and(|a|a.kind.portion())) {
         return;
     }
     let Some(d) = dist else { return };
@@ -1480,7 +1482,7 @@ pub(super) fn wheel_kind(record:u64,kind:i32)->i32 {
     if kind>0 && med_id(record)!=0 {7}else{kind}
 }
 fn is_puff(model:&Model)->bool {matches!(drug(model),217|219|220)}
-fn held_side(h:&Held)->Option<usize>{if h.syringe {Some(1)}else{fixed_side(h.model)}}
+fn held_side(h:&Held)->Option<usize>{if h.syringe || h.extracted {Some(1)}else{fixed_side(h.model)}}
 fn wanted_side(s:&State,m:&Model,id:u64)->Option<usize>{
     if drug(m)==226 {
         if let Some(d)=s.dropped.iter().find(|d|d.held.tdbid==id && stocked(&d.held)){return held_side(&d.held)}
@@ -1647,7 +1649,14 @@ impl AccessKind {
     fn portion(self)->bool { matches!(self,Self::Dose|Self::Beans|Self::Fish|Self::Sushi(_)) }
     fn right(self)->bool { self.portion() || self==Self::Strip }
 }
+fn wrapped_bar(model:&Model)->bool {
+    matches!(pose_number(model),61|86|87|140..=144|147|150|174|177|178|190)
+}
+fn moon_bag(model:&Model)->bool {matches!(pose_number(model),135|146)}
 fn strip(model:&Model)->Option<Accessory>{
+    if moon_bag(model) {
+        return Some(Accessory{kind:AccessKind::Strip,bits:1,min:[0.003,-0.050,0.0],max:[0.078,0.050,0.038]})
+    }
     if let Some(top)=rx_top(model){return Some(top)}
     let x=if model.mesh.ends_with("pic_sardines.mesh"){0.055}
         else if model.mesh.ends_with("pic_pepper_chips.mesh"){0.053}
@@ -1680,6 +1689,12 @@ fn sushi(model:&Model) -> Option<[Accessory;6]> {
     })
 }
 fn accessory(model:&Model) -> Option<Accessory> {
+    if wrapped_bar(model) {
+        return Some(Accessory{kind:AccessKind::Top,bits:3,min:[0.018,-0.025,-0.002],max:[0.095,0.025,0.034]})
+    }
+    if moon_bag(model) {
+        return Some(Accessory{kind:AccessKind::Fish,bits:4,min:[0.006,-0.024,-0.002],max:[0.056,0.024,0.044]})
+    }
     if let Some(a)=rx_pick(model,0){return Some(a)}
     if let Some(pieces)=sushi(model){return Some(pieces[0])}
     Some(match model.mesh {
@@ -1722,7 +1737,7 @@ fn accessory(model:&Model) -> Option<Accessory> {
         r"betapatch\vr_cellar\pic_holobites_grape_pie.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [-0.0753994, -0.0087800, -0.1587792], max: [-0.0530004, 0.0087800, -0.1280010] },
         r"betapatch\vr_cellar\pic_holobites_mint_pie.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [-0.0753994, -0.0087800, -0.1587792], max: [-0.0530004, 0.0087800, -0.1280010] },
         r"betapatch\vr_cellar\pic_holobites_peach_pie.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [-0.0753994, -0.0087800, -0.1587792], max: [-0.0530004, 0.0087800, -0.1280010] },
-        r"betapatch\vr_cellar\pic_orgiatic_salsa_agave.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [0.0710010, -0.0256646, 0.0041601], max: [0.0902093, -0.0063351, 0.0198402] },
+        r"betapatch\vr_cellar\pic_orgiatic_salsa_agave.mesh" | r"betapatch\vr_cellar\pic_orgiatic.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [0.0710010, -0.0256646, 0.0041601], max: [0.0902093, -0.0063351, 0.0198402] },
         r"betapatch\vr_cellar\pic_orgiatic_vinegar_chilli.mesh" => Accessory { kind: AccessKind::Top, bits: 3, min: [0.0710010, -0.0256646, 0.0041601], max: [0.0902093, -0.0063351, 0.0198402] },
         r"betapatch\vr_cellar\pic_moonchies_andromeda.mesh" => Accessory { kind: AccessKind::Top, bits: 7, min: [-0.0070678, -0.0167330, -0.0923369], max: [0.0817892, 0.0159992, 0.0003486] },
         r"betapatch\vr_cellar\pic_moonchies_pulsar.mesh" => Accessory { kind: AccessKind::Top, bits: 7, min: [-0.0070678, -0.0167330, -0.0923369], max: [0.0817892, 0.0159992, 0.0003492] },
@@ -1782,6 +1797,7 @@ fn touch_point(a:Accessory)->V3 {
 // The usable end is not the nearest corner of a packet. Measure in the same frame
 // as the hand's packed model, including the retreating edge of a bitten cake.
 fn snack_point(model:&Model,bites:u8)->Option<V3> {
+    if pose_number(model)==135 {return Some([0.032,0.0,0.021])}
     match drug(model) {
         217=>return Some([-0.0383,0.0,0.0115]),
         219=>return Some([0.0123,0.0,0.1267]),
@@ -1793,7 +1809,7 @@ fn snack_point(model:&Model,bites:u8)->Option<V3> {
     let path=model.mesh;
     if path.ends_with("pic_holobites_grape_pie.mesh") || path.ends_with("pic_holobites_mint_pie.mesh") || path.ends_with("pic_holobites_peach_pie.mesh") {
         Some([-0.055,0.0,-0.150])
-    } else if path.ends_with("pic_orgiatic_salsa_agave.mesh") || path.ends_with("pic_orgiatic_vinegar_chilli.mesh") {
+    } else if path.ends_with("pic_orgiatic.mesh") || path.ends_with("pic_orgiatic_salsa_agave.mesh") || path.ends_with("pic_orgiatic_vinegar_chilli.mesh") {
         Some([0.073,-0.016,0.012])
     } else if path.ends_with("pic_moonchies_andromeda.mesh") || path.ends_with("pic_moonchies_pulsar.mesh") {
         Some([[0.0625,0.0445,0.0285][bites.min(2) as usize],0.0,-0.046])
@@ -1933,7 +1949,7 @@ fn click(ready:&mut bool,t:f64)->bool {
 }
 fn locked(h:&Held)->bool {
     if keg(h.model){return !h.portion}
-    if h.syringe{return false}
+    if h.syringe || h.extracted{return false}
     accessory(h.model).is_some_and(|a| if a.kind.portion() {!h.portion || (!h.opened && strip(h.model).is_some())} else {!h.opened})
 }
 // Match the actual closure geometry. Pull tabs and crown seals have
@@ -1991,6 +2007,24 @@ fn expose(h:&mut Held) {
     dress(h);
 }
 fn dress_access(h:&Held,look:&mut &'static str,mask:&mut u64,bounds:&mut ([f32;3],[f32;3])) {
+    if wrapped_bar(h.model) {
+        if h.bites==0 {
+            // First four chunks form the sealed film. Two end faces detach together.
+            *mask=if h.opened {!15} else if pose_number(h.model)==61 {15 | (7<<6)} else {15};
+            if !h.opened {bounds.0[0]=-0.095;bounds.1[0]=0.095;}
+        }
+        return
+    }
+    if moon_bag(h.model) {
+        if h.extracted {
+            // Reduced pieces and the stick are standalone meshes.
+            if h.bites==0 {*mask=4;}
+        } else {
+            *mask=if h.done {2} else if h.opened {6} else {7};
+            *bounds=([-0.106,-0.065,-0.005],[if h.done {0.008} else {0.079},0.065,0.048]);
+        }
+        return
+    }
     if keg(h.model){*mask=if h.portion {!(KEG_SPOUT|KEG_COIL|KEG_LINK)} else {!KEG_LINK};return}
     let Some(a)=accessory(h.model) else{return};
     if h.opened {if let Some(top)=strip(h.model){*mask &= !top.bits;}}
@@ -2116,7 +2150,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
     if s.second.is_none() && !block {
         for side in 0..2 {
             let Some(h)=s.held[1-side].as_ref() else{continue};
-            if h.done || h.syringe || h.portion || !h.glass.shown || !hand_free(s,pl,side) {continue}
+            if h.done || h.syringe || h.extracted || h.portion || !h.glass.shown || !hand_free(s,pl,side) {continue}
             let Some(a)=accessory(h.model) else{continue};
             let a=if h.opened {rx_pick(h.model,h.bites).unwrap_or(a)} else {strip(h.model).unwrap_or(a)};
             if !a.kind.portion() && h.opened {continue}
@@ -2177,7 +2211,8 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
     // A fresh trigger takes the syringe. Subsequent grip edges carry it like any item.
     // Detached lids, strips and portions release on the second trigger-up.
     let needle=x.spec.kind==AccessKind::Dose && drug(x.model)==226;
-    let release=!needle && x.button.step(side,pressed[side],trig[side]<FREE,block);
+    let snack=moon_bag(x.model) && x.spec.kind==AccessKind::Fish;
+    let release=!needle && !snack && x.button.step(side,pressed[side],trig[side]<FREE,block);
     if release && x.local.is_none() {prop_drop(x.part);return used}
     if release {
         if let (Some(path),Some((lp,lq)),Some((p,q)))=(&mut x.path,x.local,slot_pose(pl,side)) {
@@ -2199,21 +2234,21 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
             if scoop && x.recovered {restore_piece(s,x.source);}
             prop_drop(x.part);return used
         }
-        if needle {
+        if needle || snack {
             // Transfer the inventory token only after attachment to the receiving hand succeeds.
             let h=s.held[parent].as_mut().unwrap();
             let mut dose=Held{
-                id:h.id,tdbid:h.tdbid,kind:h.kind,model:h.model,hold:con::UP,syringe:true,
+                id:h.id,tdbid:h.tdbid,kind:h.kind,model:h.model,hold:if snack {h.model.hold}else{con::UP},syringe:needle,extracted:snack,
                 opened:true,portion:false,served:0,sushi_slot:0,bites:0,done:false,
                 glass:x.part,liquid:None,since:s.clock,take:None,local:Some(local),mouth:Default::default(),
-                scale:1.,cut:[0.;3],bounds:h.bounds,ready:false,path:None,used:-1e9,contact:Default::default()
+                scale:1.,cut:[0.;3],bounds:(h.model.min,h.model.max),ready:false,path:None,used:-1e9,contact:Default::default()
             };
-            h.done=true;h.tdbid=0;h.id=[0,0];h.bites=con::BITES;
+            h.done=true;h.tdbid=0;h.id=[0,0];h.bites=if snack {0}else{con::BITES};
             dress(h);dress(&mut dose);
             if prop_frame(&mut h.glass){prop_show(&mut h.glass,true)}
             prop_show(&mut dose.glass,true);
             grasp_set(s,side,&t,p,q);
-            syringe_grip(side,false);
+            if needle {syringe_grip(side,false);} else if let Some(f)=fit {apply_fit(side,f);}
             dose.take=Some(t);
             s.held[side]=Some(dose);
             return used;

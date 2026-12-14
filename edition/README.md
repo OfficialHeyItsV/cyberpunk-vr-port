@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**r129** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**r130** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -15,19 +15,19 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r129"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r130"
 ```
 
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package already contains `r6/scripts/VRConsume/VRConsume.reds`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the three item archives (vr_cellar_r123, vr_pour_r126 and vr_world_items), the matching archive.xl and YAML files and the four VRConsume opening sounds together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [898 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, the liquid archive and an original can-opening sound, 165 shader overrides, the r129 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [958 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r130 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
-The [record map](world-records.tsv) connects all 169 named game records to full, unused models. These include 42 records with an existing bottle appearance. Both Black Lace records use the same design. World RealFruit uses the orange and fresh hand draws can still select all four fruits.
+The [record map](world-records.tsv) covers 169 item records, including both Black Lace variants. The [world selection](world_items.py) uses 149 VR appearances. The 20 entries that keep vanilla world appearances are 80, 90, 93–96, 101, 175, 176, 179–182, 186, 199–203 and 206. The held models and identifiable vendor purchases still use the interactive catalog. Fresh RealFruit draws can select any of the four fruits.
 
-[The packager](world_items.py) builds item entities and appearances from your installed game 2.50 templates. It reads the original factory table, food template and appearance file, then gives every record a private entity. It checks the cooked resource paths and visible components with WolvenKit. Keep ArchiveXL and TweakXL enabled. The map covers objects spawned by item record, the wheel and identifiable vendor purchases. Inventory artwork, decorative scenery and quest props placed directly by mesh remain unchanged. Scene events without an item ID keep their original fallback.
+[The packager](world_items.py) builds item entities and appearances from your installed game 2.50 templates. It reads the original factory table, food template and appearance file, then gives each selected record a private entity. It checks the cooked resource paths and visible components with WolvenKit. Keep ArchiveXL and TweakXL enabled. The map covers objects spawned by item record, the wheel and identifiable vendor purchases. Inventory artwork, decorative scenery and quest props placed directly by mesh remain unchanged. Scene events without an item ID keep their original fallback.
 
 The first successful portion runs the existing full consume action once. Opening, handing over or setting down an item does not spend it. A started item can be picked up and finished after its inventory stack reaches zero. A different unit of the same type has its own unopened state. Empty containers do not grant effects. Equipped neck devices retain the game's charge and cooldown rules.
 
@@ -41,6 +41,9 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | --- | --- |
 | Open a can | Touch the tab with your left hand and press left trigger. The can cracks open once. The hinged tab stays attached. |
 | Open a bottle, jar, tube or sealed nozzle | Press and release trigger at the top to take the detached piece. Press the same trigger again and let go to drop it. |
+| Wrapped bars | Use the opposite trigger at the right end. Release once to keep the torn foil. Press and release it again to discard the foil. Eat the bar in three bites. |
+| Sour Planet and Moonchies Original | Tear the left-hand pouch and release the strip as above. Use the right trigger to take the treat. The pouch can now be discarded. The candy shrinks over three licks and leaves a stick. The moonpie takes three bites. |
+| Orgiatic Omniflave | Tear the tag on the right. Take three sips from the nozzle. |
 | Chips, beans, fish, jerky and other finger foods | Hold the pack on the left. Tear the seal with right trigger, release, then press and release again to discard the strip. Take a portion with right trigger. Bring it to your mouth or use another trigger cycle to set that portion down. You can set the pack down while eating. |
 | Sushi | Hold the tray on the left. Point the right hand at an uneaten piece and press right trigger. Eat all six in any order. |
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. The first accepted bite or sip spends one inventory unit and applies the normal game effects. Later portions only change that physical object. |
@@ -56,9 +59,9 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 
 ### Hand placement and liquids
 
-The [425 fitted poses](poses.json) cover 244 catalog entries, two equipped healing devices, 92 detachable parts and 87 changes to the grip as an item is used. The [original dimensions](holds.json) describe the 171 custom designs. A [separate syringe pose](../rust/crates/cvr-rig/src/vrik/grasp/syringe.rs) seats the thumb pad against the plunger with the index and middle fingers under the wings. The fingers follow the stroke. Successful injection cues the health monitor effect.
+The [425 original fit records](poses.json) cover 244 catalog entries, two equipped healing devices, 92 detachable parts and 87 changes to the grip as an item is used. Four additional [runtime fits](../rust/crates/cvr-ffi/src/mechanics/consume_poses.rs) cover the foil, the Moonchies strip and two pouch grips. The [original dimensions](holds.json) describe the 171 custom designs. A [separate syringe pose](../rust/crates/cvr-rig/src/vrik/grasp/syringe.rs) seats the thumb pad against the plunger with the index and middle fingers under the wings. The fingers follow the stroke. Successful injection cues the health monitor effect.
 
-The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For each of three nonempty levels, the renderer selects one of 50 closed shapes clipped to the vessel interior. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
+The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For 124 moving fills, each vessel has a measured inner contour with a clearance margin. For each of three nonempty levels the renderer selects one of 50 closed shapes cut at a constant volume. The seven lidded teas and coffees reuse one upright surface. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
 
 ### Opening sounds
 
@@ -115,7 +118,7 @@ Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.
 
 ## Development and checks
 
-The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
+The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. This release used Rust 1.100.0 with the 2.50 branch dependencies and remapped local build paths. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
 
 ```powershell
 py -3 -B edition/tests/exercise.py
@@ -123,7 +126,7 @@ py -3 -B edition/tests/digits.py
 cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p cvr-rig
 ```
 
-r129 passed 63 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The hand review used rendered geometry on a captured first-person rig for both hands. The liquid check inspected the packed meshes for all 19,650 fill and orientation combinations. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
+r130 passed 65 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The earlier r128 hand review used rendered geometry on a captured first-person rig for both hands. Blender checked 18,600 moving fill and orientation combinations against the vessel walls after a WolvenKit round trip. Automated interaction tests also checked 1,050 lidded cases for a stable surface. New grips still need a hands-on VR check. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
 
 ### Headset smoke test
 

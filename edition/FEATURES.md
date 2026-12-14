@@ -196,3 +196,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-33 | r128 | Start short haptic events on the first available output frame and skip unused intervals across the port. |
 | CON-34 | r129 | Charge one unit on the first accepted portion. Keep later sips, bites and served sushi pieces on the same physical item through transfers and recovery. |
 | CON-35 | r129 | Resolve 169 named records to dedicated world entities and use the catalog models for matching purchases. Preserve generic fallback behavior for unknown items. |
+| CON-36 | r130 | Keep 20 original world appearances. Use the approved VR models for 149 records, including the newly wrapped bars. |
+| CON-37 | r130 | Detach 14 bar seals, extract two Moonchies treats and sip Omniflave after removing the right tab. |
+| CON-38 | r130 | Fit moving fills to 124 vessel interiors. Hold seven lidded surfaces still. Keep the Hooch shell consistent and remove baked coffee foam. |
+| CON-39 | r130 | Correct Toomato reverse print, Soulhiker portrait and all four pizza rims across three stages each. |

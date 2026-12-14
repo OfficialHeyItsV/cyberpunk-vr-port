@@ -30,7 +30,7 @@
     "records": [
       "Items.CombatFood2"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_creatine_log.mesh",
       "pic_creatine_log_eaten1.mesh",
@@ -362,7 +362,7 @@
     "records": [
       "Items.GoodQualityFood3"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_food_dark_choco.mesh",
       "pic_food_dark_choco_eaten1.mesh",
@@ -375,7 +375,7 @@
     "records": [
       "Items.GoodQualityFood4"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_food_milk_choco.mesh",
       "pic_food_milk_choco_eaten1.mesh",
@@ -1001,7 +1001,7 @@
     "records": [
       "Items.LowQualityFood19"
     ],
-    "action": "Eat in stages",
+    "action": "Tear pouch, take treat, then lick",
     "meshes": [
       "pic_moonchies_sour_planet.mesh",
       "pic_moonchies_sour_planet_eaten1.mesh",
@@ -1071,7 +1071,7 @@
     "records": [
       "Items.LowQualityFood24"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_sojasil_eruption.mesh",
       "pic_sojasil_eruption_eaten1.mesh",
@@ -1084,7 +1084,7 @@
     "records": [
       "Items.LowQualityFood25"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_sojasil_molotov_cocktail.mesh",
       "pic_sojasil_molotov_cocktail_eaten1.mesh",
@@ -1097,7 +1097,7 @@
     "records": [
       "Items.LowQualityFood26"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_sojasil_nitroglycerin.mesh",
       "pic_sojasil_nitroglycerin_eaten1.mesh",
@@ -1110,7 +1110,7 @@
     "records": [
       "Items.LowQualityFood27"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_sojasil_radioactive.mesh",
       "pic_sojasil_radioactive_eaten1.mesh",
@@ -1123,7 +1123,7 @@
     "records": [
       "Items.LowQualityFood28"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_sojasil_second_impact.mesh",
       "pic_sojasil_second_impact_eaten1.mesh",
@@ -1149,7 +1149,7 @@
     "records": [
       "Items.LowQualityFood5"
     ],
-    "action": "Eat in stages",
+    "action": "Tear pouch, take treat, then eat",
     "meshes": [
       "pic_moonchies_original.mesh",
       "pic_moonchies_original_eaten1.mesh",
@@ -1162,7 +1162,7 @@
     "records": [
       "Items.LowQualityFood6"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_mr_whitey.mesh",
       "pic_mr_whitey_eaten1.mesh",
@@ -1175,7 +1175,7 @@
     "records": [
       "Items.LowQualityFood7"
     ],
-    "action": "Eat in stages",
+    "action": "Remove tab, then sip",
     "meshes": [
       "pic_orgiatic.mesh"
     ]
@@ -1200,7 +1200,7 @@
     "records": [
       "Items.LowQualityFood9"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_soiasil_dynamite.mesh",
       "pic_soiasil_dynamite_eaten1.mesh",
@@ -1493,7 +1493,7 @@
     "records": [
       "Items.MediumQualityFood11"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_food_mrwhitey_adam.mesh",
       "pic_food_mrwhitey_adam_eaten1.mesh",
@@ -1532,7 +1532,7 @@
     "records": [
       "Items.MediumQualityFood14"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_food_mrwhitey_mint.mesh",
       "pic_food_mrwhitey_mint_eaten1.mesh",
@@ -1545,7 +1545,7 @@
     "records": [
       "Items.MediumQualityFood15"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_mr_whitey_spice.mesh",
       "pic_mr_whitey_spice_eaten1.mesh",
@@ -1701,7 +1701,7 @@
     "records": [
       "Items.MediumQualityFood8"
     ],
-    "action": "Eat in stages",
+    "action": "Tear wrapper, then eat",
     "meshes": [
       "pic_food_yikes_tofubar.mesh",
       "pic_food_yikes_tofubar_eaten1.mesh",

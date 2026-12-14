@@ -480,7 +480,10 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
     let a=(2.*(1.+z)).sqrt();
     let q=if a>0.0001 {[y/a,-x/a,0.,a*0.5]}else{[1.,0.,0.,0.]};
     level_liquid(h,q);
-    assert_eq!(mask(h),fixed|(1u64<<(k as usize+i)),"{} {i}",m.mesh);
+    let hidden=matches!(pose_number(m),75..=77|112|114|117|160);
+    if hidden {assert_eq!(h.glass.mesh,match layout{Pour::Inside(stage,_)=>stage[0],_=>panic!()});}
+    let index=if hidden {0}else{i};
+    assert_eq!(mask(h),fixed|(1u64<<(k as usize+index)),"{} {i}",m.mesh);
     count+=1;
    }
   }
@@ -699,4 +702,53 @@ fn eat_detached_portion(s:&mut State){
     std::fs::write("build/actual-world.tsv",&rows).unwrap();
     let expected=include_str!("../world-records.tsv").lines().skip(1).collect::<Vec<_>>().join("\n");
     assert_eq!(expected,rows.trim_end());
+}
+
+#[test]fn wrapped_snacks_require_a_tear_and_never_respawn_film_on_a_bite(){
+    let mut n=0;
+    for m in data::MODELS.iter().filter(|m| wrapped_bar(m)){
+        n+=1;
+        reset_rx();
+        let mut s=new(m,42,FOOD);
+        let h=s.held[0].as_mut().unwrap();
+        assert!(locked(h));
+        assert_eq!(h.glass.mask,if pose_number(m)==61 {463}else{15});
+        expose(h);
+        assert!(!locked(h));
+        assert_eq!(h.glass.mask,!15);
+        for _ in 1..3 {
+            bite(&mut s,&(),0);
+            assert_eq!(s.held[0].as_ref().unwrap().glass.mask,u64::MAX);
+        }
+        assert_eq!(BITES.get(),1);
+    }
+    assert_eq!(n,14);
+}
+#[test]fn moonchies_leave_a_discardable_bag_and_the_treat_owns_the_only_effect(){
+    let mut n=0;
+    for m in data::MODELS.iter().filter(|m| moon_bag(m)){
+        n+=1;
+        reset_rx();COUNT.set(2);BITES.set(0);AT.set(ZERO);
+        let mut s=new(m,42,FOOD);
+        let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
+        assert!(locked(h));assert_eq!(h.glass.mask,7);
+        HAND.set(touch_point(strip(m).unwrap()));
+        for t in [0.,1.,0.,1.,0.]{buttons(&mut s,0.,t,false,0.03);}
+        let h=s.held[0].as_ref().unwrap();
+        assert!(h.opened && locked(h));assert_eq!(h.glass.mask,6);
+        assert!(s.second.is_none());
+        HAND.set(touch_point(accessory(m).unwrap()));
+        for t in [0.,1.,0.]{buttons(&mut s,0.,t,false,0.03);}
+        assert!(s.second.is_none());
+        let empty=s.held[0].as_ref().unwrap();assert!(empty.done && empty.tdbid==0);assert_eq!(empty.glass.mask,2);
+        let candy=s.held[1].as_ref().unwrap();assert!(candy.extracted && !locked(candy));assert_eq!(candy.glass.mask,4);
+        assert_eq!(BITES.get(),0);
+        for _ in 0..3{bite(&mut s,&(),1);assert_eq!(BITES.get(),1);}
+        if pose_number(m)==135 {
+            let stick=s.held[1].as_ref().unwrap();
+            assert!(stick.done && stick.glass.mesh.ends_with("sour_planet_eaten3.mesh"));
+        }else{assert!(s.held[1].is_none());}
+        assert_eq!(s.held[0].as_ref().unwrap().glass.mask,2);
+    }
+    assert_eq!(n,2);
 }

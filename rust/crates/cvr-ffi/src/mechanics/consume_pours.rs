@@ -79,6 +79,8 @@ fn oriented_mask(mask: u64, first: u8, q: Q) -> u64 {
 }
 
 fn level_liquid(h: &mut Held, q: Q) {
+    // These lids hide the surface. Retain one upright fill and never animate it.
+    if matches!(pose_number(h.model),75..=77|112|114|117|160) {return;}
     let j = h.bites as usize;
     if j >= 3 { return; }
     let (p, k) = match pour(h.model) {
@@ -111,9 +113,9 @@ fn pour(model: &Model) -> Option<Pour> {
         72 => Pour::Separate([r"betapatch\vr_cellar\sealed_072_0.mesh", r"betapatch\vr_cellar\sealed_072_1.mesh", r"betapatch\vr_cellar\sealed_072_2.mesh"]),
         73 => Pour::Separate([r"betapatch\vr_cellar\sealed_073_0.mesh", r"betapatch\vr_cellar\sealed_073_1.mesh", r"betapatch\vr_cellar\sealed_073_2.mesh"]),
         74 => Pour::Separate([r"betapatch\vr_cellar\sealed_074_0.mesh", r"betapatch\vr_cellar\sealed_074_1.mesh", r"betapatch\vr_cellar\sealed_074_2.mesh"]),
-        75 => Pour::Inside([r"betapatch\vr_cellar\sealed_075_0.mesh", r"betapatch\vr_cellar\sealed_075_1.mesh", r"betapatch\vr_cellar\sealed_075_2.mesh"], [1, 1, 1]),
-        76 => Pour::Inside([r"betapatch\vr_cellar\sealed_076_0.mesh", r"betapatch\vr_cellar\sealed_076_1.mesh", r"betapatch\vr_cellar\sealed_076_2.mesh"], [1, 1, 1]),
-        77 => Pour::Inside([r"betapatch\vr_cellar\sealed_077_0.mesh", r"betapatch\vr_cellar\sealed_077_1.mesh", r"betapatch\vr_cellar\sealed_077_2.mesh"], [1, 1, 1]),
+        75 => Pour::Inside([r"betapatch\vr_cellar\sealed_075_0.mesh", r"betapatch\vr_cellar\sealed_075_0.mesh", r"betapatch\vr_cellar\sealed_075_0.mesh"], [1, 1, 1]),
+        76 => Pour::Inside([r"betapatch\vr_cellar\sealed_076_0.mesh", r"betapatch\vr_cellar\sealed_076_0.mesh", r"betapatch\vr_cellar\sealed_076_0.mesh"], [1, 1, 1]),
+        77 => Pour::Inside([r"betapatch\vr_cellar\sealed_077_0.mesh", r"betapatch\vr_cellar\sealed_077_0.mesh", r"betapatch\vr_cellar\sealed_077_0.mesh"], [1, 1, 1]),
         78 => Pour::Inside([r"betapatch\vr_cellar\sealed_078_0.mesh", r"betapatch\vr_cellar\sealed_078_1.mesh", r"betapatch\vr_cellar\sealed_078_2.mesh"], [1, 1, 1]),
         79 => Pour::Inside([r"betapatch\vr_cellar\sealed_079_0.mesh", r"betapatch\vr_cellar\sealed_079_1.mesh", r"betapatch\vr_cellar\sealed_079_2.mesh"], [1, 1, 1]),
         85 => Pour::Separate([r"betapatch\vr_cellar\sealed_085_0.mesh", r"betapatch\vr_cellar\sealed_085_1.mesh", r"betapatch\vr_cellar\sealed_085_2.mesh"]),
@@ -130,12 +132,12 @@ fn pour(model: &Model) -> Option<Pour> {
         109 => Pour::Inside([r"betapatch\vr_cellar\sealed_109_0.mesh", r"betapatch\vr_cellar\sealed_109_1.mesh", r"betapatch\vr_cellar\sealed_109_2.mesh"], [1, 1, 1]),
         110 => Pour::Separate([r"betapatch\vr_cellar\sealed_110_0.mesh", r"betapatch\vr_cellar\sealed_110_1.mesh", r"betapatch\vr_cellar\sealed_110_2.mesh"]),
         111 => Pour::Inside([r"betapatch\vr_cellar\sealed_111_0.mesh", r"betapatch\vr_cellar\sealed_111_1.mesh", r"betapatch\vr_cellar\sealed_111_2.mesh"], [4, 4, 4]),
-        112 => Pour::Inside([r"betapatch\vr_cellar\sealed_112_0.mesh", r"betapatch\vr_cellar\sealed_112_1.mesh", r"betapatch\vr_cellar\sealed_112_2.mesh"], [1, 1, 1]),
+        112 => Pour::Inside([r"betapatch\vr_cellar\sealed_112_0.mesh", r"betapatch\vr_cellar\sealed_112_0.mesh", r"betapatch\vr_cellar\sealed_112_0.mesh"], [1, 1, 1]),
         113 => Pour::Separate([r"betapatch\vr_cellar\sealed_113_0.mesh", r"betapatch\vr_cellar\sealed_113_1.mesh", r"betapatch\vr_cellar\sealed_113_2.mesh"]),
-        114 => Pour::Inside([r"betapatch\vr_cellar\sealed_114_0.mesh", r"betapatch\vr_cellar\sealed_114_1.mesh", r"betapatch\vr_cellar\sealed_114_2.mesh"], [1, 1, 1]),
+        114 => Pour::Inside([r"betapatch\vr_cellar\sealed_114_0.mesh", r"betapatch\vr_cellar\sealed_114_0.mesh", r"betapatch\vr_cellar\sealed_114_0.mesh"], [1, 1, 1]),
         115 => Pour::Inside([r"betapatch\vr_cellar\sealed_115_0.mesh", r"betapatch\vr_cellar\sealed_115_1.mesh", r"betapatch\vr_cellar\sealed_115_2.mesh"], [1, 1, 1]),
         116 => Pour::Inside([r"betapatch\vr_cellar\sealed_116_0.mesh", r"betapatch\vr_cellar\sealed_116_1.mesh", r"betapatch\vr_cellar\sealed_116_2.mesh"], [1, 1, 1]),
-        117 => Pour::Inside([r"betapatch\vr_cellar\sealed_117_0.mesh", r"betapatch\vr_cellar\sealed_117_1.mesh", r"betapatch\vr_cellar\sealed_117_2.mesh"], [1, 1, 1]),
+        117 => Pour::Inside([r"betapatch\vr_cellar\sealed_117_0.mesh", r"betapatch\vr_cellar\sealed_117_0.mesh", r"betapatch\vr_cellar\sealed_117_0.mesh"], [1, 1, 1]),
         118 => Pour::Separate([r"betapatch\vr_cellar\sealed_118_0.mesh", r"betapatch\vr_cellar\sealed_118_1.mesh", r"betapatch\vr_cellar\sealed_118_2.mesh"]),
         119 => Pour::Separate([r"betapatch\vr_cellar\sealed_119_0.mesh", r"betapatch\vr_cellar\sealed_119_1.mesh", r"betapatch\vr_cellar\sealed_119_2.mesh"]),
         120 => Pour::Separate([r"betapatch\vr_cellar\sealed_120_0.mesh", r"betapatch\vr_cellar\sealed_120_1.mesh", r"betapatch\vr_cellar\sealed_120_2.mesh"]),
@@ -158,7 +160,7 @@ fn pour(model: &Model) -> Option<Pour> {
         157 => Pour::Inside([r"betapatch\vr_cellar\sealed_157_0.mesh", r"betapatch\vr_cellar\sealed_157_1.mesh", r"betapatch\vr_cellar\sealed_157_2.mesh"], [3, 3, 3]),
         158 => Pour::Separate([r"betapatch\vr_cellar\sealed_158_0.mesh", r"betapatch\vr_cellar\sealed_158_1.mesh", r"betapatch\vr_cellar\sealed_158_2.mesh"]),
         159 => Pour::Separate([r"betapatch\vr_cellar\sealed_159_0.mesh", r"betapatch\vr_cellar\sealed_159_1.mesh", r"betapatch\vr_cellar\sealed_159_2.mesh"]),
-        160 => Pour::Inside([r"betapatch\vr_cellar\sealed_160_0.mesh", r"betapatch\vr_cellar\sealed_160_1.mesh", r"betapatch\vr_cellar\sealed_160_2.mesh"], [0, 0, 0]),
+        160 => Pour::Inside([r"betapatch\vr_cellar\sealed_160_0.mesh", r"betapatch\vr_cellar\sealed_160_0.mesh", r"betapatch\vr_cellar\sealed_160_0.mesh"], [0, 0, 0]),
         161 => Pour::Separate([r"betapatch\vr_cellar\sealed_161_0.mesh", r"betapatch\vr_cellar\sealed_161_1.mesh", r"betapatch\vr_cellar\sealed_161_2.mesh"]),
         162 => Pour::Separate([r"betapatch\vr_cellar\sealed_162_0.mesh", r"betapatch\vr_cellar\sealed_162_1.mesh", r"betapatch\vr_cellar\sealed_162_2.mesh"]),
         163 => Pour::Separate([r"betapatch\vr_cellar\sealed_163_0.mesh", r"betapatch\vr_cellar\sealed_163_1.mesh", r"betapatch\vr_cellar\sealed_163_2.mesh"]),
