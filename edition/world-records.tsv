@@ -1,0 +1,170 @@
+record	hash	kind	model	mesh	look	mask	liquid	liquid_mask
+Items.CarFood1	E53EE8644	1	betapatch\vr_cellar\pic_hot_roddys_road_ready_coffee.mesh	betapatch\vr_cellar\pic_hot_roddys_road_ready_coffee.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_059_0.mesh	1
+Items.CombatFood1	11080C7224	1	betapatch\vr_cellar\pic_pepper_chips.mesh	betapatch\vr_cellar\pic_pepper_chips.mesh	default	18446744073709551609		0
+Items.CombatFood2	119105239E	1	betapatch\vr_cellar\pic_creatine_log.mesh	betapatch\vr_cellar\pic_creatine_log.mesh	default	18446744073709551615		0
+Items.CombatFood3	11E6021308	1	betapatch\vr_cellar\pic_dolphin_jerky.mesh	betapatch\vr_cellar\pic_dolphin_jerky.mesh	default	18446744073709551615		0
+Items.GoodQualityAlcohol1	1911583618	3	betapatch\vr_cellar\pic_donaghys.mesh	betapatch\vr_cellar\sealed_063_0.mesh	default	18437736874454810639		0
+Items.GoodQualityAlcohol2	19885167A2	3	betapatch\vr_cellar\pic_alcohol_centzon_totochtin.mesh	betapatch\vr_cellar\sealed_064_0.mesh	default	18374686479671623807		0
+Items.GoodQualityAlcohol3	19FF565734	3	betapatch\vr_cellar\pic_alcohol_randver.mesh	betapatch\vr_cellar\sealed_065_0.mesh	default	18444492273895866371		0
+Items.GoodQualityAlcohol4	196132C297	3	betapatch\vr_cellar\pic_alcohol_absynth.mesh	betapatch\vr_cellar\sealed_066_0.mesh	default	18442240474082181127		0
+Items.GoodQualityAlcohol5	191635F201	3	betapatch\vr_cellar\pic_champaradise.mesh	betapatch\vr_cellar\sealed_067_0.mesh	default	18442240474082181127		0
+Items.GoodQualityAlcohol6	198F3CA3BB	3	betapatch\vr_cellar\pic_chateu_piquette.mesh	betapatch\vr_cellar\sealed_068_0.mesh	default	18442240474082181127		0
+Items.GoodQualityDrink1	17AD06824C	2	betapatch\vr_cellar\pic_sain_ruisseau.mesh	betapatch\vr_cellar\sealed_069_0.mesh	default	18445618173802708993		0
+Items.GoodQualityDrink10	188B1CD418	2	betapatch\vr_cellar\pic_beverage_water.mesh	betapatch\vr_cellar\sealed_070_0.mesh	default	18444492273895866371		0
+Items.GoodQualityDrink11	18FC1BE48E	2	betapatch\vr_cellar\pic_beverage_tomato_juice.mesh	betapatch\vr_cellar\pic_beverage_tomato_juice.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_071_0.mesh	1
+Items.GoodQualityDrink2	17340FD3F6	2	betapatch\vr_cellar\pic_beverage_chromanticore_lime.mesh	betapatch\vr_cellar\pic_beverage_chromanticore_lime.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_072_0.mesh	1
+Items.GoodQualityDrink3	174308E360	2	betapatch\vr_cellar\pic_beverages_vitamine.mesh	betapatch\vr_cellar\pic_beverages_vitamine.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_073_0.mesh	1
+Items.GoodQualityDrink4	17DD6C76C3	2	betapatch\vr_cellar\pic_beverage_chromanticore_fizz.mesh	betapatch\vr_cellar\pic_beverage_chromanticore_fizz.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_074_0.mesh	1
+Items.GoodQualityDrink5	17AA6B4655	2	betapatch\vr_cellar\pic_beverage_tea_te_matcha.mesh	betapatch\vr_cellar\sealed_075_0.mesh	default	18444492273895866371		0
+Items.GoodQualityDrink6	17336217EF	2	betapatch\vr_cellar\pic_beverage_tea_te_sencha.mesh	betapatch\vr_cellar\sealed_076_0.mesh	default	18444492273895866371		0
+Items.GoodQualityDrink7	1744652779	2	betapatch\vr_cellar\pic_beverage_tea_te_oolong.mesh	betapatch\vr_cellar\sealed_077_0.mesh	default	18444492273895866371		0
+Items.GoodQualityDrink8	17D4DA3AE8	2	betapatch\vr_cellar\pic_vatnajokull_still.mesh	betapatch\vr_cellar\sealed_078_0.mesh	default	18444492273895866371		0
+Items.GoodQualityDrink9	17A3DD0A7E	2	betapatch\vr_cellar\pic_vatnajokull_sparkling.mesh	betapatch\vr_cellar\sealed_079_0.mesh	default	18444492273895866371		0
+Items.GoodQualityFood1	16C30F8A8D	1	betapatch\vr_cellar\pic_food_fresh_fruits.mesh	betapatch\vr_cellar\pic_food_fresh_fruits.mesh	default	18446744073709551615		0
+Items.GoodQualityFood10	1767112F36	1	betapatch\vr_cellar\pic_pizza_locust.mesh	betapatch\vr_cellar\pic_pizza_locust.mesh	default	18446744073709551615		0
+Items.GoodQualityFood11	1710161FA0	1	betapatch\vr_cellar\pic_pizza_artichoke.mesh	betapatch\vr_cellar\pic_pizza_artichoke.mesh	default	18446744073709551615		0
+Items.GoodQualityFood12	17891F4E1A	1	betapatch\vr_cellar\pic_pizza_pinapple.mesh	betapatch\vr_cellar\pic_pizza_pinapple.mesh	default	18446744073709551615		0
+Items.GoodQualityFood13	17FE187E8C	1	betapatch\vr_cellar\pic_tamales.mesh	betapatch\vr_cellar\pic_tamales.mesh	default	18446744073709551615		0
+Items.GoodQualityFood2	165A06DB37	1	betapatch\vr_cellar\chef_tajine.mesh	betapatch\vr_cellar\chef_tajine.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_085_0.mesh	1
+Items.GoodQualityFood3	162D01EBA1	1	betapatch\vr_cellar\pic_food_dark_choco.mesh	betapatch\vr_cellar\pic_food_dark_choco.mesh	default	18446744073709551615		0
+Items.GoodQualityFood4	16B3657E02	1	betapatch\vr_cellar\pic_food_milk_choco.mesh	betapatch\vr_cellar\pic_food_milk_choco.mesh	default	18446744073709551615		0
+Items.GoodQualityFood5	16C4624E94	1	betapatch\vr_cellar\pic_norimaki.mesh	betapatch\vr_cellar\pic_norimaki.mesh	default	18446744073709551615		0
+Items.GoodQualityFood6	165D6B1F2E	1	betapatch\vr_cellar\pic_nigiri.mesh	betapatch\vr_cellar\pic_nigiri.mesh	default	18446744073709551615		0
+Items.GoodQualityFood7	162A6C2FB8	1	betapatch\vr_cellar\pic_food_pierres_croissant.mesh	betapatch\vr_cellar\pic_food_pierres_croissant.mesh	default	18446744073709551615		0
+Items.GoodQualityFood8	16BAD33229	1	betapatch\vr_cellar\pic_food_got_escargot.mesh	betapatch\vr_cellar\pic_food_got_escargot.mesh	default	18446744073709551615		0
+Items.GoodQualityFood9	16CDD402BF	1	betapatch\vr_cellar\pic_food_bellpeppers_and_beef.mesh	betapatch\vr_cellar\pic_food_bellpeppers_and_beef.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_092_0.mesh	1
+Items.HawtDawgCheese	147284888F	1	betapatch\vr_cellar\chef_hawt_93.mesh	betapatch\vr_cellar\chef_hawt_93.mesh	default	18446744073709551615		0
+Items.HawtDawgChilli	14F36F4E0D	1	betapatch\vr_cellar\chef_hawt_94.mesh	betapatch\vr_cellar\chef_hawt_94.mesh	default	18446744073709551615		0
+Items.HawtDawgClassic	15CC1A66CF	1	betapatch\vr_cellar\chef_hawt_95.mesh	betapatch\vr_cellar\chef_hawt_95.mesh	default	18446744073709551615		0
+Items.HawtDawgKabanos	15A1C85973	1	betapatch\vr_cellar\chef_hawt_96.mesh	betapatch\vr_cellar\chef_hawt_96.mesh	default	18446744073709551615		0
+Items.HealthFood1	118E43F506	1	betapatch\vr_cellar\pic_comrade_kolyas_premium_black_caviar.mesh	betapatch\vr_cellar\sealed_097_0.mesh	default	18442240474082181127		0
+Items.HealthFood2	11174AA4BC	1	betapatch\vr_cellar\pic_mre.mesh	betapatch\vr_cellar\pic_mre.mesh	default	18446744073709551615		0
+Items.HealthFood3	11604D942A	1	betapatch\vr_cellar\pic_hefty_chef_fettuccine_alfred_xxl.mesh	betapatch\vr_cellar\pic_hefty_chef_fettuccine_alfred_xxl.mesh	default	18446744073709551615		0
+Items.JudyDrink1	108F979D65	2	betapatch\vr_cellar\pic_mq_055_chromanticore_special.mesh	betapatch\vr_cellar\pic_mq_055_chromanticore_special.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_100_0.mesh	1
+Items.JudyFood1	F50061A3B	1	betapatch\vr_cellar\pic_mq_055_pizza.mesh	betapatch\vr_cellar\pic_mq_055_pizza.mesh	default	18446744073709551615		0
+Items.KerryAlcohol1	13D6F6E2E6	3	betapatch\vr_cellar\pic_mq_055_centzon_tequila.mesh	betapatch\vr_cellar\sealed_102_0.mesh	default	18442240474082181127		0
+Items.LowQualityAlcohol1	18C78E9DF3	3	betapatch\vr_cellar\pic_alcohol_abydos_classic.mesh	betapatch\vr_cellar\pic_alcohol_abydos_classic.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_103_0.mesh	1
+Items.LowQualityAlcohol2	185E87CC49	3	betapatch\vr_cellar\pic_alcohol_abydos_kingsize.mesh	betapatch\vr_cellar\pic_alcohol_abydos_kingsize.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_104_0.mesh	1
+Items.LowQualityAlcohol3	182980FCDF	3	betapatch\vr_cellar\pic_alcohol_broseph_ale.mesh	betapatch\vr_cellar\sealed_105_0.mesh	default	18442240474082181127		0
+Items.LowQualityAlcohol4	18B7E4697C	3	betapatch\vr_cellar\pic_alcohol_broseph_lager.mesh	betapatch\vr_cellar\sealed_106_0.mesh	default	18442240474082181127		0
+Items.LowQualityAlcohol5	18C0E359EA	3	betapatch\vr_cellar\pic_alcohol_21st_stout.mesh	betapatch\vr_cellar\sealed_107_0.mesh	default	18442240474082181127		0
+Items.LowQualityAlcohol6	1859EA0850	3	betapatch\vr_cellar\pic_bumelant.mesh	betapatch\vr_cellar\sealed_108_0.mesh	default	18444492273895866371		0
+Items.LowQualityAlcohol7	182EED38C6	3	betapatch\vr_cellar\pic_alcohol_moonshine.mesh	betapatch\vr_cellar\sealed_109_0.mesh	default	18444492273895866371		0
+Items.LowQualityAlcohol8	18BE522557	3	betapatch\vr_cellar\pic_alcohol_trailerbrew.mesh	betapatch\vr_cellar\pic_alcohol_trailerbrew.mesh	default	18446744073709551599	betapatch\vr_cellar\sealed_110_0.mesh	1
+Items.LowQualityAlcohol9	18C95515C1	3	betapatch\vr_cellar\drink_bottle_p_especial.mesh	betapatch\vr_cellar\sealed_111_0.mesh	default	18428729675200069663		0
+Items.LowQualityDrink1	16A505224C	2	betapatch\vr_cellar\pic_beverage_coffee_matapang.mesh	betapatch\vr_cellar\sealed_112_0.mesh	default	18444492273895866371		0
+Items.LowQualityDrink10	178B14D7B8	2	betapatch\vr_cellar\pic_nicola.mesh	betapatch\vr_cellar\pic_nicola.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_113_0.mesh	1
+Items.LowQualityDrink11	17FC13E72E	2	betapatch\vr_cellar\pic_beverage_coffee_matapang_black.mesh	betapatch\vr_cellar\sealed_114_0.mesh	default	18444492273895866371		0
+Items.LowQualityDrink12	17651AB694	2	betapatch\vr_cellar\pic_beverage_coffee_milk.mesh	betapatch\vr_cellar\sealed_115_0.mesh	default	18444492273895866371		0
+Items.LowQualityDrink13	17121D8602	2	betapatch\vr_cellar\pic_beverage_coffee_milk_sugar.mesh	betapatch\vr_cellar\sealed_116_0.mesh	default	18444492273895866371		0
+Items.LowQualityDrink2	163C0C73F6	2	betapatch\vr_cellar\pic_beverage_coffee_matapang_decaf.mesh	betapatch\vr_cellar\sealed_117_0.mesh	default	18444492273895866371		0
+Items.LowQualityDrink3	164B0B4360	2	betapatch\vr_cellar\pic_dairing_dairy.mesh	betapatch\vr_cellar\pic_dairing_dairy.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_118_0.mesh	1
+Items.LowQualityDrink4	16D56FD6C3	2	betapatch\vr_cellar\pic_spunky_monkey.mesh	betapatch\vr_cellar\pic_spunky_monkey.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_119_0.mesh	1
+Items.LowQualityDrink5	16A268E655	2	betapatch\vr_cellar\pic_spunky_monkey_mint.mesh	betapatch\vr_cellar\pic_spunky_monkey_mint.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_120_0.mesh	1
+Items.LowQualityDrink6	163B61B7EF	2	betapatch\vr_cellar\pic_cirrus_classic.mesh	betapatch\vr_cellar\pic_cirrus_classic.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_121_0.mesh	1
+Items.LowQualityDrink7	164C668779	2	betapatch\vr_cellar\pic_cirrus_lime.mesh	betapatch\vr_cellar\pic_cirrus_lime.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_122_0.mesh	1
+Items.LowQualityDrink8	16DCD99AE8	2	betapatch\vr_cellar\pic_cirrus_light.mesh	betapatch\vr_cellar\pic_cirrus_light.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_123_0.mesh	1
+Items.LowQualityDrink9	16ABDEAA7E	2	betapatch\vr_cellar\pic_nicola_blue.mesh	betapatch\vr_cellar\pic_nicola_blue.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_124_0.mesh	1
+Items.LowQualityFood1	15AD92A7C0	1	betapatch\vr_cellar\pic_food_eezybeef.mesh	betapatch\vr_cellar\pic_food_eezybeef.mesh	default	18446744073709551615		0
+Items.LowQualityFood10	166F128F36	1	betapatch\vr_cellar\pic_food_wonton.mesh	betapatch\vr_cellar\pic_food_wonton.mesh	default	18446744073709551615		0
+Items.LowQualityFood11	161815BFA0	1	betapatch\vr_cellar\pic_raw_meat.mesh	betapatch\vr_cellar\pic_raw_meat.mesh	default	18446744073709551615		0
+Items.LowQualityFood12	16811CEE1A	1	betapatch\vr_cellar\pic_holobites_grape_pie.mesh	betapatch\vr_cellar\pic_holobites_grape_pie.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_128_0.mesh	1
+Items.LowQualityFood13	16F61BDE8C	1	betapatch\vr_cellar\pic_holobites_mint_pie.mesh	betapatch\vr_cellar\pic_holobites_mint_pie.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_129_0.mesh	1
+Items.LowQualityFood14	16687F4B2F	1	betapatch\vr_cellar\pic_holobites_peach_pie.mesh	betapatch\vr_cellar\pic_holobites_peach_pie.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_130_0.mesh	1
+Items.LowQualityFood15	161F787BB9	1	betapatch\vr_cellar\pic_orgiatic_salsa_agave.mesh	betapatch\vr_cellar\pic_orgiatic_salsa_agave.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_131_0.mesh	1
+Items.LowQualityFood16	1686712A03	1	betapatch\vr_cellar\pic_orgiatic_vinegar_chilli.mesh	betapatch\vr_cellar\pic_orgiatic_vinegar_chilli.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_132_0.mesh	1
+Items.LowQualityFood17	16F1761A95	1	betapatch\vr_cellar\pic_moonchies_andromeda.mesh	betapatch\vr_cellar\pic_moonchies_andromeda.mesh	default	18446744073709551615		0
+Items.LowQualityFood18	1661C90704	1	betapatch\vr_cellar\pic_moonchies_pulsar.mesh	betapatch\vr_cellar\pic_moonchies_pulsar.mesh	default	18446744073709551615		0
+Items.LowQualityFood19	1616CE3792	1	betapatch\vr_cellar\pic_moonchies_sour_planet.mesh	betapatch\vr_cellar\pic_moonchies_sour_planet.mesh	default	18446744073709551615		0
+Items.LowQualityFood20	16443FDCF5	1	betapatch\vr_cellar\pic_leelou_beans_lagoon.mesh	betapatch\vr_cellar\pic_leelou_beans_lagoon.mesh	default	18446744073709551614		0
+Items.LowQualityFood21	163338EC63	1	betapatch\vr_cellar\pic_leelou_beans_meyer_lemon.mesh	betapatch\vr_cellar\pic_leelou_beans_meyer_lemon.mesh	default	18446744073709551614		0
+Items.LowQualityFood22	16AA31BDD9	1	betapatch\vr_cellar\pic_leelou_beans_platain.mesh	betapatch\vr_cellar\pic_leelou_beans_platain.mesh	default	18446744073709551614		0
+Items.LowQualityFood23	16DD368D4F	1	betapatch\vr_cellar\pic_leelou_beans_tropical.mesh	betapatch\vr_cellar\pic_leelou_beans_tropical.mesh	default	18446744073709551614		0
+Items.LowQualityFood24	16435218EC	1	betapatch\vr_cellar\pic_sojasil_eruption.mesh	betapatch\vr_cellar\pic_sojasil_eruption.mesh	default	18446744073709551615		0
+Items.LowQualityFood25	163455287A	1	betapatch\vr_cellar\pic_sojasil_molotov_cocktail.mesh	betapatch\vr_cellar\pic_sojasil_molotov_cocktail.mesh	default	18446744073709551615		0
+Items.LowQualityFood26	16AD5C79C0	1	betapatch\vr_cellar\pic_sojasil_nitroglycerin.mesh	betapatch\vr_cellar\pic_sojasil_nitroglycerin.mesh	default	18446744073709551615		0
+Items.LowQualityFood27	16DA5B4956	1	betapatch\vr_cellar\pic_sojasil_radioactive.mesh	betapatch\vr_cellar\pic_sojasil_radioactive.mesh	default	18446744073709551615		0
+Items.LowQualityFood28	164AE454C7	1	betapatch\vr_cellar\pic_sojasil_second_impact.mesh	betapatch\vr_cellar\pic_sojasil_second_impact.mesh	default	18446744073709551615		0
+Items.LowQualityFood3	15439CC6EC	1	betapatch\vr_cellar\chef_hawt_145.mesh	betapatch\vr_cellar\chef_hawt_145.mesh	default	18446744073709551615		0
+Items.LowQualityFood5	15AAFF63D9	1	betapatch\vr_cellar\pic_moonchies_original.mesh	betapatch\vr_cellar\pic_moonchies_original.mesh	default	18446744073709551615		0
+Items.LowQualityFood6	1533F63263	1	betapatch\vr_cellar\pic_mr_whitey.mesh	betapatch\vr_cellar\pic_mr_whitey.mesh	default	18446744073709551615		0
+Items.LowQualityFood7	1544F102F5	1	betapatch\vr_cellar\pic_orgiatic.mesh	betapatch\vr_cellar\pic_orgiatic.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_148_0.mesh	1
+Items.LowQualityFood8	15D44E1F64	1	betapatch\vr_cellar\pic_popturd.mesh	betapatch\vr_cellar\pic_popturd.mesh	default	18446744073709551613		0
+Items.LowQualityFood9	15A3492FF2	1	betapatch\vr_cellar\pic_soiasil_dynamite.mesh	betapatch\vr_cellar\pic_soiasil_dynamite.mesh	default	18446744073709551615		0
+Items.MediumQualityAlcohol1	1B081DD963	3	betapatch\vr_cellar\pic_alcohol_ze_teixeira.mesh	betapatch\vr_cellar\sealed_151_0.mesh	default	18442240474082181127		0
+Items.MediumQualityAlcohol2	1B911488D9	3	betapatch\vr_cellar\pic_odickin.mesh	betapatch\vr_cellar\sealed_152_0.mesh	default	18437736874454810639		0
+Items.MediumQualityAlcohol3	1BE613B84F	3	betapatch\vr_cellar\pic_bolshevik.mesh	betapatch\vr_cellar\sealed_153_0.mesh	default	18442240474082181127		0
+Items.MediumQualityAlcohol4	1B78772DEC	3	betapatch\vr_cellar\pic_alcohol_conine.mesh	betapatch\vr_cellar\sealed_154_0.mesh	default	18444492273895866371		0
+Items.MediumQualityAlcohol5	1B0F701D7A	3	betapatch\vr_cellar\pic_joe_tiels.mesh	betapatch\vr_cellar\sealed_155_0.mesh	default	18442240474082181127		0
+Items.MediumQualityAlcohol6	1B96794CC0	3	betapatch\vr_cellar\pic_alcohol_papa_garcin.mesh	betapatch\vr_cellar\sealed_156_0.mesh	default	18442240474082181127		0
+Items.MediumQualityAlcohol7	1BE17E7C56	3	betapatch\vr_cellar\pic_alcohol_blue_grass.mesh	betapatch\vr_cellar\sealed_157_0.mesh	default	18437736874454810639		0
+Items.MediumQualityDrink1	19ADC58C35	2	betapatch\vr_cellar\pic_nicola_fire.mesh	betapatch\vr_cellar\pic_nicola_fire.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_158_0.mesh	1
+Items.MediumQualityDrink10	1AA2C5DE8E	2	betapatch\vr_cellar\pic_beverage_soulhiker.mesh	betapatch\vr_cellar\pic_beverage_soulhiker.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_159_0.mesh	1
+Items.MediumQualityDrink11	1AD5C2EE18	2	betapatch\vr_cellar\pic_beverages_oolong.mesh	betapatch\vr_cellar\sealed_160_0.mesh	default	18445618173802708993		0
+Items.MediumQualityDrink12	1A4CCBBFA2	2	betapatch\vr_cellar\pic_tiancha_pomegranate.mesh	betapatch\vr_cellar\pic_tiancha_pomegranate.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_161_0.mesh	1
+Items.MediumQualityDrink13	1A3BCC8F34	2	betapatch\vr_cellar\pic_tiancha_berry.mesh	betapatch\vr_cellar\pic_tiancha_berry.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_162_0.mesh	1
+Items.MediumQualityDrink14	1AA5A81A97	2	betapatch\vr_cellar\pic_soop.mesh	betapatch\vr_cellar\pic_soop.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_163_0.mesh	1
+Items.MediumQualityDrink2	1934CCDD8F	2	betapatch\vr_cellar\pic_nicola_red.mesh	betapatch\vr_cellar\pic_nicola_red.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_164_0.mesh	1
+Items.MediumQualityDrink3	1943CBED19	2	betapatch\vr_cellar\pic_beverage_realwater_still.mesh	betapatch\vr_cellar\pic_beverage_realwater_still.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_165_0.mesh	1
+Items.MediumQualityDrink4	19DDAF78BA	2	betapatch\vr_cellar\pic_beverage_realwater_sparkling.mesh	betapatch\vr_cellar\pic_beverage_realwater_sparkling.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_166_0.mesh	1
+Items.MediumQualityDrink5	19AAA8482C	2	betapatch\vr_cellar\pic_beverages_naranjita_classic.mesh	betapatch\vr_cellar\pic_beverages_naranjita_classic.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_167_0.mesh	1
+Items.MediumQualityDrink6	1933A11996	2	betapatch\vr_cellar\pic_beverages_naranjita_zero.mesh	betapatch\vr_cellar\pic_beverages_naranjita_zero.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_168_0.mesh	1
+Items.MediumQualityDrink7	1944A62900	2	betapatch\vr_cellar\pic_chromanticore.mesh	betapatch\vr_cellar\pic_chromanticore.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_169_0.mesh	1
+Items.MediumQualityDrink8	19D4193491	2	betapatch\vr_cellar\pic_tiancha_kumquat.mesh	betapatch\vr_cellar\pic_tiancha_kumquat.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_170_0.mesh	1
+Items.MediumQualityDrink9	19A31E0407	2	betapatch\vr_cellar\pic_tiancha_mango.mesh	betapatch\vr_cellar\pic_tiancha_mango.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_171_0.mesh	1
+Items.MediumQualityFood1	180001F38D	1	betapatch\vr_cellar\pic_food_synthsnack.mesh	betapatch\vr_cellar\pic_food_synthsnack.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_172_0.mesh	1
+Items.MediumQualityFood10	1967D2214F	1	betapatch\vr_cellar\pic_jambalaya.mesh	betapatch\vr_cellar\pic_jambalaya.mesh	default	18446744073709551615		0
+Items.MediumQualityFood11	1910D511D9	1	betapatch\vr_cellar\pic_food_mrwhitey_adam.mesh	betapatch\vr_cellar\pic_food_mrwhitey_adam.mesh	default	18446744073709551615		0
+Items.MediumQualityFood12	1989DC4063	1	betapatch\vr_cellar\pic_burrito_xxl_gold.mesh	betapatch\vr_cellar\pic_burrito_xxl_gold.mesh	default	18446744073709551615		0
+Items.MediumQualityFood13	19FEDB70F5	1	betapatch\vr_cellar\pic_burritoxxxturquesa.mesh	betapatch\vr_cellar\pic_burritoxxxturquesa.mesh	default	18446744073709551615		0
+Items.MediumQualityFood14	1960BFE556	1	betapatch\vr_cellar\pic_food_mrwhitey_mint.mesh	betapatch\vr_cellar\pic_food_mrwhitey_mint.mesh	default	18446744073709551615		0
+Items.MediumQualityFood15	1917B8D5C0	1	betapatch\vr_cellar\pic_mr_whitey_spice.mesh	betapatch\vr_cellar\pic_mr_whitey_spice.mesh	default	18446744073709551615		0
+Items.MediumQualityFood16	198EB1847A	1	betapatch\vr_cellar\pic_taco.mesh	betapatch\vr_cellar\pic_taco.mesh	default	18446744073709551615		0
+Items.MediumQualityFood17	19F9B6B4EC	1	betapatch\vr_cellar\pic_shwabshwab_grape.mesh	betapatch\vr_cellar\pic_shwabshwab_grape.mesh	default	18446744073709551615		0
+Items.MediumQualityFood18	196909A97D	1	betapatch\vr_cellar\pic_shwabshwab_ketchup.mesh	betapatch\vr_cellar\pic_shwabshwab_ketchup.mesh	default	18446744073709551615		0
+Items.MediumQualityFood19	191E0E99EB	1	betapatch\vr_cellar\pic_shwabshwab_blue.mesh	betapatch\vr_cellar\pic_shwabshwab_blue.mesh	default	18446744073709551615		0
+Items.MediumQualityFood2	189908A237	1	betapatch\vr_cellar\pic_food_rammmmen.mesh	betapatch\vr_cellar\pic_food_rammmmen.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_183_0.mesh	1
+Items.MediumQualityFood20	194CFF728C	1	betapatch\vr_cellar\pic_slaughterhouse_vegetarian.mesh	betapatch\vr_cellar\pic_slaughterhouse_vegetarian.mesh	default	18446744073709551615		0
+Items.MediumQualityFood3	18EE0F92A1	1	betapatch\vr_cellar\pic_slaughterhouse.mesh	betapatch\vr_cellar\pic_slaughterhouse.mesh	default	18446744073709551615		0
+Items.MediumQualityFood4	18706B0702	1	betapatch\vr_cellar\pic_burrito.mesh	betapatch\vr_cellar\pic_burrito.mesh	default	18446744073709551615		0
+Items.MediumQualityFood5	18076C3794	1	betapatch\vr_cellar\pic_food_meat_delight.mesh	betapatch\vr_cellar\pic_food_meat_delight.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_187_0.mesh	1
+Items.MediumQualityFood6	189E65662E	1	betapatch\vr_cellar\pic_food_veggie_delight.mesh	betapatch\vr_cellar\pic_food_veggie_delight.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_188_0.mesh	1
+Items.MediumQualityFood7	18E96256B8	1	betapatch\vr_cellar\pic_food_slaughterhouse_prime.mesh	betapatch\vr_cellar\pic_food_slaughterhouse_prime.mesh	default	18446744073709551615		0
+Items.MediumQualityFood8	1879DD4B29	1	betapatch\vr_cellar\pic_food_yikes_tofubar.mesh	betapatch\vr_cellar\pic_food_yikes_tofubar.mesh	default	18446744073709551615		0
+Items.MediumQualityFood9	180EDA7BBF	1	betapatch\vr_cellar\pic_food_ave_seitan.mesh	betapatch\vr_cellar\pic_food_ave_seitan.mesh	default	18446744073709551615		0
+Items.NetrunnerFood1	14C34F9D46	1	betapatch\vr_cellar\pic_bzzzzzt.mesh	betapatch\vr_cellar\pic_bzzzzzt.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_192_0.mesh	1
+Items.NetrunnerFood2	145A46CCFC	1	betapatch\vr_cellar\pic_sardines.mesh	betapatch\vr_cellar\pic_sardines.mesh	default	18446744073709551615		0
+Items.NomadsAlcohol1	142ECDDAE4	3	betapatch\vr_cellar\pic_alcohol_chirrisco.mesh	betapatch\vr_cellar\sealed_194_0.mesh	default	18442240474082181127		0
+Items.NomadsAlcohol2	14B7C48B5E	3	betapatch\vr_cellar\pic_alcohol_pitorro.mesh	betapatch\vr_cellar\sealed_195_0.mesh	default	18444492273895866371		0
+Items.NomadsDrink1	1228A29739	2	betapatch\vr_cellar\pic_beverage_purified_rainwater.mesh	betapatch\vr_cellar\sealed_196_0.mesh	default	18445618173802708993		0
+Items.NomadsDrink2	12B1ABC683	2	betapatch\vr_cellar\pic_cactus_juice.mesh	betapatch\vr_cellar\pic_cactus_juice.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_197_0.mesh	1
+Items.NomadsFood1	11022A27DF	1	betapatch\vr_cellar\pic_food_soy_paste.mesh	betapatch\vr_cellar\pic_food_soy_paste.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_198_0.mesh	1
+Items.NomadsFood2	119B237665	1	betapatch\vr_cellar\pic_dried_meat.mesh	betapatch\vr_cellar\pic_dried_meat.mesh	default	18446744073709551615		0
+Items.PanamFood1	105CF532C4	1	betapatch\vr_cellar\pic_mq_055_pierog.mesh	betapatch\vr_cellar\pic_mq_055_pierog.mesh	default	18446744073709551615		0
+Items.PermanentHealthFood	193387DDF1	1	betapatch\vr_cellar\pic_prototype_pseudoembryonic_cell_builder.mesh	betapatch\vr_cellar\pic_prototype_pseudoembryonic_cell_builder.mesh	default	18446744073709551615		0
+Items.PermanentMemoryRegenFood	1E6230701A	1	betapatch\vr_cellar\pic_dendritic_protoplasma_supplier.mesh	betapatch\vr_cellar\pic_dendritic_protoplasma_supplier.mesh	default	18446744073709551615		0
+Items.PermanentStaminaRegenFood	1F57999C85	1	betapatch\vr_cellar\pic_military_grade_lactic_acid_recyclers.mesh	betapatch\vr_cellar\pic_military_grade_lactic_acid_recyclers.mesh	default	18446744073709551615		0
+Items.RiverDrink1	11EBE67A41	2	betapatch\vr_cellar\pic_mq_055_kopi_kadal.mesh	betapatch\vr_cellar\sealed_204_0.mesh	default	18444492273895866371		0
+Items.RiverFood1	104A49FE22	1	betapatch\vr_cellar\pic_mq_055_cupcake.mesh	betapatch\vr_cellar\pic_mq_055_cupcake.mesh	default	18446744073709551615		0
+Items.StealthFood1	12B5A9AF44	1	betapatch\vr_cellar\pic_mystery_bag.mesh	betapatch\vr_cellar\pic_mystery_bag.mesh	default	18446744073709551615		0
+Items.TopQualityAlcohol1	1803859792	3	betapatch\vr_cellar\pic_calavera_feliz.mesh	betapatch\vr_cellar\sealed_207_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol10	19EAD9A8DE	3	betapatch\vr_cellar\pic_david_martinez_drink.mesh	betapatch\vr_cellar\sealed_208_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol3	18ED8BF6BE	3	betapatch\vr_cellar\pic_alcohol_massy_armagnac.mesh	betapatch\vr_cellar\sealed_209_0.mesh	default	18442240474082181127		0
+Items.TopQualityAlcohol4	1873EF631D	3	betapatch\vr_cellar\pic_alcohol_sake_utagawa.mesh	betapatch\vr_cellar\sealed_210_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol5	1804E8538B	3	betapatch\vr_cellar\pic_alcohol_baalbek_arak.mesh	betapatch\vr_cellar\sealed_211_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol6	189DE10231	3	betapatch\vr_cellar\pic_alcohol_romvlvs_gin.mesh	betapatch\vr_cellar\sealed_212_0.mesh	default	18437736874454810639		0
+Items.TopQualityAlcohol7	18EAE632A7	3	betapatch\vr_cellar\pic_alcohol_paul_night.mesh	betapatch\vr_cellar\sealed_213_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol8	187A592F36	3	betapatch\vr_cellar\pic_johnny_silverhand.mesh	betapatch\vr_cellar\sealed_214_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol9	180D5E1FA0	3	betapatch\vr_cellar\pic_jackie_welles.mesh	betapatch\vr_cellar\sealed_215_0.mesh	default	18444492273895866371		0
+Items.TopQualityAlcohol2	189A8CC628	3	betapatch\vr_cellar\pic_alcohol_chateu_delen.mesh	betapatch\vr_cellar\sealed_216_0.mesh	default	18444492273895866371		0
+Items.BlackLaceV0	11EAA5927E	1	betapatch\vr_cellar\rx_inhaler_1_royce_blacklace.mesh	betapatch\vr_cellar\rx_inhaler_1_royce_blacklace.mesh	default	18446744073709551615		0
+Items.BlackLaceV1	119DA2A2E8	1	betapatch\vr_cellar\rx_inhaler_1_royce_blacklace.mesh	betapatch\vr_cellar\rx_inhaler_1_royce_blacklace.mesh	default	18446744073709551615		0
+Items.Blackmarket_CarryCapacityBooster	26A3F3D7B5	1	betapatch\vr_cellar\rx_ol_donkey.mesh	betapatch\vr_cellar\rx_ol_donkey.mesh	default	18446744073709551615		0
+Items.Blackmarket_HealthBooster	1FA92FDCA9	1	betapatch\vr_cellar\rx_asskick.mesh	betapatch\vr_cellar\rx_asskick.mesh	default	18446744073709551615		0
+Items.OxyBooster	107F736E1B	1	betapatch\vr_cellar\rx_oxygen_booster.mesh	betapatch\vr_cellar\rx_oxygen_booster.mesh	default	18446744073709551615		0
+Items.Blackmarket_MemoryBooster	1F96260E41	1	betapatch\vr_cellar\rx_ram_nugs.mesh	betapatch\vr_cellar\rx_ram_nugs.mesh	default	18446744073709551615		0
+Items.Blackmarket_StaminaBooster	201A462DC3	1	betapatch\vr_cellar\rx_stamina_tube.mesh	betapatch\vr_cellar\rx_stamina_tube.mesh	default	18446744073709551615	betapatch\vr_cellar\sealed_222_0.mesh	1
+Items.CarryCapacityBooster	1A9710018F	1	betapatch\vr_cellar\rx_carry_capacity_booster.mesh	betapatch\vr_cellar\rx_carry_capacity_booster.mesh	default	18446744073709551615		0
+Items.MemoryBooster	130C0C64AD	1	betapatch\vr_cellar\rx_memory_booster.mesh	betapatch\vr_cellar\rx_memory_booster.mesh	default	18446744073709551615		0
+Items.StaminaBooster	14B360A9FA	1	betapatch\vr_cellar\rx_stamina_booster.mesh	betapatch\vr_cellar\rx_stamina_booster.mesh	default	18446744073709551615		0
+Items.HealthBooster	133305B645	1	betapatch\vr_cellar\rx_health_booster.mesh	betapatch\vr_cellar\rx_health_booster.mesh	default	18446744073709551615		0
