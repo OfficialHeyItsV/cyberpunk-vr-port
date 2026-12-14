@@ -81,7 +81,11 @@ fn prop_detach(_: &mut Prop){}
 fn prop_model(p:&mut Prop,m:&'static str,look:&'static str){p.mesh=m;p.look=look}
 fn prop_show(p:&mut Prop,on:bool){p.shown=on}
 thread_local!{static CUES:Cell<[u32;2]>=Cell::new([0,0]);}
-fn pulse(side:usize,_:f32,_:i32){let mut c=CUES.get();c[side]+=1;CUES.set(c)}
+thread_local!{static LAST_PULSE:Cell<[(f32,i32);2]>=Cell::new([(0.,0);2]);}
+fn pulse(side:usize,amp:f32,ms:i32){
+ assert!(amp>0. && amp<=1. && (1..=1000).contains(&ms));
+ let mut last=LAST_PULSE.get();last[side]=(amp,ms);LAST_PULSE.set(last);
+ let mut c=CUES.get();c[side]+=1;CUES.set(c)}
 enum Value{Ptr(*const std::ffi::c_void)}
 fn native<T:Copy>(_:&str,p:&[Value])->Option<T>{
  let Value::Ptr(ptr)=p[0];
@@ -111,7 +115,7 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<&'static str,&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
+ struct State{grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<&'static str,&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
  fn grasp_off(_:&mut State,_:usize){}
  fn body_of(_:&mut State,_:&Model)->&'static (){&()}
  fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none()}
@@ -131,7 +135,8 @@ mod test_world{
      pickup_target(s,side,hand).is_some_and(|k|recover(s,pl,side,k))
  }
  fn buttons(s:&mut State,l:f64,r:f64,grip:bool,dt:f64)->[bool;2]{
-     offhand_frame(s,&(),[l,r],[false,grip],dt,false)
+     let grips=grip_frame(s,[false,grip],false);
+     offhand_frame(s,&(),[l,r],grips,dt,false)
  }
  /*rx_test*/
  fn new(m:&'static Model,id:u64,kind:i32)->State{
