@@ -22,6 +22,8 @@ pub mod weapon_align;
 pub mod weapon_grip_solve;
 pub mod wheel;
 pub mod wire;
+#[cfg(any(feature = "engine", test))]
+mod haptic_timing;
 #[cfg(feature = "engine")]
 pub mod vrik;
 

@@ -1,6 +1,8 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**r127** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
+**r128** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
+
+Pass a consumable to your free hand with grip, set it down and pick it up again. Use trigger to take the kit syringe. The [hand poses](edition/poses.json) cover both hands and the [liquids](edition/fluids.json) follow the tilt of each vessel at each sip stage.
 
 [Build the MO2 package](edition/README.md#build-an-mo2-package) · [Controls](edition/README.md#controls) · [All items](edition/CATALOG.md) · [Changes](edition/HISTORY.md) · [Features](edition/FEATURES.md) · [Backports](edition/README.md#backports) · [Credits](edition/CREDITS.md)
 

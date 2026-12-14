@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**r127** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**r128** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -15,7 +15,7 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r127"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r128"
 ```
 
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package already contains `r6/scripts/VRConsume/VRConsume.reds`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, both item archives (vr_cellar_r123 and vr_pour_r126) and the four VRConsume opening sounds together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
@@ -27,19 +27,19 @@ The packager reads the game and mod folders. It writes new ZIPs without installi
 
 Approach the top, seal or portion with your free hand. One strong pulse marks entry. Each press and release gives its own pulse. Move out and back in to feel the entry cue again.
 
-**Press and release once to keep the object in hand. Press and release the same button again to let go.** Trigger handles caps, stoppers, lids, seals and food portions. Grip handles the case, syringe and other carried items. The equipped neck device is the exception. Hold grip continuously while using it and release once to stow it. An item selected from the wheel is already in hand. Squeeze and release grip once to put it down.
+**Press grip near a carried item with the free hand to take it. Release grip to keep it. Squeeze and release again to set it down.** A wheel selection already counts as a held item. Use trigger for closures, finger foods and taking the syringe. The controls below assume the starting hands. After a transfer, use the opposite hands for those actions. Equipped neck devices use hold-to-carry.
 
 | Action | Controls |
 | --- | --- |
 | Open a can | Touch the tab with your left hand and press left trigger. The can cracks open once. The hinged tab stays attached. |
 | Open a bottle, jar, tube or sealed nozzle | Press and release trigger at the top to take the detached piece. Press the same trigger again and let go to drop it. |
-| Chips, beans, fish, jerky and other finger foods | Hold the pack in the left hand. Use right trigger to tear it if sealed, then repeat to discard the strip. Press and release right trigger near the contents. Bring the portion to your mouth or repeat the trigger action to return it. |
+| Chips, beans, fish, jerky and other finger foods | Hold the pack on the left. Tear the seal with right trigger, release, then press and release again to discard the strip. Take a portion with right trigger. Bring it to your mouth or use another trigger cycle to set that portion down. You can set the pack down while eating. |
 | Sushi | Hold the tray on the left. Point the right hand at an uneaten piece and press right trigger. Eat all six in any order. |
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. First contact starts the effect. Completion spends one inventory unit. |
-| Set down or resume | Squeeze and release grip with the container upright to set it down. Squeeze grip near it to pick it back up before it expires. Some two-handed items need a specific hand. Use the same trigger again to return an uneaten portion. |
-| Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and feel a second pulse. Keep holding grip. For an inhaler press trigger at the mouth. For an injector move the tip clear and then press it against the body or an arm. Release grip once to feel the release pulse and stow either device. |
+| Set down or resume | Squeeze and release grip on a carried item, or use another trigger cycle for a detached lid or portion. Press grip near the resting object to recover it in either free hand. The item keeps its open state, remaining portions and first-use effects. It stays available nearby without a timer. Leaving the area by more than 40 m, losing the inventory item or unloading the world can retire it. |
+| Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth or press the injector tip against the body or arm after clearing it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
 | Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press right trigger. Squeeze and release grip to drop the spent device. |
-| Health Booster | The case rests on the left palm with the lid facing out. Take and discard the cover with two right trigger cycles. Press and release right grip at the syringe. Squeeze and release left grip to drop the case. Withdraw the tip and make contact with the body or an arm. Squeeze and release right grip again to drop the syringe. |
+| Health Booster | The case rests on the left palm. Take and discard the cover with two right trigger cycles. Press right trigger at the syringe and release to hold it. You can set down the case. Clear the tip, then touch the body or an arm to inject. Squeeze and release grip to drop the syringe. |
 | Capacity Booster, RAM Jolt, Stamina Booster | Take the lid with right trigger and repeat to discard it. Press right trigger again near the pills to take the handful. |
 | Ol’ Donkey and RAM Nugs | Tear and discard the strip with two right trigger cycles. Take one pill or three individual nuggets with fresh trigger presses. |
 | Jellytricity | Take and discard the cap with two left trigger cycles. Take three sips. |
@@ -48,9 +48,9 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 
 ### Hand placement and liquids
 
-The [171 grip profiles](holds.json) specify contact centres and half dimensions in millimetres. The thumb uses the hand rig’s flexion axes and an offset measured from the distal bone to the pad. The syringe keeps the index and middle fingers under its wings while the thumb pad faces the disk and follows its 28 mm stroke. Successful injection cues the built-in health monitor effect.
+The [425 fitted poses](poses.json) cover 244 catalog entries, two equipped healing devices, 92 detachable parts and 87 changes to the grip as an item is used. The [original dimensions](holds.json) describe the 171 custom designs. A [separate syringe pose](../rust/crates/cvr-rig/src/vrik/grasp/syringe.rs) seats the thumb pad against the plunger with the index and middle fingers under the wings. The fingers follow the stroke. Successful injection cues the health monitor effect.
 
-The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers 94 containers. For 48 models including glassware, the liquid and the walls now use one mesh component for each nonempty sip stage. The liquid draws before the outer glass. Inset cross sections narrow toward the opening so displaced vertices stay within the lower wall profile. Waves are capped at 0.42 mm. The separate volumes for the other 46 opaque containers have extra wall clearance. The [fill data](fluids.json) lists the paths, bounds and three levels per vessel.
+The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For each of three nonempty levels, the renderer selects one of 50 closed shapes clipped to the vessel interior. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
 
 ### Opening sounds
 
@@ -115,8 +115,8 @@ py -3 -B edition/tests/digits.py
 cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p cvr-rig
 ```
 
-r127 passed 54 interaction tests, 33 host tests, 47 input tests and 17 rig tests. The separate contact test uses captured hand chains, coupled finger closure and the constrained thumb solver on both hands. The Windows build retained all 2,999 exported names and ordinals, 759 imports, 568 native names and 62 embedded shaders. The older 176-entry checklist uses updated expected wording for two anonymized menu strings. The engine-enabled rig alone needs the native host symbols, so the release DLL is the integrated build check. A live headset pass is still needed for controller reach, haptic strength, grip comfort and visual appearance.
+r128 passed 60 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The hand review used rendered geometry on a captured first-person rig for both hands. The liquid check inspected the packed meshes for all 19,650 fill and orientation combinations. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
 
 ### Headset smoke test
 
-With a capped bottle in hand, approach the cap and feel one strong cue. Check that trigger down and up each pulse and leave the cap in hand. Repeat and verify that only the second release drops it. Repeat with a medkit lid. Verify the syringe grip, plunger travel and healing flash. Check each equipped neck device for the approach, grip and first-release pulses. Open a tabbed can, crown, stopper and twist cap once each and listen for the four distinct sounds. Tilt a glass and a bottle before and after each sip. Check recovery of a dropped partial drink, the six sushi portions and three keg sips. Check wheel selection, movement, hand tracking and scene transitions afterward.
+With a capped bottle, check the approach pulse. Press and release trigger to keep the cap, then repeat to drop it. Swap the bottle to the free hand with grip. After one sip, set it down and recover it with the other hand. Rotate both Vatnajökulls, Coffee with Syn-Milk and Latte through a full turn before and after each sip. Check that glass shows in front of the fill. Use trigger to take the kit syringe, check the plunger and verify that only tip contact activates healing. Try both neck devices, four opening sounds, six sushi pieces, a loose bite with the tray set down and three keg sips. Verify wheel selection, movement and scene transitions.

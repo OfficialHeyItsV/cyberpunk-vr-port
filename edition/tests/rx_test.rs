@@ -1,5 +1,5 @@
 fn medication(i:u16)->&'static Model{data::MODELS.iter().find(|m|drug(m)==i).unwrap()}
-fn reset_rx(){COUNT.set(2);BITES.set(0);AT.set(ZERO);HAND.set(ZERO);FLYING.set(false);REFUSE.set(false)}
+fn reset_rx(){AT_LEFT.set(ZERO);COUNT.set(2);BITES.set(0);AT.set(ZERO);HAND.set(ZERO);FLYING.set(false);REFUSE.set(false)}
 fn open_rx(i:u16)->State{
     reset_rx();
     let m=medication(i);
@@ -54,7 +54,8 @@ fn open_rx(i:u16)->State{
     let h=s.held[0].as_ref().unwrap();assert!(h.portion);assert_eq!(h.glass.mask & a.bits,0);
     assert_eq!(s.second.as_ref().unwrap().part.mask,a.bits);
     for _ in 0..14{buttons(&mut s,0.,0.,false,0.08);}
-    AT.set(sub(mouth_world().unwrap(),touch_point(a)));
+    let (p,q)=s.second.as_ref().unwrap().local.unwrap();
+    AT.set(sub(mouth_world().unwrap(),add(p,qrot(q,mul(add(a.min,a.max),0.5)))));
     for _ in 0..12{buttons(&mut s,0.,0.,false,0.08);}
     assert!(s.second.is_none());assert_eq!(s.held[0].as_ref().unwrap().done,k+1==total);
     if k+1<total{assert_eq!(BITES.get(),1);assert!(!LAST.get())}
@@ -64,7 +65,7 @@ fn open_rx(i:u16)->State{
 }
 #[test]fn kit_and_needle_have_independent_lifetimes(){
  let mut s=open_rx(226);let a=accessory(medication(226)).unwrap();
- HAND.set(touch_point(a));buttons(&mut s,0.,0.,true,0.04);
+ HAND.set(touch_point(a));buttons(&mut s,0.,1.,false,0.04);
  assert!(s.second.is_none());
  let h=s.held[0].as_mut().unwrap();assert!(!stocked(h));assert_eq!(h.glass.mask&a.bits,0);
  h.path=Some(smoke_toss::Path);throw(&mut s,&(),0);
@@ -98,7 +99,8 @@ fn open_rx(i:u16)->State{
  let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
  for t in [0.,1.]{assert!(tap_frame(&mut s,&(),t,false))}
  assert_eq!(s.tap.as_ref().unwrap().spans.len(),SECTIONS);
- AT.set(sub(mouth_world().unwrap(),[0.107,-0.049,0.159]));tap_frame(&mut s,&(),1.,false);
+ let (p,q)=s.tap.as_ref().unwrap().local.unwrap();
+ AT.set(sub(mouth_world().unwrap(),add(p,qrot(q,[0.107,-0.049,0.159]))));tap_frame(&mut s,&(),1.,false);
  assert_eq!(BITES.get(),0);
  for n in 1..=3{
     for t in [0.,1.,1.,1.]{tap_frame(&mut s,&(),t,false);}
@@ -128,12 +130,12 @@ fn open_rx(i:u16)->State{
  assert!(CUES.get()[1]>=3);
  let action=LAST_PULSE.get()[1];assert!(action.0>entry.0 && action.1>entry.1);
 }
-#[test]fn syringe_needs_grip_and_cannot_be_used_by_trigger(){
+#[test]fn trigger_grabs_syringe_but_only_skin_contact_administers(){
  let mut s=open_rx(226);
  HAND.set(touch_point(accessory(medication(226)).unwrap()));
- for t in [0.,1.,0.] {buttons(&mut s,0.,t,false,0.015);}
- assert!(s.held[1].is_none());
  buttons(&mut s,0.,0.,true,0.015);
+ assert!(s.held[1].is_none());
+ for t in [0.,1.,0.] {buttons(&mut s,0.,t,false,0.015);}
  assert!(s.held[1].as_ref().unwrap().syringe);
  grip_step(&mut s,[false,false],false);
  assert!(s.held[1].as_ref().unwrap().syringe && s.dropped.is_empty());
@@ -169,7 +171,8 @@ fn open_rx(i:u16)->State{
   if blocked {s.held[side].as_mut().unwrap().local=None;}
   LAST_PULSE.set([(0.,0);2]);
   grip_step(&mut s,[false;2],blocked);
-  assert!(s.held[side].is_none() && s.dropped.is_empty());
+  assert!(s.held[side].is_none());
+  assert_eq!(s.dropped.len(),usize::from(!blocked));
   assert_eq!(LAST_PULSE.get()[side],(0.90,60));
   LAST_PULSE.set([(0.,0);2]);
   grip_step(&mut s,[false;2],false);assert_eq!(LAST_PULSE.get()[side],(0.,0));
@@ -195,7 +198,7 @@ fn open_rx(i:u16)->State{
  assert!(target_gap(a,origin,q,0.87,wrist,Some([center,center]))<0.103);
  assert!(target_gap(a,origin,q,0.87,ZERO,Some([center,center]))>0.103);
 }
-#[test]fn same_trigger_takes_and_returns_finger_food(){
+#[test]fn same_trigger_sets_down_finger_food_then_grip_recovers_it(){
  let mut s=open_rx(218);
  HAND.set(touch_point(rx_pick(medication(218),0).unwrap()));
  buttons(&mut s,0.,0.,true,0.01);assert!(s.second.is_none());
@@ -206,8 +209,24 @@ fn open_rx(i:u16)->State{
  assert!(s.second.is_some());
  buttons(&mut s,0.,1.,false,0.01);assert!(s.second.is_some());
  buttons(&mut s,0.,0.,false,0.01);
- assert!(s.second.is_none());assert!(!s.held[0].as_ref().unwrap().portion);
+ assert!(s.second.is_none());assert!(s.held[0].as_ref().unwrap().portion);
  assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2);
+ assert!(s.loose.iter().any(|x|x.spec.kind.portion()));
+ s.clock+=0.3;
+ // The mock toss has one pose for all entities, remove its earlier lid.
+ s.loose.retain(|x|x.spec.kind.portion());
+ let g=grip_frame(&mut s,[false,true],false);
+ assert!(transfer_frame(&mut s,&(),g,false)[1]);
+ offhand_frame(&mut s,&(),[0.,0.],g,0.015,false);
+ let x=s.second.as_ref().unwrap();
+ assert!(x.recovered && x.spec.kind.portion());
+ assert_eq!(BITES.get(),0);
+ assert!(s.loose.is_empty());
+ let (p,q)=x.local.unwrap();let point=mul(add(x.spec.min,x.spec.max),0.5);
+ for _ in 0..12{buttons(&mut s,0.,0.,false,0.08);}
+ AT.set(sub(mouth_world().unwrap(),add(p,qrot(q,point))));
+ for _ in 0..12{buttons(&mut s,0.,0.,false,0.08);}
+ assert!(s.second.is_none());assert_eq!(COUNT.get(),1);
 }
 
 fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
@@ -365,17 +384,13 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  }
  assert_eq!(n,171);
 }
-#[test]fn syringe_thumb_follows_piston_and_fingers_stay_on_wings(){
- let a=device_contacts(226,false);let b=device_contacts(226,true);
- assert!(a[0].unwrap()[2]>b[0].unwrap()[2]);assert_eq!(a[1..],b[1..]);
+#[test]fn syringe_flange_and_piston_share_the_grasp_frame(){
  let t=rx_grip(&palm(1).unwrap(),226).unwrap();
- let at=|j:usize|qrot(t.q,sub(a[j].unwrap(),t.centre));
- let wing=sub(at(1),at(2));
- assert!(wing[2]>0. && at(0)[2]>0.);
- assert!(qrot(t.q,[0.,0.,1.])[2]>0.90);
- let under=add(t.p,at(0));
- assert!(super::belt::dist(under,[0.055625,0.042925,0.045146])<0.0001);
- assert!((super::belt::dist(a[0].unwrap(),b[0].unwrap())-0.028).abs()<1e-6);
+ let (o,q)=con::origin(t.p,t.q,t.centre);
+ let at=|x,z|add(o,qrot(q,[x,-0.010,z]));
+ assert!(super::belt::dist(at(0.,0.104),[0.059066269, 0.054282608, 0.025511063])<0.00001);
+ assert!((super::belt::dist(at(0.,0.1385),at(0.,0.1105))-0.028).abs()<1e-6);
+ assert!((super::belt::dist(at(0.019,0.104),at(-0.019,0.104))-0.038).abs()<1e-6);
 }
 #[test]fn fluid_volume_preserves_bounds_through_sip_and_recovery(){
  let mut n=[0,0];
@@ -387,7 +402,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   for j in 0..3 {
    h.bites=j;dress(h);
    match layout {
-    Pour::Inside(stages)=>{
+    Pour::Inside(stages,_)=>{
      assert!(h.liquid.is_none());
      assert_eq!(h.glass.mesh,stages[j as usize]);
      if let Some(top)=strip(m) {
@@ -398,18 +413,18 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
      }
      if j==0{n[0]+=1;}
     }
-    Pour::Separate(mesh)=>{
+    Pour::Separate(stages)=>{
      let l=h.liquid.as_ref().unwrap();
-     assert_eq!(l.mesh,mesh);assert_eq!(l.look,pour_look(j));
+     assert_eq!(l.mesh,stages[j as usize]);assert_eq!(l.look,"default");
      if j==0{n[1]+=1;}
     }
    }
   }
   assert!(liquid_for(&(),m,3).is_none());
   h.liquid=None;h.bites=3;dress(h);
-  assert!(!h.glass.mesh.contains("inside_"));
+  assert!(!h.glass.mesh.contains("sealed_"));
  }
- assert_eq!(n,[48,46]);
+ assert_eq!(n,[48,83]);
 }
 
 #[test]fn quick_edges_are_separated_and_pause_flushes_pending_pulses(){
@@ -446,4 +461,172 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   assert_eq!(CUES.get()[side],3);
   assert!(s.held[side].is_none() && s.dropped.is_empty());
  }}
+}
+
+#[test]fn liquid_mask_follows_gravity_at_every_level_and_never_steals_the_lid(){
+ let mut count=0;
+ for m in &data::MODELS {
+  let Some(layout)=pour(m) else{continue};
+  let mut s=new(m,42,FOOD);
+  let h=s.held[0].as_mut().unwrap();
+  h.liquid=liquid_for(&(),m,0);
+  for j in 0..3 {
+   h.bites=j; dress(h);
+   let k=match layout{Pour::Inside(_,first)=>first[j as usize],_=>0};
+   assert!(k as usize + UP_VECTORS.len()<=64);
+   let mask=|h:&Held| h.liquid.as_ref().unwrap_or(&h.glass).mask;
+   let fixed=mask(h)&!(FILLS<<k);
+   for (i,[x,y,z]) in UP_VECTORS.into_iter().enumerate(){
+    let a=(2.*(1.+z)).sqrt();
+    let q=if a>0.0001 {[y/a,-x/a,0.,a*0.5]}else{[1.,0.,0.,0.]};
+    level_liquid(h,q);
+    assert_eq!(mask(h),fixed|(1u64<<(k as usize+i)),"{} {i}",m.mesh);
+    count+=1;
+   }
+  }
+ }
+ assert_eq!(count,19650);
+}
+
+#[test]fn every_catalogue_model_has_a_fitted_grip_for_both_hands(){
+ let mut count=0;
+ for m in data::MODELS.iter().chain([&INHALER,&INJECTOR]) {
+  for j in 0..=3 {
+   for side in 0..2 {
+    let mut p=palm(side).unwrap();
+    p.n=[if side==0 {1.}else{-1.},0.,0.];
+    let mut t=con::take(con::UP,v3(m.min),v3(m.max),&p,false).unwrap();
+    let f=hand_fit(m,0,j).unwrap_or_else(||panic!("{} {}",m.mesh,m.look));
+    let (pos,q)=f.place(&p,side,&mut t).unwrap();
+    assert!(pos.into_iter().all(|x|x.is_finite() && x.abs()<0.20));
+    let axes=[p.n,p.d,p.t];
+    for (n,&axis) in f.axes.iter().enumerate() {
+     let mut basis=ZERO;basis[n]=1.;
+     let actual=qrot(q,basis);
+     let expected=mul(axes[axis.unsigned_abs()as usize-1],axis.signum()as f64 * if side==0 && n==f.mirror {-1.}else{1.});
+     assert!(super::belt::dist(actual,expected)<0.00001,"{} {}",m.mesh,side);
+    }
+    count+=1;
+   }
+  }
+  for a in [strip(m),accessory(m)].into_iter().flatten(){
+   if a.bits!=0 && !(drug(m)==226 && a.kind==AccessKind::Dose) {
+    assert!(hand_fit(m,a.bits,0).is_some(),"{} {}",m.mesh,a.bits);
+   }
+  }
+ }
+ for fit in &HAND_FITS{
+  for q in &fit.joints {
+   let length=q.iter().map(|&v|(v as f64/32767.).powi(2)).sum::<f64>();
+   assert!((length-1.).abs()<0.00008);
+  }
+ }
+ assert_eq!(count,246*8);
+}
+#[test]fn both_hands_can_pass_drop_and_recover_every_catalogue_entry_without_reapplying_effects(){
+ for m in &data::MODELS {
+  for dst in 0..2 {
+   reset_rx();
+   let src=1-dst;
+   let mut s=new(m,42,FOOD);
+   s.held.swap(0,src);
+   let h=s.held[src].as_mut().unwrap();
+   h.local=Some((ZERO,Q0));h.bites=1;h.opened=true;h.ahead=7;h.served=3;
+   h.liquid=liquid_for(&(),m,1);dress(h);
+   let point=mul(add(v3(h.bounds.0),v3(h.bounds.1)),0.5);
+   let id=h.glass.id;let mesh=h.glass.mesh;
+   HAND.set(point);
+   let mut down=[false;2];down[dst]=true;
+   let g=grip_frame(&mut s,down,false);
+   assert!(transfer_frame(&mut s,&(),g,false)[dst],"{}",m.mesh);
+   assert!(s.held[src].is_none());
+   let h=s.held[dst].as_mut().unwrap();h.local=Some((ZERO,Q0));h.glass.shown=true;
+   assert_eq!(grip_frame(&mut s,[false;2],false)[dst],GripAction::Idle);
+   assert_eq!(grip_frame(&mut s,down,false)[dst],GripAction::Press);
+   assert_eq!(grip_frame(&mut s,[false;2],false)[dst],GripAction::Drop);
+   s.held[dst].as_mut().unwrap().path=Some(smoke_toss::Path);
+   throw(&mut s,&(),dst);s.clock+=0.36;
+   down.swap(0,1);
+   let g=grip_frame(&mut s,down,false);
+   assert!(transfer_frame(&mut s,&(),g,false)[src]);
+   let h=s.held[src].as_ref().unwrap();
+   assert_eq!((h.glass.id,h.glass.mesh,h.bites,h.opened,h.ahead,h.served),(id,mesh,1,true,7,3));
+   assert_eq!(BITES.get(),0);assert!(s.dropped.is_empty());
+  }
+ }
+}
+#[test]fn transferred_can_uses_the_new_free_hand_and_ignores_stale_grips(){
+ reset_rx();
+ let m=data::MODELS.iter().find(|m|accessory(m).is_some_and(|a|a.kind==AccessKind::Tab)).unwrap();
+ let mut s=new(m,42,FOOD);
+ let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));
+ HAND.set(touch_point(accessory(m).unwrap()));
+ for x in [0.,1.,0.]{buttons(&mut s,0.,x,false,0.016);}
+ assert!(s.held[0].as_ref().unwrap().opened);
+ assert_eq!(s.held[0].as_ref().unwrap().glass.look,"open");
+ let g=grip_frame(&mut s,[false,true],true);
+ assert_eq!(transfer_frame(&mut s,&(),g,true),[false;2]);
+ assert!(s.held[1].is_none());
+}
+
+fn portion_after_parent_is_set_down() -> State {
+    let mut s=open_rx(218);
+    s.loose.clear();
+    HAND.set(touch_point(rx_pick(medication(218),0).unwrap()));
+    buttons(&mut s,0.,1.,false,0.01);
+    buttons(&mut s,0.,0.,false,0.01);
+    assert!(s.held[0].as_ref().unwrap().portion);
+    held_frame(&mut s,&(),0,0.,true,0.02,false);
+    assert!(s.held[0].is_none() && s.dropped.len()==1);
+    buttons(&mut s,0.,0.,false,0.01);
+    assert!(s.second.is_some() && s.dropped[0].held.portion);
+    s
+}
+fn eat_detached_portion(s:&mut State){
+    let x=s.second.as_ref().unwrap();
+    let (p,q)=x.local.unwrap();
+    let hand=x.hand;
+    let point=mul(add(x.spec.min,x.spec.max),0.5);
+    for _ in 0..12 {buttons(s,0.,0.,false,0.08);}
+    let head=sub(mouth_world().unwrap(),add(p,qrot(q,point)));
+    if hand==0 {AT_LEFT.set(head);} else {AT.set(head);}
+    for _ in 0..12 {buttons(s,0.,0.,false,0.08);}
+    assert!(s.second.is_none());
+    assert_eq!(COUNT.get(),1);
+    assert!(s.dropped[0].held.done && !s.dropped[0].held.portion);
+}
+#[test]fn trade_a_detached_bite_and_finish_it_with_its_pack_on_the_floor(){
+    let mut s=portion_after_parent_is_set_down();
+    // Keep the resting pack at the origin, move the hands out of pickup range.
+    AT.set([0.7,0.,0.]);
+    let x=s.second.as_ref().unwrap();
+    let (p,q)=x.local.unwrap();
+    HAND.set(add(AT.get(),add(p,qrot(q,touch_point(x.spec)))));
+    let g=grip_frame(&mut s,[true,false],false);
+    assert_eq!(transfer_frame(&mut s,&(),g,false),[true;2]);
+    offhand_frame(&mut s,&(),[0.;2],g,0.015,false);
+    assert_eq!(s.second.as_ref().unwrap().hand,0);
+    let g=grip_frame(&mut s,[false;2],false);
+    offhand_frame(&mut s,&(),[0.;2],g,0.015,false);
+    // Eating from the resting pack must never change a different item in the other hand.
+    let mut other=new(medication(217),104,FOOD);
+    other.held[0].as_mut().unwrap().glass.id=901;
+    s.held[1]=other.held[0].take();
+    eat_detached_portion(&mut s);
+    assert_eq!(s.held[1].as_ref().unwrap().bites,0);
+    assert_eq!(s.held[1].as_ref().unwrap().tdbid,104);
+}
+#[test]fn recover_a_dropped_portion_while_the_package_is_also_resting(){
+    let mut s=portion_after_parent_is_set_down();
+    buttons(&mut s,0.,1.,false,0.01);
+    buttons(&mut s,0.,0.,false,0.01);
+    assert!(s.second.is_none() && s.loose.len()==1);
+    s.clock+=0.4;
+    HAND.set(touch_point(s.loose[0].spec));
+    let g=grip_frame(&mut s,[false,true],false);
+    assert!(transfer_frame(&mut s,&(),g,false)[1]);
+    offhand_frame(&mut s,&(),[0.;2],g,0.015,false);
+    assert_eq!(s.second.as_ref().unwrap().hand,1);
+    assert!(s.loose.is_empty() && s.dropped.len()==1);
+    eat_detached_portion(&mut s);
 }

@@ -190,3 +190,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-27 | r127 | Rest the kit across the palm. Use joint limits for consumable thumb poses and seat the syringe thumb pad on the moving plunger. |
 | CON-28 | r127 | Integrate liquid with the walls on 48 models. Allow extra wave and wall clearance on all 94 liquid volumes. |
 | CON-29 | r127 | Play a single opening sound for each can, crown, stopper or screw-top bottle. |
+| CON-30 | r128 | Fit the palm and fingers of both hands to 244 catalog entries, two healing devices, 92 parts and 87 changing grips. Support both plunger positions. |
+| CON-31 | r128 | Use trigger to take the kit syringe. Use grip to transfer carried items or recover resting items and detached portions. Preserve progress and effects. |
+| CON-32 | r128 | Select enclosed liquid geometry by gravity and remaining volume. Keep coffee and latte colors distinct behind glass. |
+| CON-33 | r128 | Start short haptic events on the first available output frame and skip unused intervals across the port. |
