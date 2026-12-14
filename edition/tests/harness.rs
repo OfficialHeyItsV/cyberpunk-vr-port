@@ -80,7 +80,8 @@ fn prop_drop(_:Prop){}
 fn prop_detach(_: &mut Prop){}
 fn prop_model(p:&mut Prop,m:&'static str,look:&'static str){p.mesh=m;p.look=look}
 fn prop_show(p:&mut Prop,on:bool){p.shown=on}
-fn pulse(_:usize,_:f32,_:i32){}
+thread_local!{static CUES:Cell<[u32;2]>=Cell::new([0,0]);}
+fn pulse(side:usize,_:f32,_:i32){let mut c=CUES.get();c[side]+=1;CUES.set(c)}
 enum Value{Ptr(*const std::ffi::c_void)}
 fn native<T:Copy>(_:&str,p:&[Value])->Option<T>{
  let Value::Ptr(ptr)=p[0];
@@ -110,7 +111,7 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<&'static str,&'static smoke_toss::Body>,pull_ready:bool,scoop_down:bool,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
+ struct State{tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<&'static str,&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
  fn grasp_off(_:&mut State,_:usize){}
  fn body_of(_:&mut State,_:&Model)->&'static (){&()}
  fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none()}
@@ -126,6 +127,12 @@ mod test_world{
  fn qmul(_:Q,b:Q)->Q{b}
  fn grasp_set(_:&mut State,_:usize,_:&con::Take,_:V3,_:Q){}
  /*staged*/
+ fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
+     pickup_target(s,side,hand).is_some_and(|k|recover(s,pl,side,k))
+ }
+ fn buttons(s:&mut State,l:f64,r:f64,grip:bool,dt:f64)->[bool;2]{
+     offhand_frame(s,&(),[l,r],[false,grip],dt,false)
+ }
  /*rx_test*/
  fn new(m:&'static Model,id:u64,kind:i32)->State{
   let mut s=State{clock:1.,..Default::default()};
@@ -145,17 +152,17 @@ mod test_world{
       assert_eq!(fixed_side(model),Some(1));
       bite(&mut s,&(),1);assert_eq!(BITES.get(),0);
       HAND.set([0.9,0.,0.]);
-      for t in [0.,1.]{offhand_frame(&mut s,&(),t,false,0.016,false);}
-      HAND.set(touch_point(a));offhand_frame(&mut s,&(),1.,false,0.016,false);
+      for t in [0.,1.]{buttons(&mut s,t,0.,false,0.016);}
+      HAND.set(touch_point(a));buttons(&mut s,1.,0.,false,0.016);
       assert!(!s.held[1].as_ref().unwrap().opened);
-      offhand_frame(&mut s,&(),0.,false,0.016,false);
-      offhand_frame(&mut s,&(),1.,false,0.016,false);
+      buttons(&mut s,0.,0.,false,0.016);
+      buttons(&mut s,1.,0.,false,0.016);
       let h=s.held[1].as_ref().unwrap();
       assert!(h.opened && h.bites==0 && BITES.get()==0);
       if a.kind==AccessKind::Top {
         let held=s.second.as_ref().unwrap();
         assert_eq!(held.side(),0);assert_eq!(held.part.mask,a.bits);assert_eq!(h.glass.mask,!a.bits);
-        offhand_frame(&mut s,&(),0.,false,0.016,false);
+        buttons(&mut s,0.,0.,false,0.016);
         assert!(s.second.is_none() && FLYING.get());
       }else{assert!(s.second.is_none());assert_eq!(h.glass.look,"open");}
       bite(&mut s,&(),1);assert_eq!(BITES.get(),1);
@@ -178,23 +185,23 @@ mod test_world{
     assert_eq!(h.glass.mask,if a.kind==AccessKind::Fish{u64::MAX}else{!a.bits});
     if let Some(st)=strip(model){
       HAND.set(touch_point(st));
-      for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
       assert_eq!(s.second.as_ref().unwrap().part.mask,1);
       assert!(s.held[0].as_ref().unwrap().opened);
       assert_eq!(BITES.get(),0);
-      offhand_frame(&mut s,&(),0.,false,0.03,false);
+      buttons(&mut s,0.,0.,false,0.03);
       assert!(s.second.is_none());assert_eq!(s.held[0].as_ref().unwrap().glass.mask&1,0);
     }
     bite(&mut s,&(),0);assert_eq!(BITES.get(),0);
     for q in 1..=3{
       HAND.set([1.,1.,1.]);AT.set(ZERO);
-      for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
-      HAND.set(touch_point(a));offhand_frame(&mut s,&(),0.,true,0.03,false);assert!(s.second.is_none());
-      for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
+      HAND.set(touch_point(a));buttons(&mut s,0.,1.,false,0.03);assert!(s.second.is_none());
+      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
       assert_eq!(s.second.as_ref().unwrap().side(),1);assert_eq!(s.second.as_ref().unwrap().part.mask,a.bits);
-      for _ in 0..18{offhand_frame(&mut s,&(),0.,true,0.08,false);}
+      for _ in 0..18{buttons(&mut s,0.,1.,false,0.08);}
       AT.set(mouth_world().unwrap());
-      for _ in 0..10{offhand_frame(&mut s,&(),0.,true,0.08,false);}
+      for _ in 0..10{buttons(&mut s,0.,1.,false,0.08);}
       assert!(s.second.is_none());assert_eq!(BITES.get(),if q==3{2}else{1});assert_eq!(s.held[0].as_ref().unwrap().bites,q as u8);
     }
     assert_eq!(COUNT.get(),1);assert!(s.held[0].as_ref().unwrap().done);
@@ -238,11 +245,11 @@ mod test_world{
       assert_eq!(h.glass.mask,!hidden);
       bite(&mut s,&(),0);assert_eq!(BITES.get(),if j==0{0}else{1});
       AT.set(ZERO);HAND.set([1.,1.,1.]);
-      for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
       HAND.set(touch_point(slots[n]));
-      offhand_frame(&mut s,&(),0.,true,0.03,false);
+      buttons(&mut s,0.,1.,false,0.03);
       assert!(s.second.is_none());
-      for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
       let x=s.second.as_ref().unwrap();
       assert_eq!(x.side(),1);assert_eq!(x.part.mask,slots[n].bits);
       assert_eq!(s.held[0].as_ref().unwrap().glass.mask,!(hidden|slots[n].bits));
@@ -250,11 +257,11 @@ mod test_world{
        end_second(&mut s);
        assert_eq!(s.held[0].as_ref().unwrap().glass.mask,u64::MAX);
        assert_eq!(BITES.get(),0);
-       for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+       for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
       }
-      for _ in 0..18{offhand_frame(&mut s,&(),0.,true,0.08,false);}
+      for _ in 0..18{buttons(&mut s,0.,1.,false,0.08);}
       AT.set(mouth_world().unwrap());
-      for _ in 0..10{offhand_frame(&mut s,&(),0.,true,0.08,false);}
+      for _ in 0..10{buttons(&mut s,0.,1.,false,0.08);}
       assert!(s.second.is_none());hidden|=slots[n].bits;eaten|=1<<n;
       let h=s.held[0].as_ref().unwrap();assert_eq!(h.served,eaten);
       assert_eq!(h.done,j==5);assert_eq!(h.bites,(j as u8+1)/2);
@@ -274,7 +281,7 @@ mod test_world{
      }
      let h=s.held[0].as_ref().unwrap();assert_eq!(h.glass.mesh,model.stages[2].mesh);
      assert!(s.partial.is_empty());assert_eq!(DISCARD.get(),0);
-     for g in [false,true]{offhand_frame(&mut s,&(),0.,g,0.03,false);}
+     for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
      assert!(s.second.is_none());assert_eq!(COUNT.get(),1);
     }
    }

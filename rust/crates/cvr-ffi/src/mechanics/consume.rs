@@ -63,7 +63,7 @@ const GRASP_OUT: f64 = 0.18;
 /// At the mouth and away again (m): an upright thing's top, anything else's nearest point.
 const NEAR_UP: (f64, f64) = (0.115, 0.175);
 const NEAR_BOX: (f64, f64) = (0.095, 0.155);
-/// The throw's trigger, as the cigarette's (smoke_toss.rs ARM, FREE).
+/// Trigger hysteresis for the two independent interaction hands.
 const ARM: f64 = 0.70;
 const FREE: f64 = 0.40;
 /// A bottle's liquid after 0, 1, 2 and 3 sips (its height, of the full one).
@@ -169,7 +169,7 @@ struct Held {
     /// the box of what is held now (a made stage's own, else the model's).
     cut: [f32; 3],
     bounds: ([f32; 3], [f32; 3]),
-    /// The trigger let go since the thing came into the hand, and the throw under way.
+    /// Activation latch and recent motion for a grip-press release.
     ready: bool,
     path: Option<super::smoke_toss::Path>,
     /// The healing item: last used at.
@@ -187,8 +187,7 @@ struct State {
     tap:Option<KegTap>,
     second: Option<Offhand>,
     lid_bodies: HashMap<&'static str, &'static super::smoke_toss::Body>,
-    pull_ready: bool,
-    scoop_down: bool,
+    input: Interaction,
     owner: usize,
     clock: f64,
     held: [Option<Held>; 2],
@@ -721,8 +720,7 @@ fn recover(s:&mut State, pl:&Handle, side:usize, k:usize) -> bool {
     say(s,"picked up with the same bites and effects (CON-20)");
     true
 }
-fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3) -> bool {
-    if s.dropped.is_empty() || super::holster::grip_consumed(side) || !hand_free(s,pl,side) { return false; }
+fn pickup_target(s:&State,side:usize,hand:V3)->Option<usize> {
     // Use visible bounds, including the bitten stage, not the pivot at the base.
     let closest = s.dropped.iter().enumerate().filter_map(|(k,d)| {
         let h = &d.held;
@@ -732,7 +730,7 @@ fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3) -> bool {
         let gap = con::mouth_dist(con::BAR,v3(h.bounds.0),v3(h.bounds.1),h.scale,p,q,hand);
         (gap < 0.105).then_some((k,gap))
     }).min_by(|a,b| a.1.total_cmp(&b.1));
-    closest.is_some_and(|(k,_)| recover(s,pl,side,k))
+    closest.map(|(k,_)| k)
 }
 
 
@@ -883,10 +881,14 @@ fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q,
     let activate = if injector {
         if s.clock - h.since < 0.20 { return; }
         let tip = add(wp, qrot(wq, TIP));
-        h.contact.step(skin(pl, side, tip, qrot(wq,[0.0,0.0,-1.0])))
+        let sample=skin(pl, side, tip, qrot(wq,[0.0,0.0,-1.0]));
+        s.input.mouth[side].skin(h.glass.id,side,sample);
+        h.contact.step(sample)
     } else {
         let nozzle = add(wp, qrot(wq,OUTLET));
-        let near = mouth_world().is_some_and(|mw| super::belt::dist(nozzle,mw) <= USE_NEAR);
+        let gap=mouth_world().map_or(f64::INFINITY,|mw|super::belt::dist(nozzle,mw));
+        s.input.mouth[side].near(h.glass.id,side,gap,USE_NEAR,USE_NEAR+0.03);
+        let near=gap<=USE_NEAR;
         inhaler_press(&mut h.ready, trig, near)
     };
     if !activate || s.clock - h.used < USE_GAP || s.clock < s.next_heal { return; }
@@ -945,6 +947,8 @@ fn bite(s: &mut State, pl: &Handle, side: usize) {
     }
     script("VRConSound", &[A::H(pl), A::N(if h.model.sip { 2.0 } else { 1.0 })]);
     // a bite is short and hard, a sip longer and soft; the last one of either is felt twice
+    let action_hand=if keg(h.model)||h.portion {1}else{side};
+    if action_hand!=side {pulse(action_hand,0.64,68);}
     if h.model.sip {
         pulse(side, 0.35, 140);
     } else {
@@ -982,13 +986,9 @@ fn bite(s: &mut State, pl: &Handle, side: usize) {
     }
 }
 /// One frame of one hand's thing.
-fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, grip: bool, dt: f64, block: bool) {
+fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool, dt: f64, block: bool) {
     let clock = s.clock;
     let Some(h) = s.held[side].as_mut() else { return };
-    if h.kind == HEAL && !grip {
-        put_away(s, side, "the grip let go");
-        return;
-    }
     // a weapon, the cigarette or the lighter came into this hand
     if slot_busy(pl, side) {
         put_away(s, side, "something else came into that hand");
@@ -1056,6 +1056,25 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, grip: bool, dt
         return;
     };
     let (wp, wq) = (add(spos, qrot(sq, lp)), qmul(sq, lq));
+    // Keep a short velocity history so a single grip edge can set down or toss.
+    if block || !h.glass.shown {
+        h.path=None;
+        h.ready=false;
+    } else {
+        h.path.get_or_insert_with(||super::smoke_toss::Path::start(side)).sample(pl,wp,wq);
+        if release {
+            if s.second.as_ref().is_some_and(|x|x.source==h.glass.id && x.spec.kind.portion()) {
+                end_second(s);
+            }
+            if s.held[side].as_ref().is_some_and(|h|h.kind==HEAL) {
+                put_away(s,side,"healing grip toggled off");
+            } else {
+                throw(s,pl,side);
+            }
+            pulse(side,0.45,43);
+            return;
+        }
+    }
     if h.kind == HEAL {
         heal_frame(s,pl,side,trig,wp,wq,block);
         return;
@@ -1063,7 +1082,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, grip: bool, dt
     if h.syringe && !h.done {
         if block || !h.glass.shown || hand_world(side).is_none() || s.clock-h.since<0.20 {
             h.contact=Contact::default();
-        } else if needle_contact(h,pl,side,wp,wq) {
+        } else if needle_contact(h,pl,side,wp,wq,&mut s.input.mouth[side]) {
             h.path=None;h.ready=false;
             bite(s,pl,side);
             return;
@@ -1074,43 +1093,28 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, grip: bool, dt
     } else {
         con::mouth_dist_cut(h.hold, v3(h.bounds.0), v3(h.bounds.1), h.scale, v3(h.cut), (wp, wq), mw)
     });
-    // the throw: the trigger pressed and let go away from the mouth
+    // A trigger can activate an item, never discard it.
     let (near, far) = if h.hold == con::UP { NEAR_UP } else { NEAR_BOX };
     let at_mouth = !h.syringe && !keg(h.model) && dist.is_some_and(|d|d<far.max(USE_NEAR));
+    if is_puff(h.model) && !h.done && !block && h.glass.shown {
+        s.input.mouth[side].near(h.glass.id,side,dist.unwrap_or(f64::INFINITY),USE_NEAR,USE_NEAR+0.03);
+    }
     if is_puff(h.model) && !h.done && at_mouth {
         h.path=None;
         if block || !h.glass.shown || hand_world(side).is_none(){h.ready=false;return}
         if inhaler_press(&mut h.ready,trig,dist.is_some_and(|d|d<=USE_NEAR)){bite(s,pl,side)}
         return
     }
-    if h.path.is_some() {
-        if block || at_mouth {
-            h.path = None;
-        } else {
-            if let Some(p) = h.path.as_mut() {
-                p.sample(pl, wp, wq);
-            }
-            if trig < FREE {
-                throw(s, pl, side);
-                return;
-            }
-        }
-    } else if trig < FREE {
-        h.ready = true;
-    } else if trig >= ARM && h.ready {
-        h.ready = false;
-        if !block && !at_mouth && !super::reach::choice_hub_up() {
-            let mut p = super::smoke_toss::Path::start(side);
-            p.sample(pl, wp, wq);
-            h.path = Some(p);
-            super::smoke::haptic(PULSE_TAKE, side);
-        }
+    if is_puff(h.model) {
+        h.ready = !block && trig < FREE;
+        return;
     }
     // at the mouth
     if h.done || block || h.syringe || is_puff(h.model) || keg(h.model) || locked(h) || accessory(h.model).is_some_and(|a|a.kind.portion()) {
         return;
     }
     let Some(d) = dist else { return };
+    s.input.mouth[side].near(h.glass.id,side,d,near,far);
     if h.mouth.step(d, dt, near, far) {
         bite(s, pl, side);
     }
@@ -1200,9 +1204,11 @@ fn rx_grip(p:&con::Palm,id:u16)->Option<con::Take>{
     if id==217 {t.q=qmul(t.q,[0.,0.,-0.7071067811865476,0.7071067811865476]);}
     Some(t)
 }
-fn needle_contact(h:&mut Held,pl:&Handle,side:usize,wp:V3,wq:Q)->bool{
+fn needle_contact(h:&mut Held,pl:&Handle,side:usize,wp:V3,wq:Q,cue:&mut Cue)->bool{
     let tip=add(wp,qrot(wq,[0.,-0.010,0.010]));
-    h.contact.step(skin(pl,side,tip,qrot(wq,[0.,0.,-1.])))
+    let sample=skin(pl,side,tip,qrot(wq,[0.,0.,-1.]));
+    cue.skin(h.glass.id,side,sample);
+    h.contact.step(sample)
 }
 
 // The keg owns inventory. Only the nozzle reads the right trigger.
@@ -1307,10 +1313,12 @@ fn tap_frame(s:&mut State,pl:&Handle,trig:f64,block:bool)->bool{
         }
     }
     let tip=add(valve,qrot(rotation,[0.107,-0.049,0.159]));
-    let near=mouth_world().is_some_and(|v|super::belt::dist(v,tip)<=USE_NEAR);
+    let gap=mouth_world().map_or(f64::INFINITY,|v|super::belt::dist(v,tip));
+    if !s.held[0].as_ref().unwrap().done {s.input.mouth[1].near(tap.owner,1,gap,USE_NEAR,USE_NEAR+0.03);}
+    let near=gap<=USE_NEAR;
     let sip=inhaler_press(&mut tap.armed,trig,near);
     s.tap=Some(tap);
-    if sip && s.held[0].as_ref().is_some_and(|h|!h.done && h.path.is_none()){bite(s,pl,0)}
+    if sip && s.held[0].as_ref().is_some_and(|h|!h.done){bite(s,pl,0)}
     true
 }
 
@@ -1475,11 +1483,48 @@ fn snack_point(model:&Model,bites:u8)->Option<V3> {
         Some([-0.057,0.0,-0.055])
     } else {None}
 }
-fn can_reach(a:Accessory, at:V3, hand:V3)->bool {
-    let e=sub(hand,at);
-    // Tolerance includes the distance from sensed palm to fingers.
-    let radius=match a.kind { AccessKind::Tab=>0.077, AccessKind::Top=>0.082, AccessKind::Strip=>0.068, AccessKind::Sushi(_)=>0.066, AccessKind::Dose|AccessKind::Fish|AccessKind::Beans=>0.086 };
-    sp::dot(e,e) <= radius*radius
+// CON-21. Each hand has its own trigger latch. Haptics are edge triggered.
+#[derive(Default)]
+struct Interaction {
+    trigger: [bool;2],
+    target: [Option<(u64,AccessKind)>;2],
+    mouth: [Cue;2],
+    pickup: [Cue;2],
+    needle: bool,
+}
+#[derive(Default)]
+struct Cue(Option<u64>);
+impl Cue {
+    fn near(&mut self,id:u64,side:usize,d:f64,enter:f64,leave:f64) {
+        if !d.is_finite() || d>leave || self.0!=Some(id) {self.0=None;}
+        if d<=enter && self.0.is_none() {
+            self.0=Some(id);
+            pulse(side,0.32,27);
+        }
+    }
+    fn skin(&mut self,id:u64,side:usize,contact:Option<(f64,f64)>) {
+        let d=contact.filter(|(gap,axis)|*axis>=0.52 && *gap>=-0.055).map_or(f64::INFINITY,|q|q.0);
+        self.near(id,side,d,0.042,0.065);
+    }
+}
+// Distance to the oriented, scaled accessory, including the edges of a long
+// medkit lid. The tracked point is near the wrist. Also test the visible palm
+// and a point on the fingers when their slot is close to the tracked hand.
+fn access_gap(a:Accessory,origin:V3,q:Q,scale:f64,point:V3)->f64 {
+    let p=qrot([-q[0],-q[1],-q[2],q[3]],sub(point,origin));
+    let d=[0,1,2].map(|i|{
+        let lo=a.min[i]*scale;
+        let hi=a.max[i]*scale;
+        (lo-p[i]).max(p[i]-hi).max(0.0)
+    });
+    let surface=sp::dot(d,d).sqrt();
+    let centre=sub(p,mul(touch_point(a),scale));
+    surface.min(sp::dot(centre,centre).sqrt())
+}
+fn target_gap(a:Accessory,origin:V3,q:Q,scale:f64,raw:V3,probes:Option<[V3;2]>)->f64{
+    let raw_gap=access_gap(a,origin,q,scale,raw);
+    probes.into_iter().flatten().filter(|&p|super::belt::dist(raw,p)<0.19)
+        .fold(raw_gap,|best,p|best.min(access_gap(a,origin,q,scale,p)+0.025))
 }
 fn click(ready:&mut bool,t:f64)->bool {
     if t < FREE { *ready=true; }
@@ -1570,33 +1615,41 @@ fn discard_lid(s:&mut State,mut x:Offhand) {
     if !tossed { prop_drop(x.part); }
     grasp_off(s,usize::from(a.kind.right()));
 }
-fn offhand_frame(s:&mut State,pl:&Handle,trig:f64,grip:bool,dt:f64,block:bool)->[bool;2] {
+fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],fresh:[bool;2],dt:f64,block:bool)->[bool;2] {
     let mut used=[false;2];
-    let pressed=click(&mut s.pull_ready,trig);
-    let grab=grip && !s.scoop_down;
-    s.scoop_down=grip;
-    if s.second.is_none() && !block && !super::reach::choice_hub_up() {
+    let pressed=[0,1].map(|k|click(&mut s.input.trigger[k],trig[k]) && !block);
+    let previous=std::mem::take(&mut s.input.target);
+    s.input.needle=false;
+    if s.second.is_none() && !block {
         for side in 0..2 {
             let Some(h)=s.held[1-side].as_ref() else{continue};
-            if h.done || h.syringe || !h.glass.shown || h.path.is_some() || !hand_free(s,pl,side) {continue}
+            if h.done || h.syringe || !h.glass.shown || !hand_free(s,pl,side) {continue}
             let Some(a)=accessory(h.model) else{continue};
             let a=if h.opened {rx_pick(h.model,h.bites).unwrap_or(a)} else {strip(h.model).unwrap_or(a)};
-            let scoop=a.kind.right();
-            if side!=usize::from(scoop) || (!scoop && h.opened) {continue}
+            if side!=usize::from(a.kind.right()) || (!a.kind.portion() && h.opened) {continue}
             let (Some((lp,lq)),Some((sp0,sq)),Some(hand))=(h.local,slot_pose(pl,1-side),hand_world(side)) else {continue};
-            let at=|p:Accessory|add(sp0,qrot(sq,add(lp,qrot(lq,mul(touch_point(p),h.scale)))));
+            let origin=add(sp0,qrot(sq,lp));let rot=qmul(sq,lq);
+            let probes=slot_pose(pl,side).zip(palm(side)).map(|((p,q),palm)|{
+                let skin=add(p,qrot(q,palm.skin));
+                [skin,add(skin,qrot(q,mul(palm.d,0.045)))]
+            });
+            let distance=|a|target_gap(a,origin,rot,h.scale,hand,probes);
             let a=if let Some(pieces)=sushi(h.model) {
-                // The tray can be turned. Compare the six physical centres in world space.
-                let gap=|p:Accessory|{let d=sub(hand,at(p));sp::dot(d,d)};
                 let Some((_,p))=pieces.iter().enumerate()
                     .filter(|(n,_)|h.served & (1u8<<*n)==0)
-                    .min_by(|(_,a),(_,b)|gap(**a).total_cmp(&gap(**b))) else {continue};
+                    .min_by(|(_,a),(_,b)|distance(**a).total_cmp(&distance(**b))) else {continue};
                 *p
             } else {a};
-            let target=at(a);
-            if !can_reach(a,target,hand){continue}
-            if !scoop {used[0]=true;}
-            if !(if scoop {grab && !super::holster::grip_consumed(side)} else {pressed}){continue}
+            let target=Some((h.glass.id,a.kind));
+            let radius=match a.kind {AccessKind::Sushi(_)=>0.073,AccessKind::Tab=>0.108,_=>0.103};
+            let gap=distance(a);
+            if !gap.is_finite() || gap>radius+if previous[side]==target {0.018}else{0.0} {continue}
+            s.input.target[side]=target;
+            used[side]=true;
+            if previous[side]!=target {pulse(side,0.39,32);}
+            let needle=a.kind==AccessKind::Dose && drug(h.model)==226;
+            s.input.needle=needle;
+            if !(if needle {fresh[side] && !super::holster::grip_consumed(side)} else {pressed[side]}) {continue}
             if a.kind==AccessKind::Tab {
                 let h=s.held[1].as_mut().unwrap();
                 expose(h);
@@ -1677,6 +1730,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:f64,grip:bool,dt:f64,block:bool)->
         if scoop && !block {
             if let Some(mw)=mouth_world(){
                 let d=con::mouth_dist(con::BAR,x.spec.min,x.spec.max,1.0,wp,wq,mw);
+                s.input.mouth[side].near(x.part.id,side,d,NEAR_BOX.0,NEAR_BOX.1);
                 if x.mouth.step(d,dt,NEAR_BOX.0,NEAR_BOX.1){
                     prop_drop(x.part);
                     grasp_off(s,side);
@@ -1687,8 +1741,14 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:f64,grip:bool,dt:f64,block:bool)->
             }
         }
     }
-    let release=if side==1 {!grip} else {trig<FREE};
-    if !scoop && release && !block {discard_lid(s,x);}
+    if scoop && fresh[side] && !block {
+        s.second=Some(x);
+        end_second(s);
+        pulse(side,0.42,40);
+        return used;
+    }
+    let release=trig[side]<FREE;
+    if !scoop && release && !block {discard_lid(s,x);pulse(side,0.26,22);}
     else {s.second=Some(x);}
     used
 }
@@ -1711,19 +1771,26 @@ fn neck() -> Option<V3> {
 }
 /// CON-06: a fresh press of a grip with that hand empty at the front of the neck, not within reach of a holstered
 /// weapon (the chest's throwing knife) and not a grip the holsters took this frame: V's healing item into that hand.
-fn neck_frame(s: &mut State, pl: &Handle, grip: [bool; 2]) {
+fn neck_frame(s: &mut State, pl: &Handle, grip: [bool; 2], used:[bool;2]) {
     for side in 0..2 {
         let fresh = grip[side] && !s.grip[side];
         s.grip[side] = grip[side];
-        if !fresh || s.held[side].is_some() {
+        let Some(hand)=hand_world(side).filter(|_|!used[side] && hand_free(s,pl,side)) else {
+            s.input.pickup[side]=Cue::default();
+            continue;
+        };
+        if let Some(i)=pickup_target(s,side,hand) {
+            s.input.pickup[side].near(s.dropped[i].held.glass.id,side,0.,0.,0.);
+            if fresh && !super::holster::grip_consumed(side) {recover(s,pl,side,i);}
             continue;
         }
-        let Some(hand) = hand_world(side) else { continue };
-        if pickup(s,pl,side,hand) { continue; }
-        let Some(d) = neck().map(|p| super::belt::dist(p,hand)) else { continue };
-        if d > NECK || super::holster::grip_consumed(side) || super::holster::near_other_holster(side, None) || !hand_free(s, pl, side) {
+        let d=neck().map_or(f64::INFINITY,|p|super::belt::dist(p,hand));
+        if d>NECK+0.025 || super::holster::near_other_holster(side,None) {
+            s.input.pickup[side]=Cue::default();
             continue;
         }
+        s.input.pickup[side].near(0,side,d,NECK,NECK+0.025);
+        if !fresh || d>NECK || super::holster::grip_consumed(side){continue}
         let Some(id) = script_item("VRConHealItem", pl) else {
             pulse(side, 0.25, 40);
             say(s, "a grip at the neck: V has no inhaler or injector as the healing item");
@@ -1786,8 +1853,8 @@ fn clear(s: &mut State) {
     }
     park(s);
     end_second(s);
-    s.pull_ready=false;
-    s.scoop_down=true;
+    s.input=Interaction::default();
+    s.grip=[true;2];
     s.next_heal = 0.0;
     for side in 0..2 {
         if let Some(h) = s.held[side].take() {
@@ -1833,16 +1900,24 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         }
         let block = blocked();
         dropped_frame(s,pl,block);
-        let mut used=offhand_frame(s,pl,trig[0],grip[1],dt,block);
+        // Capture ownership before attachment. The grip which takes the syringe
+        // cannot release it or take another item at the neck on that same frame.
+        let fresh=[0,1].map(|k|grip[k] && !s.grip[k] && !block);
+        let owned=[0,1].map(|k|s.held[k].is_some() || occupied(s,k));
+        let mut used=offhand_frame(s,pl,trig,fresh,dt,block);
         used[1]|=tap_frame(s,pl,trig[1],block);
         for side in 0..2 {
-            held_frame(s, pl, side, trig[side], grip[side], dt, block);
+            held_frame(s, pl, side, trig[side], fresh[side] && owned[side], dt, block);
+            used[side]|=owned[side];
+            if used[side] {s.grip[side]=grip[side];}
+            if block || (!occupied(s,side) && s.held[side].is_none()){s.input.mouth[side]=Cue::default();}
         }
         if !block {
-            neck_frame(s, pl, grip);
+            neck_frame(s, pl, grip,used);
             given_frame(s, pl);
         } else {
             s.grip = grip;
+            s.input=Interaction::default();
         }
         grasp_frame(s, dt);
         [s.held[0].is_some()||used[0], s.held[1].is_some()||used[1]]
@@ -1916,5 +1991,5 @@ pub(super) fn stow(pl: &Handle, side: usize) {
 /// The holster's question (holster.rs grip_owned_elsewhere): a thing of ours is in that hand, its grip is not a draw.
 pub(super) fn hand_owns_grip(left: bool) -> bool {
     let Ok(g) = STATE.try_lock() else { return false };
-    g.as_ref().is_some_and(|s| s.held[usize::from(!left)].is_some() || occupied(s,usize::from(!left)))
+    g.as_ref().is_some_and(|s| s.held[usize::from(!left)].is_some() || occupied(s,usize::from(!left)) || (!left && s.input.needle))
 }
