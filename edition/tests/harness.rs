@@ -130,6 +130,13 @@ mod test_world{
  fn seat(_:usize,t:&con::Take)->Option<(V3,Q)>{Some((t.centre,Q0))}
  fn qmul(_:Q,b:Q)->Q{b}
  fn grasp_set(_:&mut State,_:usize,_:&con::Take,_:V3,_:Q){}
+ thread_local!{
+   static HEAL_FX:Cell<usize>=Cell::new(0);
+   static CRACKS:Cell<usize>=Cell::new(0);
+ }
+ fn injector_feedback(_:&Handle){HEAL_FX.set(HEAL_FX.get()+1);}
+ fn can_crack(){CRACKS.set(CRACKS.get()+1);}
+ fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
  /*staged*/
  fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
      pickup_target(s,side,hand).is_some_and(|k|recover(s,pl,side,k))
@@ -168,6 +175,10 @@ mod test_world{
         let held=s.second.as_ref().unwrap();
         assert_eq!(held.side(),0);assert_eq!(held.part.mask,a.bits);assert_eq!(h.glass.mask,!a.bits);
         buttons(&mut s,0.,0.,false,0.016);
+        assert!(s.second.is_some() && !FLYING.get());
+        buttons(&mut s,1.,0.,false,0.016);
+        assert!(s.second.is_some() && !FLYING.get());
+        buttons(&mut s,0.,0.,false,0.016);
         assert!(s.second.is_none() && FLYING.get());
       }else{assert!(s.second.is_none());assert_eq!(h.glass.look,"open");}
       bite(&mut s,&(),1);assert_eq!(BITES.get(),1);
@@ -195,6 +206,8 @@ mod test_world{
       assert!(s.held[0].as_ref().unwrap().opened);
       assert_eq!(BITES.get(),0);
       buttons(&mut s,0.,0.,false,0.03);
+      assert!(s.second.is_some());
+      for t in [1.,0.] {buttons(&mut s,0.,t,false,0.03);}
       assert!(s.second.is_none());assert_eq!(s.held[0].as_ref().unwrap().glass.mask&1,0);
     }
     bite(&mut s,&(),0);assert_eq!(BITES.get(),0);
@@ -357,7 +370,7 @@ mod test_world{
   }
  }
  #[test]fn injector_ignores_trigger_and_needs_recontact(){
-   let mut s=new(&INJECTOR,42,HEAL);
+   HEAL_FX.set(0);let mut s=new(&INJECTOR,42,HEAL);
    let q=con::turn(2,[0.,1.,0.],0,[1.,0.,0.]).unwrap();
    let p=|d|sub([0.,d,1.18],qrot(q,TIP));
    for trig in [0.,1.,0.,1.]{heal_frame(&mut s,&(),0,trig,p(0.24),q,false)}
@@ -366,7 +379,7 @@ mod test_world{
    s.clock+=1.;heal_frame(&mut s,&(),0,1.,p(0.15),q,false);
    assert_eq!(USES.get(),1);
    heal_frame(&mut s,&(),0,0.,p(0.25),q,false);heal_frame(&mut s,&(),0,0.,p(0.15),q,false);
-   assert_eq!(USES.get(),2)
+   assert_eq!(HEAL_FX.get(),2);assert_eq!(USES.get(),2)
  }
  #[test]fn inhaler_needs_fresh_press_near_nozzle(){
   let mut s=new(&INHALER,42,HEAL);let p=sub(mouth_world().unwrap(),OUTLET);

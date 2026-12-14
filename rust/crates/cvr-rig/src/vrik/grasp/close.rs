@@ -787,7 +787,50 @@ pub(super) unsafe fn solve(buf: *const u8, side: i32, hand: i32, st: &mut Side) 
             CyberpunkVR_DebugGraspAngles[sd][1 + j] = deg[j];
         }
     }
+    if let Some((rev,pads))=st.item_pads {
+        if rev==st.rev {
+            for (slots,pad) in [THUMB_SLOTS,FINGERS[0].slot,FINGERS[1].slot].iter().zip(pads) {
+                let Some(point)=pad else {continue};
+                let Some(chain)=chain_of(buf,side,hand,slots,&start) else {continue};
+                let goal=mad(&pm.slot.p,&rot(&pm.slot.q,&point),1.0);
+                let mut turns=slots.map(|j|st.rot[j]);
+                fit_contact(&chain,&mut turns,&goal);
+                for j in 0..3 {st.rot[slots[j]]=turns[j];}
+            }
+        }
+    }
     CyberpunkVR_DebugGraspAngles[sd][0] = kind as i32 as f32;
     CyberpunkVR_DebugGrasp[3] = contacts as u64;
     CyberpunkVR_DebugGrasp[0] = CyberpunkVR_DebugGrasp[0].wrapping_add(1);
+}
+
+// Refine the ordinary grasp by bounded joint rotations, with no stretching.
+// Start at the curled pose and keep the closest reachable solution. Runs on
+// a grasp revision (including the plunger moving), never per rendered eye.
+fn fit_contact(chain:&ChainBones, turns:&mut [Q;3], goal:&V3) {
+    let start=*turns;
+    let mut best=start;
+    let mut error=len(&sub(&joints(chain,turns).0[3],goal));
+    for _ in 0..12 {
+        if error<0.0015 {break;}
+        for i in [2,1,0] {
+            let (points,frames)=joints(chain,turns);
+            let mut a=unrot(&frames[i].q,&sub(&points[3],&points[i]));
+            let mut b=unrot(&frames[i].q,&sub(goal,&points[i]));
+            if !unit(&mut a) || !unit(&mut b) {continue;}
+            let mut delta=from_to(&a,&b);
+            if delta[3]<0.0 {delta=delta.map(|x|-x);}
+            let step=min(1.,0.145/max(0.0001,len(&[delta[0],delta[1],delta[2]])));
+            for d in &mut delta[0..3] {*d*=step;}
+            delta[3]=sqrt(max(0.,1.-dot(&[delta[0],delta[1],delta[2]],&[delta[0],delta[1],delta[2]])));
+            let next=qmul(&turns[i],&delta);
+            let relative=qmul(&conj(&start[i]),&next);
+            if relative[3]<[0.70,0.76,0.88][i] {continue;}
+            turns[i]=next;
+            qnorm(&mut turns[i]);
+            let d=len(&sub(&joints(chain,turns).0[3],goal));
+            if d<error {best=*turns;error=d;}
+        }
+    }
+    *turns=best;
 }

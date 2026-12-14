@@ -1029,6 +1029,8 @@ struct Side {
     pin: bool,
     rev: u32,
     solved: u32,
+    // Slot-frame pad targets are valid only for this exact grasp revision.
+    item_pads: Option<(u32,[Option<V3>;3])>,
     req: Request,
     blend: f32,
     rot: [Q; SLOTS],
@@ -1071,6 +1073,7 @@ const SIDE0: Side = Side {
     pin: true,
     rev: 0,
     solved: !0u32,
+    item_pads: None,
     req: REQUEST0,
     blend: 0.0,
     rot: [[0.0; 4]; SLOTS],
@@ -1091,6 +1094,16 @@ static SIDES: [Mutex<Side>; 2] = [Mutex::new(SIDE0), Mutex::new(SIDE0)];
 
 fn lock(side: usize) -> MutexGuard<'static, Side> {
     SIDES[side].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Thumb, index and middle targets for the active consumable only. A new
+/// grasp changes the revision and cannot inherit a previous device's pose.
+pub fn item_contacts(side:usize, pads:[Option<[f32;3]>;3]) {
+    if side>=2 || !pads.iter().flatten().flatten().all(|v|v.is_finite()) {return;}
+    let mut st=lock(side);
+    if !st.active || st.req.baked || st.person {return;}
+    st.rev=st.rev.wrapping_add(1);
+    st.item_pads=Some((st.rev,pads));
 }
 
 /// GraspPalmFrame: the palm this hand measured last -- its skin point, its normal and its direction along the fingers,

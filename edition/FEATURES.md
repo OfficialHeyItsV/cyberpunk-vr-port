@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. The remaining entries cover the script bridge and input changes through r125. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. The remaining entries cover the script bridge and input changes through r126. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -183,3 +183,6 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-07 | r120–r124 | VRConsume bridges inventory actions, vendor events and staged consumption. |
 | CON-21 | r124 | Confirm entry with one pulse per target. Use trigger to open or take food, grip to take the syringe and grip again to release a carried item. |
 | CON-22 | r125 | Squeeze and release grip to drop a carried item. Pickup, pause and changing items cancel pending drops. Detached covers follow trigger release. Stronger item pulses distinguish proximity from activation. |
+| CON-23 | r126 | An entry cue and a pulse at each button edge. The first release keeps detached objects in hand. Repeat with the same button to release them. |
+| CON-24 | r126 | Grasp zones for 171 designs, separate medical contact targets, plunger travel and the health monitor effect on successful injection. |
+| CON-25 | r126 | Native liquid volumes for 94 containers and an original opening sound for 24 tabbed cans. |
