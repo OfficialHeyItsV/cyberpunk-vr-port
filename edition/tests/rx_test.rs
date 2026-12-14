@@ -28,16 +28,58 @@ fn open_rx(i:u16)->State{
     assert_eq!(wheel_kind(456,2),2);
     assert_eq!(med_id(0),0)
 }
+#[test]fn three_pouch_outlets_require_a_committed_opening(){
+ for (i,mask,clip) in [(59,1,"twist_open"),(163,3,"plastic_tear"),(172,3,"plastic_tear")] {
+  reset_rx();
+  let m=data::MODELS.iter().find(|m|pose_number(m)==i).unwrap();
+  let mut s=new(m,42,FOOD);s.held.swap(0,1);
+  let a=accessory(m).unwrap();
+  assert_eq!(a.bits,mask);assert!(hand_fit(m,mask,0).is_some());
+  assert_eq!(opening_clip(m).unwrap(),format!("VRConsume/{clip}.wav"));
+  let h=s.held[1].as_mut().unwrap();
+  assert!(locked(h));assert_eq!(h.glass.mask & mask,mask);
+  h.local=Some((ZERO,Q0));h.path=None;
+  let tip=snack_point(m,0).unwrap();
+  assert!(super::belt::dist(tip,touch_point(a))<0.018);
+  bite(&mut s,&(),1);assert_eq!(BITES.get(),0);
+  HAND.set(touch_point(a));
+  for t in [0.,1.,0.,1.,0.]{buttons(&mut s,t,0.,false,0.03);}
+  assert!(s.second.is_none());
+  for j in 0..=3 {
+   let h=s.held[1].as_mut().unwrap();dress(h);
+   assert!(!locked(h));assert_eq!(h.glass.mask & mask,0);
+   assert_eq!(h.bites,j);assert_eq!(h.done,j==3);
+   if j<3 {bite(&mut s,&(),1);}
+  }
+  assert_eq!(BITES.get(),1);
+ }
+}
+#[test]fn inhaled_meds_cue_only_on_success_without_a_heal_charge(){
+ for i in [217,219,220] {
+  for refused in [true,false] {
+   reset_rx();HEAL_FX.set(0);INHALER_SOUND.set(0);DEFAULT_FOOD_SOUNDS.set(0);USES.set(0);
+   let mut s=new(medication(i),42,FOOD);
+   REFUSE.set(refused);
+   bite(&mut s,&(),0);bite(&mut s,&(),0);
+   assert_eq!(HEAL_FX.get(),usize::from(!refused));assert_eq!(INHALER_SOUND.get(),HEAL_FX.get());
+   assert_eq!(USES.get(),0);assert_eq!(DEFAULT_FOOD_SOUNDS.get(),0);
+   assert_eq!(COUNT.get(),if refused{2}else{1});
+  }
+ }
+ reset_rx();
+}
 #[test]fn nozzle_must_be_near_before_trigger_press(){
  for i in [217,219,220]{
-    reset_rx();let m=medication(i);let mut s=new(m,42,FOOD);s.held.swap(0,1);
+    reset_rx();HEAL_FX.set(0);INHALER_SOUND.set(0);let m=medication(i);let mut s=new(m,42,FOOD);s.held.swap(0,1);
     let h=s.held[1].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
     assert_eq!(fixed_side(m),Some(1));
     let step=|s:&mut State,t|held_frame(s,&(),1,t,false,0.08,false);
     step(&mut s,0.);step(&mut s,1.);
     AT.set(sub(mouth_world().unwrap(),snack_point(m,0).unwrap()));
     step(&mut s,1.);for _ in 0..18{step(&mut s,0.)}
-    assert_eq!(BITES.get(),0);step(&mut s,1.);step(&mut s,1.);step(&mut s,0.);step(&mut s,1.);
+    assert_eq!(BITES.get(),0);assert_eq!(INHALER_SOUND.get(),0);assert_eq!(HEAL_FX.get(),0);
+    step(&mut s,1.);step(&mut s,1.);step(&mut s,0.);step(&mut s,1.);
+    assert_eq!(INHALER_SOUND.get(),1);assert_eq!(HEAL_FX.get(),1);
     assert_eq!(BITES.get(),1);assert!(s.held[1].as_ref().unwrap().done);
     AT.set(ZERO);for t in [0.,1.,0.]{step(&mut s,t)}
     assert!(s.held[1].is_some());held_frame(&mut s,&(),1,0.,true,0.01,false);assert!(s.held[1].is_none());assert_eq!(COUNT.get(),1);
@@ -358,7 +400,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   assert_eq!(CRACKS.get(),1,"{}",model.mesh);
   assert_eq!(OPENED.get(),clip);
  }
- assert_eq!(counts,[5,20,21,40]);
+ assert_eq!(counts,[5,20,22,42]);
 }
 
 #[test]fn chip_crunch_is_one_per_accepted_piece(){
@@ -805,4 +847,81 @@ fn eat_detached_portion(s:&mut State){
         assert_eq!(s.held[0].as_ref().unwrap().glass.mask,2);
     }
     assert_eq!(n,5);
+}
+
+#[test]fn explicit_world_draws_match_the_wheel_without_spending_inventory(){
+ let mut rows=0;
+ for first in [0,1] {
+ FIRST_HAND.set(first);
+ for line in include_str!("../world-records.tsv").lines().skip(1) {
+  let cells=line.split('\t').collect::<Vec<_>>();
+  let rec=u64::from_str_radix(cells[1],16).unwrap();
+  let kind=cells[2].parse::<i32>().unwrap();let id=[rec,0];
+  reset_rx();WORLD_ID.set(Some(id));WORLD_KIND.set(kind);
+  let mut w=State::default();let mut s=State::default();
+  assert_eq!(draw_choice(&mut w,&(),id,kind,first,true),DrawResult::Done);
+  assert!(world_frame(&mut s,&()));assert_eq!(WORLD_ID.get(),None);
+  for side in 0..2 {
+   let a=&w.held[side];let b=&s.held[side];
+   assert_eq!(a.is_some(),b.is_some());
+   if let (Some(a),Some(b))=(a,b){
+    assert_eq!(b.tdbid,rec);assert_eq!(b.bites,0);
+    if rec!=0x16C30F8A8D {assert_eq!(a.model.mesh,b.model.mesh);assert_eq!(a.glass.mask,b.glass.mask);}
+    assert_eq!(locked(a),locked(b));
+   }
+  }
+  // A second world selection is not the wheel's put-away shortcut.
+  WORLD_ID.set(Some(id));s.clock+=0.2;world_frame(&mut s,&());
+  assert_eq!(s.held.iter().flatten().count(),1);
+  assert_eq!(draw_choice(&mut s,&(),id,kind,first,true),DrawResult::Done);
+  assert_eq!(s.held.iter().flatten().count(),0);
+  assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2);rows+=1;
+ }
+ }
+ assert_eq!(rows,338);
+}
+#[test]fn road_ready_world_draw_waits_for_slot_then_first_sip(){
+ reset_rx();let id=[0x0E53EE8644,0];
+ let mut s=State::default();WORLD_ID.set(Some(id));WORLD_KIND.set(2);
+ STOWS.set(0);BUSY_HAND.set(Some(1));COUNT.set(0);
+ world_frame(&mut s,&());assert_eq!(STOWS.get(),0);
+ COUNT.set(1);
+ for _ in 0..4{s.clock+=0.2;world_frame(&mut s,&());}
+ assert_eq!(STOWS.get(),1);assert_eq!(WORLD_ID.get(),Some(id));
+ assert!(s.held.iter().all(Option::is_none));
+ BUSY_HAND.set(None);s.clock+=0.2;world_frame(&mut s,&());assert_eq!(WORLD_ID.get(),None);
+ let h=s.held[1].as_mut().unwrap();assert_eq!(pose_number(h.model),59);assert!(locked(h));
+ expose(h);assert_eq!(COUNT.get(),1);assert_eq!(BITES.get(),0);
+ for _ in 0..3 {bite(&mut s,&(),1);assert_eq!(COUNT.get(),0);assert_eq!(BITES.get(),1);}
+}
+#[test]fn sip_only_from_the_exposed_end_of_a_rotated_pouch(){
+ for (i,axis) in [(59,[-0.611,0.,0.792]),(163,[1.,0.,0.]),(172,[1.,0.,0.])] {
+  let model=data::MODELS.iter().find(|m|pose_number(m)==i).unwrap();
+  for side in [0,1] {
+   for q in [Q0,[0.,1.,0.,0.],[0.5,-0.5,0.5,0.5]] {
+    reset_rx();
+    let mut s=new(model,42,FOOD);
+    s.held.swap(0,side);
+    s.held[side].as_mut().unwrap().local=Some((ZERO,q));
+    let line=qrot(q,axis);
+    let tip=qrot(q,snack_point(model,0).unwrap());
+    let approach=|s:&mut State,d:f64|{
+     let at=sub(mouth_world().unwrap(),add(tip,mul(line,d)));
+     if side==0 {AT_LEFT.set(at)} else {AT.set(at)}
+     for _ in 0..16 {held_frame(s,&(),side,0.,false,0.05,false);}
+    };
+    approach(&mut s,0.18);approach(&mut s,0.02);
+    assert_eq!(BITES.get(),0);
+    expose(s.held[side].as_mut().unwrap());
+    for j in 0..3 {
+     approach(&mut s,0.18);approach(&mut s,0.08);approach(&mut s,-0.04);
+     assert_eq!(s.held[side].as_ref().unwrap().bites,j);
+     approach(&mut s,0.03);approach(&mut s,-0.04);approach(&mut s,0.03);
+     assert_eq!(s.held[side].as_ref().unwrap().bites,j+1);
+     assert_eq!(BITES.get(),1);
+    }
+    assert!(s.held[side].as_ref().unwrap().done);
+   }
+  }
+ }
 }

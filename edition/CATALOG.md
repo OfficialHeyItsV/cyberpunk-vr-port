@@ -4,7 +4,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 
 | ID | Item | Models | Interaction |
 | --- | --- | --- | --- |
-| 59 | Hot Roddy's Road-Ready Coffee (recalled) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_hot_roddys_road_ready_coffee.mesh) | Sip |
+| 59 | Hot Roddy's Road-Ready Coffee (recalled) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_hot_roddys_road_ready_coffee.mesh) | Remove the angled cap and sip |
 | 60 | Devildick Pepper Chips | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_pepper_chips.mesh) | Open and take three portions |
 | 61 | Creatine-Loaded Protein Log | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_creatine_log.mesh) | Tear wrapper, then eat |
 | 62 | Dolphin Jerky | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_dolphin_jerky.mesh) | Open and take three portions |
@@ -108,7 +108,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 160 | Oolong Tea | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverages_oolong.mesh) | Sip and lower fill |
 | 161 | Tiancha Pomegranate | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_pomegranate.mesh) | Pop tab and sip |
 | 162 | Tiancha | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_berry.mesh) | Pop tab and sip |
-| 163 | Soop | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_soop.mesh) | Sip |
+| 163 | Soop | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_soop.mesh) | Tear off the spout tab and sip |
 | 164 | NiCola Sakura | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_nicola_red.mesh) | Pop tab and sip |
 | 165 | Real Water (Still) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_realwater_still.mesh) | Pop tab and sip |
 | 166 | Real Water (Sparkling) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_realwater_sparkling.mesh) | Pop tab and sip |
@@ -117,7 +117,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 169 | ChroManticore | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_chromanticore.mesh) | Pop tab and sip |
 | 170 | Tiancha Kumquat | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_kumquat.mesh) | Pop tab and sip |
 | 171 | Tiancha Pomelo | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_mango.mesh) | Pop tab and sip |
-| 172 | SynthSnack | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_synthsnack.mesh) | Eat in stages |
+| 172 | SynthSnack | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_synthsnack.mesh) | Tear off the spout tab and sip |
 | 173 | Jambalaya | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_jambalaya.mesh) | Eat from tray |
 | 174 | Mr. Whitey Mint | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_adam.mesh) | Tear wrapper, then eat |
 | 175 | Burrito XXL Rosado | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito_xxl_gold.mesh) | Tear wrapper with right hand, extract and eat in three bites |

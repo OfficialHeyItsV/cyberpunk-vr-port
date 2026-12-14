@@ -674,6 +674,11 @@ fn consume_groups(w: &mut Wheel, pl: &Handle, hits: &[(f64, WeakHandle)]) {
         e.choices.insert(at, group_choice(g, &w.groups[g], holds.iter().any(|h| group_kind(h.1) == Some(g))));
     }
 }
+pub(super) fn holster_for_draw(pl: &Handle) -> bool {
+    if in_hand(pl).is_empty() { return false; }
+    manipulation(pl, "UnequipAll");
+    true
+}
 /// WHL-04 (r120): a food or a drink chosen: into the hand that pointed when it can take it, else the other
 /// (consume::take; the same item already in a hand is put away instead). With neither hand free the weapons are put
 /// away first and the item taken once they are (`take_at`, as the cigarette's `smoke_at`).
@@ -684,8 +689,7 @@ fn consume_take(w: &mut Wheel, pl: &Handle, id: [u64; 2]) -> bool {
         w.last[g] = Some(rec);
     }
     let held = (0..2).any(|side| super::consume::holding(pl, side).is_some_and(|h| h.0 == rec));
-    if !held && super::consume::free_hand(pl, first).is_none() && !in_hand(pl).is_empty() {
-        manipulation(pl, "UnequipAll");
+    if !held && super::consume::free_hand(pl, first).is_none() && holster_for_draw(pl) {
         w.take_at = Some((w.time, id, first));
         cvr_host::vlog!("[menu-wheel] a food or drink chosen with no hand free: the weapons put away first (WHL-04)\n");
         return true;
@@ -1026,7 +1030,7 @@ fn body() -> Option<(V3, [f64; 4])> {
     let q = super::belt::m::<[f32; 4]>(&pl, "GetWorldOrientation", &[]).ok()?;
     Some(([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], q.map(f64::from)))
 }
-fn dominant() -> usize {
+pub(super) fn dominant() -> usize {
     if sp::native::<bool>("VRLeftHanded", &[]) == Some(true) {
         1
     } else {

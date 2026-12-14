@@ -5,7 +5,7 @@
     "records": [
       "Items.CarFood1"
     ],
-    "action": "Sip",
+    "action": "Remove the angled cap and sip",
     "meshes": [
       "pic_hot_roddys_road_ready_coffee.mesh"
     ]
@@ -1369,7 +1369,7 @@
     "records": [
       "Items.MediumQualityDrink14"
     ],
-    "action": "Sip",
+    "action": "Tear off the spout tab and sip",
     "meshes": [
       "pic_soop.mesh"
     ]
@@ -1468,7 +1468,7 @@
     "records": [
       "Items.MediumQualityFood1"
     ],
-    "action": "Eat in stages",
+    "action": "Tear off the spout tab and sip",
     "meshes": [
       "pic_food_synthsnack.mesh"
     ]

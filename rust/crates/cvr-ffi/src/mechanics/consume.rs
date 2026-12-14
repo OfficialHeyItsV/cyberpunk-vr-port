@@ -199,6 +199,8 @@ struct State {
     dropped: Vec<Dropped>,
     next_heal: f64,
     ask_at: f64,
+    world_poll: f64,
+    stowing_for: Option<[u64; 2]>,
     /// The script is in the game, and when that was last asked.
     there: bool,
     there_at: Option<f64>,
@@ -233,10 +235,16 @@ fn item(id: &[u64; 2]) -> A<'_> {
     A::P(id.as_ptr().cast())
 }
 // The player FPP entity registers health_monitor on the camera. Only the
-// successful charge path may play it. This never spends a second charge.
-fn injector_feedback(pl: &Handle) {
+// successful use path plays it. Presentation alone never spends a charge.
+fn health_monitor(pl: &Handle) {
     let fx = A::Name(CName::hashed("health_monitor").0);
     rt::static_call("GameObjectEffectHelper", "StartEffectEvent", &[A::H(pl),fx,A::B(false)]);
+}
+// This is the sound event from both player drug_inhale_01 animations.
+// It only plays audio. The consumable record supplies its own status effects.
+fn inhaler_audio(pl: &Handle) {
+    let cue = A::Name(CName::hashed("it_inhaler_heal").0);
+    rt::static_call("GameObject", "PlaySound", &[A::H(pl), cue]);
 }
 fn play_item_sound(clip: &'static str) -> bool {
     use cvr_rig::vrik::port_sound;
@@ -1173,7 +1181,7 @@ fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q,
     let r = script_num("VRConHealUse", &[A::H(pl)]).map_or(0, |v| v as i32);
     if r == 1 {
         s.next_heal = s.clock + USE_GAP;
-        if injector { injector_feedback(pl); }
+        if injector { health_monitor(pl); }
         pulse(side, 1.0, 145);
         super::smoke::haptic(PULSE_TAKE, side);
     } else {
@@ -1228,7 +1236,10 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
         cvr_host::vlog!("[Consume] whole pill dose taken together (CON-18) (from Rust)\n");
     }
     // Only after the game accepts the bite. The normal cue is also the fallback if playback fails.
-    if !bite_clip(h.model).is_some_and(play_item_sound) {
+    if is_puff(h.model) {
+        health_monitor(pl);
+        inhaler_audio(pl);
+    } else if !bite_clip(h.model).is_some_and(play_item_sound) {
         script("VRConSound", &[A::H(pl), A::N(if h.model.sip { 2.0 } else { 1.0 })]);
     }
     // a bite is short and hard, a sip longer and soft; the last one of either is felt twice
@@ -1252,7 +1263,7 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
     if last && (h.syringe || drug(h.model)==217) {
         if h.syringe {
             syringe_grip(side,true);
-            injector_feedback(pl);
+            health_monitor(pl);
         } else if hand_fit(h.model,0,h.bites).is_none() {if let Some(local)=h.local {set_digits(side,local,device_contacts(217,true));}}
     }
     // Re-seat a shortened bar, slice or fruit on the fitted contact patch.
@@ -1402,13 +1413,28 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             return;
         }
     }
+    // A pouch can pass close to the lips with the spout pointing away.
+    // Measure the rim in world space, allowing a little tracking error at the lip.
+    let outlet = match pose_number(h.model) {
+        59 => Some([-0.611, 0.0, 0.792]),
+        163 | 172 => Some([1.0, 0.0, 0.0]),
+        _ => None,
+    };
+    let (near, far) = if outlet.is_some() { (0.055, 0.110) }
+        else if h.hold == con::UP { NEAR_UP } else { NEAR_BOX };
     let dist = mouth_world().map(|mw| if let Some(tip)=snack_point(h.model,h.bites) {
-        super::belt::dist(mw,add(wp,qrot(wq,mul(tip,h.scale))))
+        let rim = add(wp, qrot(wq, mul(tip, h.scale)));
+        let distance = super::belt::dist(mw, rim);
+        if outlet.is_some_and(|axis| sp::dot(sub(mw, rim), qrot(wq, axis)) < -0.012) {
+            // Turning the pouch in place must not re-arm another sip.
+            distance.max(near + 0.001)
+        } else {
+            distance
+        }
     } else {
         con::mouth_dist_cut(h.hold, v3(h.bounds.0), v3(h.bounds.1), h.scale, v3(h.cut), (wp, wq), mw)
     });
     // A trigger can activate an item, never discard it.
-    let (near, far) = if h.hold == con::UP { NEAR_UP } else { NEAR_BOX };
     let at_mouth = !h.syringe && !keg(h.model) && dist.is_some_and(|d|d<far.max(USE_NEAR));
     if is_puff(h.model) && !h.done && !block && h.glass.shown {
         s.input.mouth[side].near(h.glass.id,side,dist.unwrap_or(f64::INFINITY),USE_NEAR,USE_NEAR+0.03);
@@ -1710,6 +1736,13 @@ fn sushi(model:&Model) -> Option<[Accessory;6]> {
     })
 }
 fn accessory(model:&Model) -> Option<Accessory> {
+    // The closure is the first one or two chunks. The neck stays on the pouch.
+    match pose_number(model) {
+        59 => return Some(Accessory { kind: AccessKind::Top, bits: 1, min: [-0.0476000, -0.0089000, -0.0141000], max: [-0.0201000, 0.0110000, 0.0135000] }),
+        163 => return Some(Accessory { kind: AccessKind::Top, bits: 3, min: [0.0480000, -0.0104000, -0.1446000], max: [0.0680000, 0.0104000, -0.1106000] }),
+        172 => return Some(Accessory { kind: AccessKind::Top, bits: 3, min: [0.0624000, -0.0114000, -0.1679000], max: [0.0758000, 0.0114000, -0.1349000] }),
+        _ => {}
+    }
     // Like the jerky, only the top piece is selectable. Each stage promotes one more gummy.
     if matches!(pose_number(model),180..=182) {
         return Some(Accessory {kind: AccessKind::Fish, bits: 2,
@@ -1826,6 +1859,12 @@ fn touch_point(a:Accessory)->V3 {
 // The usable end is not the nearest corner of a packet. Measure in the same frame
 // as the hand's packed model, including the retreating edge of a bitten cake.
 fn snack_point(model:&Model,bites:u8)->Option<V3> {
+    match pose_number(model) {
+        59 => return Some([-0.0319752, 0.0010600, -0.0031324]),
+        163 => return Some([0.0503000, 0.0000000, -0.1320000]),
+        172 => return Some([0.0663500, 0.0000000, -0.1514000]),
+        _ => {}
+    }
     if pose_number(model)==135 {return Some([0.032,0.0,0.021])}
     match drug(model) {
         217=>return Some([-0.0383,0.0,0.0115]),
@@ -1989,12 +2028,12 @@ fn bite_clip(model: &Model) -> Option<&'static str> {
 fn opening_clip(model:&Model)->Option<&'static str> {
     // Several unrelated closures share the same grip type. Route by what actually detaches.
     if wrapped_bar(model) || snack_bag(model) || matches!(pose_number(model),
-        60 | 62 | 128..=134 | 148 | 149 | 180..=182 | 184 | 185 | 189 | 193 | 198 | 218 | 221
+        60 | 62 | 128..=134 | 148 | 149 | 163 | 172 | 180..=182 | 184 | 185 | 189 | 193 | 198 | 218 | 221
     ) {
         return Some("VRConsume/plastic_tear.wav");
     }
     // Jar lids, pouch caps, tubes and the three medication bottles. The hinged kit is silent.
-    if matches!(pose_number(model), 71 | 97 | 118 | 187 | 188 | 194 | 197 | 222..=225) {
+    if matches!(pose_number(model), 59 | 71 | 97 | 118 | 187 | 188 | 194 | 197 | 222..=225) {
         return Some("VRConsume/twist_open.wav");
     }
     if accessory(model).is_some_and(|a|a.kind==AccessKind::Tab) {
@@ -2456,6 +2495,8 @@ fn clear(s: &mut State) {
     s.input=Interaction::default();
     s.grip=[true;2];
     s.next_heal = 0.0;
+    s.world_poll = 0.0;
+    s.stowing_for = None;
     for side in 0..2 {
         if let Some(h) = s.held[side].take() {
             prop_drop(h.glass);
@@ -2518,7 +2559,7 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         }
         if !block {
             neck_frame(s, pl, grips,used);
-            given_frame(s, pl);
+            if !world_frame(s, pl) { given_frame(s, pl); }
         } else {
             s.input=Interaction::default();
         }
@@ -2550,49 +2591,71 @@ pub(super) fn kind_of(id: &[u64; 2]) -> i32 {
 pub(super) fn holding(pl: &Handle, side: usize) -> Option<(u64, i32)> {
     with(pl, |s| s.held[side.min(1)].as_ref().filter(|h| stocked(h) && h.tdbid!=0).map(|h| (h.tdbid,wheel_kind(h.tdbid,h.kind))))
 }
-/// A hand could take a thing now (the wheel puts weapons away first when neither can): the hand asked for first.
-pub(super) fn free_hand(pl: &Handle, first: usize) -> Option<usize> {
+/// The wheel and explicit world actions use the same hand policy and the
+/// same draw. Only a second selection on the wheel toggles a held item off.
+fn draw_hand(s: &State, pl: &Handle, first: usize) -> Option<usize> {
     let first = first.min(1);
-    with(pl, |s| [first, 1 - first].into_iter().find(|&side| (s.held[side].as_ref().is_some_and(|h| h.kind != HEAL) && !slot_busy(pl, side)) || hand_free(s, pl, side)))
+    [first, 1 - first].into_iter().find(|&side| {
+        (s.held[side].as_ref().is_some_and(|h| h.kind != HEAL) && !slot_busy(pl, side))
+            || hand_free(s, pl, side)
+    })
 }
-/// The wheel's choice: that item into a hand (the one asked for when it can take it, else the other); the same item
-/// already in a hand is put away instead. False when nothing was done.
+#[derive(Debug, PartialEq, Eq)]
+enum DrawResult { Done, WaitForHand, Retry }
+
+fn draw_choice(s: &mut State, pl: &Handle, id: [u64; 2], kind: i32, first: usize, toggle: bool) -> DrawResult {
+    let tdbid = record(&id);
+    if let Some(at) = (0..2).find(|&k| s.held[k].as_ref().is_some_and(|h| h.tdbid == tdbid && stocked(h))) {
+        if toggle { put_away(s, at, "chosen again on the wheel"); }
+        return DrawResult::Done;
+    }
+    if stock(pl, &id).unwrap_or(0) < 1 {
+        return DrawResult::Retry;
+    }
+    let model = data::food_draw(tdbid, kind);
+    let fixed = wanted_side(s, model, tdbid);
+    let Some(side) = draw_hand(s, pl, fixed.unwrap_or(first)) else { return DrawResult::WaitForHand };
+    if fixed.is_some_and(|k| k != side) { return DrawResult::WaitForHand; }
+    // Do not destroy a charged portion when its hand is needed for a new unit.
+    if s.held[side].as_ref().is_some_and(|h| h.kind <= ALCOHOL && !h.done && !stocked(h) && h.path.is_some()) {
+        throw(s, pl, side);
+    } else {
+        put_away(s, side, "another item chosen");
+    }
+    if begin(s, pl, side, id, kind, model) { DrawResult::Done } else { DrawResult::Retry }
+}
+
+// The script retains a pending world choice until the physical handoff succeeds.
+// Wait for inventory replication and any occupied equipment slot without consuming.
+fn world_frame(s: &mut State, pl: &Handle) -> bool {
+    if s.clock < s.world_poll { return s.stowing_for.is_some(); }
+    s.world_poll = s.clock + 0.10;
+    let Some(id) = script_item("VRConWorldPending", pl) else {
+        s.stowing_for = None;
+        return false;
+    };
+    let kind = script_num("VRConKind", &[item(&id)]).unwrap_or(0.0) as i32;
+    if !(FOOD..=ALCOHOL).contains(&kind) { return false; }
+    match draw_choice(s, pl, id, kind, super::menu_wheel::dominant() - 1, false) {
+        DrawResult::Done => {
+            s.stowing_for = None;
+            script("VRConWorldTaken", &[A::H(pl), item(&id)]);
+        }
+        DrawResult::WaitForHand if s.stowing_for != Some(id) => {
+            if super::menu_wheel::holster_for_draw(pl) { s.stowing_for = Some(id); }
+        }
+        _ => {}
+    }
+    true
+}
+
+pub(super) fn free_hand(pl: &Handle, first: usize) -> Option<usize> {
+    with(pl, |s| draw_hand(s, pl, first))
+}
 pub(super) fn take(pl: &Handle, id: [u64; 2], first: usize) -> bool {
     let kind = kind_of(&id);
-    if !(FOOD..=ALCOHOL).contains(&kind) {
-        return false;
-    }
-    let tdbid = record(&id);
-    let same = with(pl, |s| {
-        let at = (0..2).find(|&k| s.held[k].as_ref().is_some_and(|h| h.tdbid == tdbid && stocked(h)));
-        if let Some(at) = at {
-            put_away(s, at, "chosen again on the wheel");
-        }
-        at.is_some()
-    });
-    if same {
-        return true;
-    }
-    let model=data::food_draw(tdbid,kind);
-    let side=if let Some(fixed)=with(pl,|s|wanted_side(s,model,tdbid)) {
-        if free_hand(pl,fixed)!=Some(fixed){return false}
-        fixed
-    }else{
-        let Some(k)=free_hand(pl,first) else{return false};k
-    };
-    with(pl, |s| {
-        if script_num("VRConCount", &[A::H(pl), item(&id)]).unwrap_or(0.0) < 1.0 {
-            return false;
-        }
-        // Do not destroy an already charged portion when its hand is needed
-        // for a new unit. Release it at the last tracked pose.
-        if s.held[side].as_ref().is_some_and(|h|h.kind<=ALCOHOL && !h.done && !stocked(h) && h.path.is_some()){
-            throw(s,pl,side);
-        } else {
-            put_away(s, side, "another item chosen");
-        }
-        begin(s, pl, side, id, kind, model)
-    })
+    (FOOD..=ALCOHOL).contains(&kind)
+        && with(pl, |s| draw_choice(s, pl, id, kind, first, true) == DrawResult::Done)
 }
 /// The food or drink in a hand put away (the wheel's group disc pressed while something of the group is held).
 pub(super) fn stow(pl: &Handle, side: usize) {

@@ -205,3 +205,6 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-42 | r131 | Select matching grain and liquid geometry for each Trailerbrew angle at all three volumes. Darken Kopi Kadal. |
 | CON-43 | r131 | Center the Pitorro bars and resize the Pingo Pálido artwork. Update Baalbek Arak and all three booster labels. Give Capacity Booster metallic red lettering. |
 | CON-44 | r132 | Play one opening sound per successful tear or cap removal. Use the first crunch for each accepted pepper chip, with a fallback to the normal eating cue. |
+| CON-45 | r133 | Remove Hot Roddy’s cap, or tear the SOOP and SynthSnack tabs. Check the direction and position of the exposed spout for each sip. |
+| CON-46 | r133 | Play the health monitor effect and the game’s inhaler sound after successful Black Lace, AssKick and Oxy Booster use. |
+| CON-47 | r133 | Draw a supported world item with Eat, Drink or Consume. Spend a unit on first use. Keep ordinary pickup intact. |
