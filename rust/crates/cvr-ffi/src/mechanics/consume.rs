@@ -1348,17 +1348,12 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             // CON-09: a bar taken again with a bite out of it: its bitten end where the mouth will be, past the thumb
             (lp, lq) = con::turned((lp, lq), t.centre, flip);
         }
-        // Settle the opening once per grasp. It must then stay fixed to the
-        // hand while the player turns the container, inspects it or takes a sip.
-        if let Some(spout) = h.model.spout.filter(|_| t.hold == con::UP) {
+        if let Some(pm) = palm(side).filter(|_| !h.syringe && h.kind != HEAL) {
             let target = slot_pose(pl, side).zip(mouth_world()).map(|((pos, rot), mouth)| {
                 let rel = sub(mouth, add(pos, qrot(rot, sp_)));
                 qrot([-rot[0], -rot[1], -rot[2], rot[3]], rel)
             });
-            if let Some(yaw) = drink_facing(h.model, f64::from(spout), lq, target, palm(side)) {
-                (lp, lq) = con::turned((lp, lq), t.centre, yaw);
-                cvr_host::vlog!("[Consume] the drinking hole turned {:.0} degrees toward the player in the {} hand (CON-11) (from Rust)\n", yaw.to_degrees(), SIDE[side]);
-            }
+            (lp, lq) = face_label(h.model, h.bites, h.extracted, t.hold, t.centre, (lp,lq), target, pm);
         }
         let on = prop_attach(&mut h.glass, pl, side, lp, lq) & h.liquid.as_mut().is_none_or(|l| prop_attach(l, pl, side, lp, lq));
         if !on {
@@ -1882,6 +1877,91 @@ fn drink_facing(model: &Model, spout: f64, q: Q, target: Option<V3>, palm: Optio
         _ => return Some(angle),
     };
     Some((angle / step).round() * step)
+}
+
+// A single presentation choice when the item enters a hand. Use the player's
+// actual viewing direction when available. Keep the resulting transform through
+// every frame of the grip, including the cap, later stages and the liquid.
+fn face_label(
+    model: &Model, bites: u8, extracted: bool, hold: u8, centre: V3,
+    local: (V3, Q), delta: Option<V3>, palm: con::Palm,
+) -> (V3, Q) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let id = pose_number(model);
+    if extracted || (wrapped_bar(model) && bites != 0) {
+        return local;
+    }
+    if let Some(a) = model.spout.filter(|_| hold == con::UP) {
+        if let Some(yaw) = drink_facing(model, f64::from(a), local.1, delta, Some(palm)) {
+            cvr_host::vlog!("[Consume] the drinking hole turned {:.0} degrees toward the player in the fitted hand (CON-11) (from Rust)\n", yaw.to_degrees());
+            return con::turned(local, centre, yaw);
+        }
+        return local;
+    }
+    // The contact patch and the label are different on a packet, a medicine
+    // bottle and a flat bar. Work in model coordinates even on the left hand.
+    let q = local.1;
+    let rest = add(mul(palm.n, 0.23), add(mul(palm.d, -0.30), mul(palm.t, 0.20)));
+    let target = delta.filter(|v| sp::dot(*v,*v) > 0.0064 && v.iter().all(|x| x.is_finite()))
+        .unwrap_or(rest);
+    let inv = [-q[0], -q[1], -q[2], q[3]];
+    let eye = qrot(inv, target);
+    let natural = qrot(inv, rest);
+    let around = |axis: usize, front: f64| {
+        let (u,v) = ((axis+1)%3, (axis+2)%3);
+        let ray = if eye[u].hypot(eye[v]) < 0.05 { natural } else { eye };
+        let (x,y) = (ray[u],ray[v]);
+        if x.hypot(y) < 0.02 { 0.0 } else { (y.atan2(x) - front + PI).rem_euclid(TAU) - PI }
+    };
+    let limited = |a:f64, max:f64| a.clamp(-max, max);
+    let tilt = |axis:usize, angle:f64| {
+        let (s,c) = (angle*0.5).sin_cos();
+        let mut r = [0.,0.,0.,c];
+        r[axis] = s;
+        con::origin(add(local.0, qrot(q, centre)), con::qmul(q,r), centre)
+    };
+    match id {
+        // Round jars, tubes and medicine containers.
+        97 | 219 | 220 | 223..=225 => con::turned(local, centre, around(2, -FRAC_PI_2)),
+        187 | 188 | 205 => con::turned(local, centre, around(2, PI)),
+        // Keep the bent inhaler outlet closer to the lips than the print.
+        217 => con::turned(local, centre, around(2, -PI + 0.54)),
+        // Bags standing upright. For a reverse grip, choose the seat on the
+        // other edge of the body instead of swinging the whole bag through
+        // the wrist. The offset nozzles are outside these body widths.
+        59 | 60 | 62 | 71 | 118 | 128..=130 | 133 | 134 | 136..=139 | 149 |
+        163 | 172 | 180..=182 | 184 | 185 | 189 | 193 | 197 | 198 | 218 | 221 | 222 => {
+            let mid = match id {
+                59 => 0.002, 128..=130 => 0.016, 133 | 134 => -0.0095,
+                163 => -0.0245, 172 => -0.016, 198 => -0.014, _ => 0.,
+            };
+            let angle = around(2, -FRAC_PI_2);
+            let flip = angle.abs() > FRAC_PI_2;
+            let half = if flip {PI * angle.signum()} else {0.};
+            let pivot = [mid, 0., centre[2]];
+            let seated = con::turned(local, pivot, half);
+            let contact = if flip { [2.*mid-centre[0], -centre[1], centre[2]] } else { centre };
+            con::turned(seated, contact, limited(angle-half, if id == 222 {0.15} else {0.09}))
+        }
+        // The broad printed surface lies across the fingers. A small roll
+        // presents it without turning the torn end into the palm.
+        61 | 131 | 132 | 140..=144 | 147 | 148 | 150 | 174 | 177 | 178 | 190 =>
+            tilt(0, limited(around(0, FRAC_PI_2), 0.105)),
+        86 | 87 | 135 | 146 | 175 | 176 | 186 =>
+            tilt(1, limited(around(1, 0.), 0.065)),
+        // Keep the bowl upright and put the side print in front.
+        126 => con::turned(local, centre, (around(2, PI)/PI).round()*PI),
+        // Keep the case lid outside the fingers. Handles pivot along the rail.
+        226 => tilt(2, limited(around(2, -FRAC_PI_2), 0.045)),
+        110 => {
+            // The rail is symmetric. Reverse the grip on it for the rear view.
+            let seat = tilt(0, limited(around(0, if eye[1] < 0. {PI} else {0.}), 0.08));
+            con::turned(seat, centre, (around(2, -FRAC_PI_2)/PI).round()*PI)
+        },
+        111 => tilt(1, limited(around(1, if eye[0] < 0. {-FRAC_PI_2} else {FRAC_PI_2}), 0.08)),
+        // Loose portions, fresh food, plates and exposed pills have no print.
+        _ => local,
+    }
 }
 
 // The usable end is not the nearest corner of a packet. Measure in the same frame
