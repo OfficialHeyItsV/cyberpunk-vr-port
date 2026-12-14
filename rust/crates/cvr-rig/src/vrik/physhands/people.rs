@@ -37,6 +37,8 @@ pub struct Person {
     pub b: [f32; 3],
     pub r: f32,
     pub owner: i32,
+    /// MEL-21 (r82): a dead body's (the script's set_person_dead)
+    pub dead: bool,
 }
 #[derive(Clone, Copy)]
 pub struct People {
@@ -44,7 +46,7 @@ pub struct People {
     pub n: i32,
     pub at: u64,
 }
-const PEOPLE0: People = People { c: [Person { a: [0.0; 3], b: [0.0; 3], r: 0.0, owner: 0 }; MOST_PEOPLE], n: 0, at: 0 };
+const PEOPLE0: People = People { c: [Person { a: [0.0; 3], b: [0.0; 3], r: 0.0, owner: 0, dead: false }; MOST_PEOPLE], n: 0, at: 0 };
 /// script thread
 pub static mut people_staged: People = PEOPLE0;
 pub static PEOPLE: Seq<People> = Seq::new(PEOPLE0);
@@ -90,6 +92,9 @@ pub static mut person_near: [NearShape; MOST_BODIES] = [NearShape::ZERO; MOST_BO
 pub static mut person_owner: [i32; MOST_BODIES] = [0; MOST_BODIES];
 pub static mut person_meets: [u8; MOST_BODIES] = [0; MOST_BODIES];
 pub static mut person_simulates: [u8; MOST_BODIES] = [0; MOST_BODIES];
+/// MEL-21 (r82): each one is a dead body's (physics thread, as posed this step)
+pub static mut person_dead: [bool; MOST_BODIES] = [false; MOST_BODIES];
+static mut DEAD_SNAP: [bool; MOST_BODIES] = [false; MOST_BODIES];
 pub static mut person_near_n: usize = 0;
 /// PersonMeets: whether a hand meets one of them now -- a person always, V's own body while that hand meets it.
 pub unsafe fn person_meets_hand(i: usize, side: usize) -> bool {
@@ -137,11 +142,11 @@ pub unsafe fn people_step(origin: &[f32; 3], s: &Settings) {
             park_person(i);
             continue;
         }
-        let (ca, cb, mut cr, owner, mut meets) = if own {
-            (shown.c[j].a, shown.c[j].b, shown.c[j].r, SELF_OWNER, shown.c[j].meets)
+        let (ca, cb, mut cr, owner, mut meets, dead) = if own {
+            (shown.c[j].a, shown.c[j].b, shown.c[j].r, SELF_OWNER, shown.c[j].meets, false)
         } else {
             let c = p.as_ref().map_or(Default::default(), |p| p.c[i]);
-            (c.a, c.b, c.r, c.owner, 3u8)
+            (c.a, c.b, c.r, c.owner, 3u8, c.dead)
         };
         let mut filter = [0u32; 4];
         if own {
@@ -255,6 +260,7 @@ pub unsafe fn people_step(origin: &[f32; 3], s: &Settings) {
         e.bounds = world_bounds_fn().map_or(Default::default(), |f| f(e.geometry_ptr(), &e.pose, 1.0));
         e.kind = px::GEOM_CAPSULE;
         snap.owner[m] = owner;
+        DEAD_SNAP[m] = dead;
         snap.meets[m] = meets;
         snap.simulates[m] = if filter.iter().any(|w| *w != 0) { meets } else { 0 };
         m += 1;
@@ -265,6 +271,7 @@ pub unsafe fn people_step(origin: &[f32; 3], s: &Settings) {
     person_owner[..m].copy_from_slice(&snap.owner[..m]);
     person_meets[..m].copy_from_slice(&snap.meets[..m]);
     person_simulates[..m].copy_from_slice(&snap.simulates[..m]);
+    person_dead[..m].copy_from_slice(&DEAD_SNAP[..m]);
     person_near_n = m;
     snap.origin = *origin;
     snap.self_frame = if step_pose_inputs.frame.tracking.valid { step_pose_inputs.frame.tracking } else { step_pose_inputs.frame.entity };
@@ -281,7 +288,14 @@ pub unsafe fn set_person(index: usize, a: &[f32; 3], b: &[f32; 3], radius: f32, 
     c.b = *b;
     c.r = radius;
     c.owner = owner.max(0);
+    c.dead = false;
     true
+}
+/// MEL-21 (r82): SetPersonDead: capsule `index` (set just before by set_person) is a dead body's. Script thread.
+pub unsafe fn set_person_dead(index: usize, dead: bool) {
+    if index < MOST_PEOPLE {
+        people_staged.c[index].dead = dead;
+    }
 }
 /// SetPeople: the count of them, committed. Script thread.
 pub unsafe fn set_people(count: i32) {

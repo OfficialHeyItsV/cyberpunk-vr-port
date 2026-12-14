@@ -771,6 +771,11 @@ unsafe fn adjust_body(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], mode
                 }
             }
         }
+        // MEL-02 (r71): the drawn hand against tracking's (a weapon held at a body leaves it behind), for the script's strike
+        {
+            let drawn_rot = model_rot.as_deref().map(|mr| qmul(&entity_rotation, mr));
+            super::melee::note_lag(side, &at, &track, drawn_rot.as_ref(), &qmul(&entity_rotation, &track_rot));
+        }
         if o.trace != 0 {
             trace_frame(side, &at, &observed, trace_lead, model_rot.as_deref(), move_w, if model_rot.is_some() { Some(&track_rot) } else { None });
         }

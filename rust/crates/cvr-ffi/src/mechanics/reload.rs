@@ -1,7 +1,7 @@
 //! mods/cet/CyberpunkVRPort_Reload/init.lua's onUpdate: every frame the dual wield first (which lets the hand reload
 //! go while two guns are out), the plugin's capture and the hand-stop deadband once, the held gun (the active weapon,
 //! kept ~30 frames while GetActiveWeapon blinks) and its slot component, the hand holding it (the hand slot the gun is
-//! in, else the nearer tracked hand, latched), then the reload's frame (reload_frame.rs and its parts) unless the
+//! in, else its last hand (our r44: holder_of)), then the reload's frame (reload_frame.rs and its parts) unless the
 //! game's own reload has the gun, the glow on the gun, and the wrist the reload owns this frame published
 //! (SetVRReloadOwnedHand). The overlay's magazine tuner stays the Lua host's and reports to VRReloadTune.
 use super::belt::{native, player};
@@ -13,8 +13,6 @@ use red4ext_abi::handle::{Handle, WeakHandle};
 use std::sync::Mutex;
 
 const DEAD: f32 = 0.002;
-const HOLDER_DROP: f64 = 0.30;
-const HOLDER_EDGE: f64 = 0.05;
 
 struct Reload {
     s: State,
@@ -29,6 +27,8 @@ struct Reload {
     slot_ent: Option<u64>,
     holder_side: Option<usize>,
     holder_ent: Option<u64>,
+    /// our r44: the hand the game last named, for any weapon -- what holder_of falls back on
+    last_answer: Option<usize>,
     slot_holder: Option<usize>,
     slot_holder_for: Option<u64>,
     dual_yielded: bool,
@@ -58,6 +58,7 @@ fn new_reload() -> Reload {
         slot_ent: None,
         holder_side: None,
         holder_ent: None,
+        last_answer: None,
         slot_holder: None,
         slot_holder_for: None,
         dual_yielded: false,
@@ -157,7 +158,18 @@ fn holder_from_slot(r: &mut Reload) -> Option<usize> {
     }
     found
 }
-fn holder_of(r: &mut Reload, rl: Option<[f32; 4]>, rr: Option<[f32; 4]>) -> Option<usize> {
+/// holderOf: the game's own answer wins.
+///
+/// NO ANSWER, AND NO GUESS (our r44, 2026-11-24; init.lua). The game names no hand while it has no active weapon, and
+/// that is every time a gun is put away while this module still holds it (held_weapon's hand slots). For those frames
+/// the answer used to be guessed from which wrist was nearer -- the distance of each raw hand from the model's origin,
+/// the player's FEET, so the lower hand won. Lower for a quarter of a second, the left hand became the holder, the
+/// reload took the hand on the gun for the free one and laid a free hand's pose on it -- the revolver's open hand to
+/// roll the cylinder with, fingers straight out, which a quick swap then carried on to the next gun.
+///
+/// So: the hand this same weapon was last seen in; failing that the hand the last weapon was in, because a player's
+/// weapons all go to one hand; failing that the hand the controls are set up for. The wrists are no longer asked.
+fn holder_of(r: &mut Reload) -> Option<usize> {
     // a gun caught or carried by its grip (gun_flight.rs) is held by that hand, whatever slot the game keeps it in: the
     // other hand is the free one, the one that racks its slide and pulls its magazine
     if let Some(s) = super::gun_flight::grip_held_by() {
@@ -166,27 +178,18 @@ fn holder_of(r: &mut Reload, rl: Option<[f32; 4]>, rr: Option<[f32; 4]>) -> Opti
     }
     if let Some(s) = holder_from_slot(r) {
         (r.holder_side, r.holder_ent) = (Some(s), r.slot_ent);
+        r.last_answer = Some(s);
         return Some(s);
     }
     if r.slot_ent != r.holder_ent {
         (r.holder_side, r.holder_ent) = (None, r.slot_ent);
     }
-    let dist = |v: [f32; 4]| (f64::from(v[0]).powi(2) + f64::from(v[1]).powi(2) + f64::from(v[2]).powi(2)).sqrt();
-    let dl = rl.map_or(-1.0, dist);
-    let dr = rr.map_or(-1.0, dist);
-    if let Some(hs) = r.holder_side {
-        let d = if hs == 0 { dl } else { dr };
-        if (0.0..=HOLDER_DROP).contains(&d) {
-            return Some(hs);
-        }
-        r.holder_side = None;
+    if r.holder_side.is_none() {
+        r.holder_side = r.last_answer;
     }
-    r.holder_side = match (rl, rr) {
-        (Some(_), Some(_)) => Some(if dl + HOLDER_EDGE < dr { 0 } else { 1 }),
-        (None, Some(_)) => Some(1),
-        (Some(_), None) => Some(0),
-        _ => None,
-    };
+    if r.holder_side.is_none() {
+        r.holder_side = Some(if native::<bool>("VRLeftHanded", &[]) == Some(true) { 0 } else { 1 });
+    }
     r.holder_side
 }
 fn publish_owned_hand(r: &mut Reload, hand: Option<usize>) {
@@ -215,7 +218,7 @@ fn update(r: &mut Reload, dt: f64) {
     let have_gun = read_weapon(r) > 0;
     let mut holder = None;
     if have_gun {
-        holder = holder_of(r, rl, rr);
+        holder = holder_of(r);
         if holder.is_some_and(|hs| if hs == 0 { rl.is_none() } else { rr.is_none() }) {
             holder = None;
         }
@@ -663,6 +666,26 @@ pub(in crate::mechanics) fn shutdown() {
         super::reload_shotgun::detach(&mut r.s);
     }
     super::reload_mag::detach();
+}
+/// MEL-33 (r94): V leaves the world (weapon_combat::let_go_of_the_world): the break-action gun last in hand, which the
+/// shotgun's state held until the next one came into hand (perhaps after a load, in a world that no longer knows its
+/// stats), let go of now. Nothing is taken if the leave comes while the reload's own frame runs (its lock held).
+/// Whether a gun was held.
+pub(in crate::mechanics) fn session_end() -> bool {
+    let mut guard = match RELOAD.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    let Some(r) = guard.as_mut() else { return false };
+    let gun = super::reload_shotgun::let_go_of_gun(&mut r.s);
+    drop(guard);
+    let held = !gun.ref_count.is_null();
+    drop(gun);
+    if held {
+        cvr_host::log!("[Reload] V leaves the world: the break-action gun last in hand let go of (MEL-33)\n");
+    }
+    held
 }
 /// VRReloadTune: the overlay's magazine tuner (M.tune) as the Lua host's window has it.
 #[allow(clippy::too_many_arguments)]

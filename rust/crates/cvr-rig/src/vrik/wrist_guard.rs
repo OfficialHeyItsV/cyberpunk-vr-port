@@ -221,7 +221,7 @@ unsafe fn wrist_guard(mode: i32) -> i32 {
             w.settle = 0;
             w.cooldown = 0;
             w.good_target_vtbl = 0;
-            log("[wrist] the player entity was replaced -> the freeze is owed again");
+            cvr_host::vlog_to!(log, "[wrist] the player entity was replaced -> the freeze is owed again"); // LOG-02 (r101)
         }
         if w.frozen {
             if w.cooldown > 0 {
@@ -301,7 +301,7 @@ unsafe fn wrist_guard(mode: i32) -> i32 {
         w.since_rearm = 0;
         w.good_target_vtbl = 0;
         w.last_target = at::<usize>(widget + TARGET_HANDLE);
-        log(&format!("[wrist] {how} -> frozen in the weapon plane and re-armed"));
+        cvr_host::vlog_to!(log, "[wrist] {how} -> frozen in the weapon plane and re-armed"); // LOG-02 (r101)
         return 1;
     }
     if mode == 6 {

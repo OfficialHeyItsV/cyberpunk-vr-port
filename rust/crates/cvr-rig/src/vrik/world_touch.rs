@@ -48,6 +48,22 @@ const WIDGET_PARENT: usize = 0x168;
 const WIDGET_OPACITY: usize = 0x1F0;
 const WIDGET_VISIBLE: usize = 0x1F8;
 const COMPONENT_OWNER: usize = 0x50;
+/// CMP-06 (r106): what the mesh picker itself reads (exe 0x29EF804, the 2.5 build): the world widget component's
+/// bound mesh component (a weak reference), its own picking limit and the flag for it, its mesh hit surface's flag
+/// and data, the data's positions (an array: the pointer, the capacity, the count); and the window's render scale and
+/// size, from which it makes the record's cursor and local.
+const SCREEN_BOUND: usize = 0x210;
+/// CMP-07 (r106): the component's window object; the pickers turn it into a handle by its weak self reference
+/// (exe 0x29EFED9 / 0x29F02D2 and 0x311060) and read the window's size from it.
+const SCREEN_WINDOW: usize = 0x140;
+const SELF_REFERENCE: usize = 0x8;
+const SCREEN_LIMIT: usize = 0x378;
+const SCREEN_LIMIT_ON: usize = 0x37C;
+const SCREEN_SHAPED: usize = 0x37E;
+const SCREEN_SHAPE: usize = 0x388;
+const SHAPE_POSITIONS: usize = 0x50;
+const WINDOW_SCALE: usize = 0xC0;
+const WINDOW_SIZE: usize = 0x198;
 
 /// The world-widget hit record (see keypad.rs).
 #[repr(C)]
@@ -255,4 +271,176 @@ pub unsafe fn pointer(component: &Handle, centre: Vector4, mut normal: Vector4) 
         out.push(point);
     }
     out
+}
+
+/// CMP-01 (r105): what ray_pick answers -- the game's own hit record for a ray (the window and the component by weak
+/// reference, the cursor in the window's pixels, local = cursor x the window's render scale) and, from the mesh
+/// picker, the contact point in the world (the planar picker gives none).
+pub struct RayPick {
+    pub window: WeakHandle,
+    pub component: WeakHandle,
+    pub local: [f32; 2],
+    pub cursor: [f32; 2],
+    pub point: Option<[f32; 3]>,
+    /// CMP-06 (r106): the mesh picker made the record (the cursor is from the hit shape's uv); false: the planar one.
+    pub mesh: bool,
+    /// CMP-06 (r106): the picker was told the ray comes from behind, and mirrored the cursor's X.
+    pub mirrored: bool,
+    /// CMP-06 (r106): the window's size as the picker takes it for the cursor (cursor = (u x W, (1 - v) x H)) and its
+    /// render scale (local = cursor x scale), read from the record's window as the picker reads them.
+    pub size: [f32; 2],
+    pub scale: [f32; 2],
+}
+/// CMP-01 (r105): where a ray (origin and direction in the world) meets the screen of `component`, by the game's own
+/// pickers -- the calls `pointer` makes for a fingertip, here with the given ray, as the game's hit tester makes them
+/// with the head's (0x24BD616 the mesh/UV picker, then 0x24BD638 the planar one for a screen with no mesh hit
+/// surface). `from_behind` is the tester's own flag for a ray that goes along a custom face vector: the picker then
+/// mirrors the cursor's X. None when the hook is not in, a menu or the VR UI has the input, the ray misses, the
+/// record is another component's, or the window is not shown. The mesh picker itself refuses a hit farther along the
+/// ray than 2.5 m (or the component's own limit).
+///
+/// # Safety
+/// On the game's main thread; `component` is null or a live component's handle.
+pub unsafe fn ray_pick(component: &Handle, origin: [f32; 3], direction: [f32; 3], from_behind: bool) -> Option<RayPick> {
+    if !READY.load(Ordering::Acquire)
+        || component.is_null()
+        || core::ptr::read_volatile(&raw const g_menuModeValue) != 0
+        || cvr_cpp_vrmenu_captures_buttons()
+        || cvr_cpp_vrui_captures_input()
+        || !is_a(component.instance, "WorldWidgetComponent")
+    {
+        return None;
+    }
+    let n = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt();
+    if !(origin[0] + origin[1] + origin[2]).is_finite() || !n.is_finite() || n < 0.9 || n > 1.1 {
+        return None;
+    }
+    let ray = Ray { origin, direction: [direction[0] / n, direction[1] / n, direction[2] / n] };
+    let mut hit = WorldHit::default();
+    let mut contact = Contact::default();
+    let mut mirrored = from_behind;
+    let mut found = mesh_pick(MESH.load(Ordering::Relaxed), component, &ray, &mut hit, &mut mirrored, &mut contact);
+    if found && !contact.hit {
+        found = false;
+    }
+    if !found {
+        contact = Contact::default();
+        if core::mem::transmute::<usize, PickFn>(PLANE.load(Ordering::Relaxed))(core::ptr::null_mut(), component, &ray, &mut hit, &mut mirrored) == 0 {
+            return None;
+        }
+    }
+    let window = hit.window.lock();
+    if window.is_null() || !visible(&window) || hit.component.instance != component.instance {
+        return None;
+    }
+    let p = contact.point;
+    if !(hit.local[0] + hit.local[1] + hit.cursor[0] + hit.cursor[1]).is_finite() || (contact.hit && !(p[0] + p[1] + p[2]).is_finite()) {
+        return None;
+    }
+    let w = window.instance as *const c_void;
+    Some(RayPick {
+        window: hit.window.clone(),
+        component: hit.component.clone(),
+        local: hit.local,
+        cursor: hit.cursor,
+        point: contact.hit.then_some([p[0], p[1], p[2]]),
+        mesh: contact.hit,
+        mirrored,
+        size: cvr_input::pointer::window_size(at::<f32>(w, WINDOW_SIZE), at::<f32>(w, WINDOW_SIZE + 4)),
+        scale: [at::<f32>(w, WINDOW_SCALE), at::<f32>(w, WINDOW_SCALE + 4)],
+    })
+}
+/// CMP-01 (r105): whether ray_pick can answer at all: the picker's hook is in on this game build.
+pub fn ray_pick_ready() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
+/// CMP-06 / CMP-07 (r106): what the computer pointer reads of a screen once a use.
+pub struct ScreenShape {
+    /// The screen has a mesh hit surface, by the mesh picker's own two tests (its flag and its data).
+    pub shaped: bool,
+    /// The hit shape's vertex count (0 without one).
+    pub vertices: u32,
+    /// The mesh the screen's picture is bound to: its resource path as the game hashes it (0: none bound, or its
+    /// `mesh` is no path to read).
+    pub mesh: u64,
+    /// The bound component's class and the type of its `mesh` ("": none), for the log.
+    pub bound: &'static str,
+    pub mesh_type: &'static str,
+    /// The screen's own picking limit in metres (0: none, the picker's 2.5 m).
+    pub limit: f32,
+    /// CMP-07 (r106): maxInteractionDistance as stored and its override flag, read as they are.
+    pub max_distance: f32,
+    pub max_override: bool,
+    /// CMP-07 (r106): the window's size as the pickers take it (0 x 0: no window).
+    pub window: [f32; 2],
+    /// The game's menu mode (0 in gameplay): ray_pick answers nothing while it is not 0.
+    pub menu_mode: i32,
+}
+/// CMP-06 (r106): the component a screen's picture is bound to -- the weak reference the mesh picker locks (exe
+/// 0x29EF8A3-0x29EF8ED) for the mesh's place and scale; null without one, or while the picker's hook is not in.
+///
+/// # Safety
+/// On the game's main thread; `component` is null or a live component's handle.
+pub unsafe fn bound_mesh(component: &Handle) -> Handle {
+    if !READY.load(Ordering::Acquire) || component.is_null() || !is_a(component.instance, "WorldWidgetComponent") {
+        return Handle::null();
+    }
+    (*((component.instance as *const u8).add(SCREEN_BOUND) as *const WeakHandle)).lock()
+}
+/// CMP-06 / CMP-07 (r106): a screen's hit shape and bound mesh, read where the mesh picker reads them (exe
+/// 0x29EF880-0x29EF9EE): the flag and the data of the mesh hit surface, the count of the data's positions, and the
+/// bound component's `mesh` -- a resource path (raRef), eight bytes: the path's hash. None while the picker's hook
+/// is not in (the offsets are this game build's), or for what is no world widget component.
+///
+/// # Safety
+/// On the game's main thread; `component` is null or a live component's handle.
+pub unsafe fn screen_shape(component: &Handle) -> Option<ScreenShape> {
+    if !READY.load(Ordering::Acquire) || component.is_null() || !is_a(component.instance, "WorldWidgetComponent") {
+        return None;
+    }
+    let c = component.instance as *const c_void;
+    let data = at::<*const c_void>(c, SCREEN_SHAPE);
+    let shaped = at::<u8>(c, SCREEN_SHAPED) != 0 && !data.is_null();
+    let vertices = if shaped { at::<u32>(data, SHAPE_POSITIONS + 0xC) } else { 0 };
+    let (mut mesh, mut bound_class, mut mesh_type) = (0u64, "", "");
+    let bound = bound_mesh(component);
+    if !bound.is_null() {
+        if let Some(class) = object_class(bound.instance) {
+            bound_class = class.class_name().text();
+            if let Some(p) = class.property(CName::hashed("mesh")) {
+                if let Some(ty) = p.ty.as_ref() {
+                    mesh_type = ty.name().text();
+                    if mesh_type.starts_with("raRef:") && ty.size() == 8 {
+                        mesh = core::ptr::read_unaligned(p.value_ptr::<u64>(bound.instance as *mut c_void) as *const u64);
+                    }
+                }
+            }
+        }
+    }
+    let (max_distance, max_override) = (at::<f32>(c, SCREEN_LIMIT), at::<u8>(c, SCREEN_LIMIT_ON) != 0);
+    let limit = if max_override { max_distance } else { 0.0 };
+    let mut window = [0f32; 2];
+    let object = at::<*const c_void>(c, SCREEN_WINDOW);
+    if !object.is_null() {
+        // its weak self reference, taken only when it is the object's own
+        let me = &*((object as *const u8).add(SELF_REFERENCE) as *const WeakHandle);
+        let w = if me.instance as *const c_void == object { me.lock() } else { Handle::null() };
+        if !w.is_null() {
+            let w = w.instance as *const c_void;
+            window = cvr_input::pointer::window_size(at::<f32>(w, WINDOW_SIZE), at::<f32>(w, WINDOW_SIZE + 4));
+        }
+    }
+    Some(ScreenShape {
+        shaped,
+        vertices,
+        mesh,
+        bound: bound_class,
+        mesh_type,
+        limit: if limit.is_finite() && limit > 0.0 { limit } else { 0.0 },
+        max_distance,
+        max_override,
+        window,
+        menu_mode: core::ptr::read_volatile(&raw const g_menuModeValue),
+    })
 }

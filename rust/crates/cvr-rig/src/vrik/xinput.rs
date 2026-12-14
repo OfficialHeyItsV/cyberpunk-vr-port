@@ -134,6 +134,78 @@ const K_DUAL_WIELD_Y_TAP: i32 = 57;
 /// B PRESSES ON A POPUP IN THE CAR, counted for the driving mechanic (the radio list's own close never comes: B is held
 /// out of the car, it is also the exit).
 const K_VEHICLE_POPUP_BACK: i32 = 175;
+const K_LEFT_STICK_CLICK: i32 = 176;
+/// The first holds of a launch are logged (EKV-02).
+static LEFT_STICK_CLICK_SAID: AtomicU32 = AtomicU32::new(0);
+static LEFT_STICK_CLICK_WAS: AtomicBool = AtomicBool::new(false);
+unsafe fn publish_left_stick_click(allowed: bool) {
+    let held = allowed && cvr_input::modifier::LEFT_CLICK.load(Ordering::Relaxed);
+    cvr_cpp_xr_set_shared_slot(K_LEFT_STICK_CLICK, if held { 1.0 } else { 0.0 });
+    if !held {
+        LEFT_STICK_CLICK_WAS.store(false, Ordering::Relaxed);
+    } else if !LEFT_STICK_CLICK_WAS.swap(true, Ordering::Relaxed) {
+        let n = LEFT_STICK_CLICK_SAID.fetch_add(1, Ordering::Relaxed);
+        if n < 3 {
+            log(&format!(
+                "[input] the left stick's click held: shared slot {} = 1 for scripts (EKV-02; {} this launch)\n",
+                K_LEFT_STICK_CLICK,
+                n + 1
+            ));
+        }
+    }
+}
+/// EKV-02'S RELEASE GUARD. A click held that long would sprint on its release (the deferred L3, and the click-sprint it
+/// arms while the stick is pushed forward), right after it ended Kerenzikov. So in world slow motion (Kerenzikov, a
+/// Sandevistan, the melee's slow: the time system's dilation below 1) a click held 0.25 s or more sends the game no L3 on
+/// its release and arms no click-sprint, until the next press or 0.5 s after the release. A shorter click, and every
+/// click at normal speed, is the sprint it always was.
+const SLOW_CLICK_HOLD_MS: u64 = 250;
+const SLOW_CLICK_AFTER_MS: u64 = 500;
+/// The world slowed (cvr_input_world_time_scale, every frame from the time system).
+static WORLD_SLOWED: AtomicBool = AtomicBool::new(false);
+/// This hold's start (tick, 0 none), whether the world was slowed during it, and the guard's end after its release.
+static SLOW_CLICK_SINCE: AtomicU64 = AtomicU64::new(0);
+static SLOW_CLICK_SLOWED: AtomicBool = AtomicBool::new(false);
+static SLOW_CLICK_UNTIL: AtomicU64 = AtomicU64::new(0);
+static SLOW_CLICK_SAID: AtomicU32 = AtomicU32::new(0);
+/// True while the release of a long click in slow motion is dropped; `on_foot` false (a menu, a vehicle) forgets the hold.
+fn slow_click_guard(on_foot: bool) -> bool {
+    let now = tick();
+    if !on_foot {
+        SLOW_CLICK_SINCE.store(0, Ordering::Relaxed);
+        SLOW_CLICK_UNTIL.store(0, Ordering::Relaxed);
+        return false;
+    }
+    let since = SLOW_CLICK_SINCE.load(Ordering::Relaxed);
+    if cvr_input::modifier::LEFT_CLICK.load(Ordering::Relaxed) {
+        if since == 0 {
+            SLOW_CLICK_SINCE.store(now.max(1), Ordering::Relaxed);
+            SLOW_CLICK_SLOWED.store(false, Ordering::Relaxed);
+            SLOW_CLICK_UNTIL.store(0, Ordering::Relaxed);
+        }
+        if WORLD_SLOWED.load(Ordering::Relaxed) {
+            SLOW_CLICK_SLOWED.store(true, Ordering::Relaxed);
+        }
+        return false;
+    }
+    if since != 0 {
+        SLOW_CLICK_SINCE.store(0, Ordering::Relaxed);
+        let held_ms = now.wrapping_sub(since);
+        if SLOW_CLICK_SLOWED.load(Ordering::Relaxed) && held_ms >= SLOW_CLICK_HOLD_MS {
+            SLOW_CLICK_UNTIL.store(now.wrapping_add(SLOW_CLICK_AFTER_MS), Ordering::Relaxed);
+            let n = SLOW_CLICK_SAID.fetch_add(1, Ordering::Relaxed);
+            if n < 3 {
+                log(&format!(
+                    "[input] the left stick's click let go after {} ms in slow motion: no sprint on its release (EKV-02; {} this launch)\n",
+                    held_ms,
+                    n + 1
+                ));
+            }
+        }
+    }
+    let until = SLOW_CLICK_UNTIL.load(Ordering::Relaxed);
+    until != 0 && now < until
+}
 const DPAD_LEFT: u16 = 0x0004;
 
 /// INPUT with a KEYBDINPUT.
@@ -403,6 +475,10 @@ pub extern "C" fn cvr_input_publish_scanner_vision(state: i32) {
 #[no_mangle]
 pub extern "C" fn cvr_input_world_time_scale(scale: f32) {
     SCANNER_HAND_PHYSICS.time_scale(scale);
+    // EKV-02's release guard reads it
+    if scale.is_finite() && scale >= 0.0 {
+        WORLD_SLOWED.store(scale < 0.999, Ordering::Relaxed);
+    }
 }
 /// CurrentFingerAction (VRCurrentFingerAction): the weapon finger's fresh pull for the script side's semi-automatic
 /// fire, 0 without one (the trigger route off, the session unfocused).
@@ -509,9 +585,16 @@ struct Merge {
     y_taps: f32,
     wheel_hold: WheelHold,
     psvr2_logged: u16,
+    /// SCN-01d: D-pad left / right as taken while scanning on the last poll (one pick per press).
+    scan_dpad_was: u16,
+    /// SCN-01e: what the take took on the last poll (logged on a change, its first times a session).
+    scan_take_was: u16,
+    scan_take_said: u8,
     last_reset_count: [u64; 2],
     was_in_scene_or_workspot: bool,
     scene_exit_jump_suppress_until: u64,
+    /// CMP-03 (r105): the computer pointer's click (cvr_input::pointer::Latch).
+    pointer_click: cvr_input::pointer::Latch,
 }
 static MERGE: LazyLock<Mutex<Merge>> = LazyLock::new(|| Mutex::new(Merge { clicks_seen: -1, right_grip_why: -1, ..Merge::default() }));
 
@@ -697,6 +780,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         for slot in [30, 49, K_RIGHT_SECONDARY_BTN, K_LEFT_SECONDARY_BTN, K_RIGHT_STICK_CLICK, K_RIGHT_TRIGGER_ANALOG, K_LEFT_TRIGGER_ANALOG] {
             cvr_cpp_xr_set_shared_slot(slot, 0.0);
         }
+        publish_left_stick_click(false);
         GRIP_ANALOG[0].store(0.0f32.to_bits(), Ordering::Relaxed);
         GRIP_ANALOG[1].store(0.0f32.to_bits(), Ordering::Relaxed);
         set_left_grip(0.0, "the VR UI takes the input", physical.left_grip);
@@ -768,6 +852,10 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     let mut owned_now: u16 = 0;
     if gameplay_screen {
         owned_now = if vehicle_buttons.owned != 0 { vehicle_buttons.owned } else { port_owned };
+    }
+    // EKV-02: the release of a long click in slow motion is no sprint (its L3 dropped).
+    if slow_click_guard(gameplay_screen && !mounted) {
+        vr.buttons &= !LEFT_THUMB;
     }
     st.pad.buttons |= vr.buttons & !owned_now;
     // Item #19: Suppress unintended jump (`A` = 0x1000) for 350 ms right after exiting a cutscene/workspot/scene
@@ -879,6 +967,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         cvr_cpp_xr_set_shared_slot(K_RIGHT_SECONDARY_BTN, 0.0);
         cvr_cpp_xr_set_shared_slot(K_LEFT_SECONDARY_BTN, 0.0);
         cvr_cpp_xr_set_shared_slot(K_RIGHT_STICK_CLICK, 0.0);
+        publish_left_stick_click(false);
         GRIP_ANALOG[0].store(0.0f32.to_bits(), Ordering::Relaxed);
         GRIP_ANALOG[1].store(0.0f32.to_bits(), Ordering::Relaxed);
         set_left_grip(0.0, "a menu, the keypad or a braindance", physical.left_grip);
@@ -1085,6 +1174,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     };
     cvr_cpp_xr_set_shared_slot(K_LEFT_SECONDARY_BTN, if left_sec_down { 1.0 } else { 0.0 });
     cvr_cpp_xr_set_shared_slot(K_RIGHT_STICK_CLICK, if vr.buttons & 0x0080 != 0 { 1.0 } else { 0.0 });
+    publish_left_stick_click(true);
     cvr_cpp_xr_set_shared_slot(K_DEBUG_LOG, if cvr_cpp_verbose_log() != 0 { 1.0 } else { 0.0 });
     // Melee RT IMPULSE: a frame countdown the CET mod raises on a detected VR swing.
     let melee_impulse = cvr_cpp_xr_get_shared_slot(29);
@@ -1104,11 +1194,10 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     if CyberpunkVR_CarryLeft != 0 || WEAPON_LOOSE.load(Ordering::Relaxed) {
         st.pad.right_trigger = 0;
     }
-    // NONE OF THE THREE WHILE A DEVICE CAMERA IS TAKEN OVER: V's own hands hold nothing there, and the q303 SniperNest
-    // fires its rifle on RT and zooms on LT (2026-11-12: RT never reached the game).
-    if physical_cyberware && !device_takeover {
-        st.pad.right_trigger = 0;
-    }
+    // Melee / arm-cyberware (kinds 1..=3, 5) keep RT live so holding & releasing RT drives MeleeHold ->
+    // MeleeChargedHold -> MeleeLeap (Flash and Thunderclap / Relic leaps), while the melee PSM hooks in
+    // cvr-ffi/src/mechanics/melee.rs and melee_throw.rs block all flat-screen RT attacks (Issue #397).
+    // Empty-hand RT (below) stays zeroed as a finger gesture; Projectile Launcher (kind 4) keeps LT->RT.
     if cyberware_kind == 4 && gameplay_screen && !g_isInVehicle && !device_takeover {
         st.pad.right_trigger = float_to_byte(vr.left_trigger);
         st.pad.left_trigger = 0;
@@ -1368,7 +1457,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
             const CLICK_WAIT_MS: f64 = 600.0;
             const CLICK_REST_MS: f64 = 280.0;
             let clicks = core::ptr::read_volatile(core::ptr::addr_of!(CyberpunkVR_LeftStickClicks));
-            let clicked = m.clicks_seen >= 0 && clicks != m.clicks_seen;
+            let clicked = m.clicks_seen >= 0 && clicks != m.clicks_seen && !slow_click_guard(gameplay_screen && !mounted);
             m.clicks_seen = clicks;
             if sprint_mode == 1 {
                 // Keep click-sprint armed across dashes, slides (even if Cyberpunk lands in Crouch after a slide),
@@ -1629,6 +1718,25 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         }
         m.b_prev = b_down;
     }
+    // CMP-03 (r105): THE COMPUTER POINTER'S CLICK. While a computer is in use and the hand's ray is reported for it
+    // (keypad.rs's pointer, fresh for 150 ms), the pointing hand's trigger -- always the pad's right one here, the
+    // controllers traded places above for left-handed play -- is the click: the pad's X for a pull that began on the
+    // screen, held until the trigger is let go (cvr_input::pointer::Latch), and the pad's right trigger is then not
+    // the game's. With no computer pointed at nothing is added and nothing is taken.
+    {
+        let (pointing, on_screen) = super::keypad::pointer_state();
+        let held = m.pointer_click.held;
+        let click = m.pointer_click.step(pointing, on_screen, vr.right_trigger, tick());
+        if click.x {
+            synth |= 0x4000;
+            if !held {
+                super::keypad::pointer_clicked();
+            }
+        }
+        if click.takes_trigger {
+            st.pad.right_trigger = 0;
+        }
+    }
     st.pad.buttons |= synth;
     if diagnostics() {
         let t = tick();
@@ -1677,6 +1785,44 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         let wheel = m.wheel_hold.step(st.pad.buttons & 0x8000 != 0, armed, now);
         st.pad.buttons = (st.pad.buttons & !0x8000) | if wheel.game_y { 0x8000 } else { 0 };
         cvr_cpp_vrmenu_publish_wheel_hold(wheel.pending, wheel.held);
+    }
+    // SCN-01d: WHILE SCANNING, D-PAD LEFT AND RIGHT PICK THE NEXT TARGET ON THAT SIDE (formerly the frame loop's
+    // TARGET SWITCHING, OpenXRFrameLoop.cpp 2088-2100, branch scanner-target-switch): each press is queued for the
+    // scanner's feed (cvr-ffi mechanics/scanner_gaze.rs) and taken from the game, whose UI_QuickHackPanel has them as
+    // QH_MoveLeft / QH_MoveRight. Every source of the D-pad counts: the Frame's own, the chords, a pad. Only on foot in
+    // play: not in a vehicle (D-pad left is the radio there), a device takeover, a braindance, a popup, the VR menu or
+    // the lobby.
+    {
+        let take = scanner_active
+            && gameplay_screen
+            && !ui_popup_open
+            && !menu_capture
+            && !mounted
+            && !device_takeover
+            && !in_braindance
+            && !bd_active
+            && !cvr_cpp_lobby_world_shown();
+        use cvr_camera::scanner_gaze as scan;
+        let d = scan::dpad_take(take, scan::quickhack_panel(tick()), st.pad.buttons, &mut m.scan_dpad_was);
+        if d.left {
+            scan::queue_switch(-1);
+        }
+        if d.right {
+            scan::queue_switch(1);
+        }
+        let taken = d.taken;
+        st.pad.buttons &= !taken;
+        if taken != m.scan_take_was {
+            m.scan_take_was = taken;
+            // LOG-02 (r101): only with the launcher's DEBUG
+            if taken != 0 && m.scan_take_said < 6 && cvr_host::log::verbose() {
+                m.scan_take_said += 1;
+                log(&format!(
+                    "[scanner-gaze] while scanning the D-pad is the scanner's: left / right pick targets, up / down {}\n",
+                    if taken & scan::DPAD_UP != 0 { "taken (no quickhack list up)" } else { "page the quickhack list" }
+                ));
+            }
+        }
     }
     menu_mask(st);
     // VR disconnector reset haptic click on the active trigger hand as finger lets forward past reset!
@@ -1737,6 +1883,8 @@ extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
     fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, bytes: u32, needed: *mut u32) -> i32;
+    fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+    fn FreeLibrary(module: *mut c_void) -> i32;
 }
 
 /// The module's XInputGetState import slots (by name, any xinput*.dll) pointed at the hook; the first one found
@@ -1825,8 +1973,28 @@ pub unsafe extern "C" fn cvr_hook_xinput_install() -> bool {
     let mut needed = 0u32;
     if K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), (modules.len() * 8) as u32, &mut needed) != 0 {
         let n = ((needed / 8) as usize).min(512);
+        let mut gone = 0;
         for &module in &modules[..n] {
-            patched += patch_iat(module, hook, &mut original);
+            // BOOT-01: a module listed above can be unloaded before its headers are read (Dec 5, 7:01 PM: a read
+            // of a freed image at boot). Hold it by its base (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, counted) while
+            // its imports are read and patched; one already gone, or replaced at that address, is skipped.
+            let mut held: *mut c_void = core::ptr::null_mut();
+            if module.is_null() || GetModuleHandleExW(0x4, module as *const u16, &mut held) == 0 || held.is_null() {
+                gone += 1;
+                continue;
+            }
+            if held == module {
+                patched += patch_iat(module, hook, &mut original);
+            } else {
+                gone += 1;
+            }
+            FreeLibrary(held);
+        }
+        if gone > 0 {
+            log(&format!(
+                "XInput: {} listed module(s) unloaded before their imports were read: skipped, not read (BOOT-01)\n",
+                gone
+            ));
         }
     }
     if patched > 0 && original != 0 {

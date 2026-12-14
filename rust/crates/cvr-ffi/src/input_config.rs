@@ -174,14 +174,17 @@ pub extern "C" fn cvr_input_config_apply() {
     if files.is_empty() {
         return;
     }
+    // r59 INP-02: Input Loader is a RED4ext plugin (<game>\red4ext\plugins\input_loader). The port's folder was
+    // red4ext\plugins\cyberpunkvrport before 0.2.5.9 and is <game>\cyberpunkvrport now, so its parent alone no longer
+    // finds it: both places are asked.
     let plugins = paths::dir(Folder::Root)
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    if plugins
-        .join("input_loader")
-        .join("input_loader.dll")
-        .exists()
+    let red4ext_plugins = root.join("red4ext").join("plugins");
+    if [plugins, red4ext_plugins]
+        .iter()
+        .any(|p| p.join("input_loader").join("input_loader.dll").exists())
     {
         log!("[input] Input Loader is installed: it merges the port's bindings (r6\\input)\n");
         hand_to_input_loader(&root, &files);

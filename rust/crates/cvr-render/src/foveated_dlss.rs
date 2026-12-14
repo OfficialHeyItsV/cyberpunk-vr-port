@@ -1,7 +1,8 @@
 //! FOVEATED DLSS'S NGX HOOKS (formerly src/Render/FoveatedDlss.cpp): the game's DLSS super-resolution evaluate, while
-//! foveation is on, becomes two private evaluates -- the centre at the game's quality, the periphery at a lower input
-//! size through DLAA -- composited into the game's output (cvr_gpu::foveated_gpu); the settings and the centre region
-//! are crate::foveated's. Everything else (off, a menu, inputs it cannot take, a failure) is the game's own evaluate.
+//! foveation is on, becomes two to four private evaluates -- the centre at the game's quality, the periphery at a lower
+//! input size through DLAA, and (FOV-01 part b) up to two rings between them, each its crop at its own resolution
+//! through DLAA -- composited into the game's output (cvr_gpu::foveated_gpu); the settings, the centre region and the
+//! rings' zones are crate::foveated's. Everything else (off, a menu, inputs it cannot take, a failure) is the game's own evaluate.
 //! The status, the GPU timings sampled one call in thirty, and a JSON report every 500 ms for the tools
 //! (CyberpunkVR_FoveatedReport, written as jsoncpp wrote it).
 use cvr_host::fast::FastMap;
@@ -11,7 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use cvr_gpu::foveated_gpu::{Gpu, Region as GpuRegion, Source};
+use cvr_gpu::foveated_gpu::{Gpu, Pass, Region as GpuRegion, Source};
 use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT};
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -349,12 +350,16 @@ impl Drop for Timed {
     }
 }
 
-/// One view's foveation: its GPU passes, its two private NGX features and what they were made for.
+/// One view's foveation: its GPU passes, its private NGX features (centre, periphery, inner ring, outer ring) and what
+/// they were made for.
 struct State {
     gpu: Gpu,
     center: Prepared,
     periphery: Prepared,
-    handles: [*mut c_void; 2],
+    /// FOV-01 part b: the rings' passes (empty without them) and the zones they were made for.
+    rings: [Prepared; 2],
+    zones: foveated::Zones,
+    handles: [*mut c_void; 4],
     release: Option<ReleaseFn>,
     original: usize,
     render_w: u32,
@@ -815,6 +820,7 @@ unsafe fn create_state(
     s: &Source,
     settings: Settings,
     center_region: foveated::Region,
+    zones: foveated::Zones,
     effective_offset: [f32; 2],
     original: usize,
     config: &FeatureConfig,
@@ -825,16 +831,19 @@ unsafe fn create_state(
     unsafe { list.GetDevice(&mut device) }.ok()?;
     let device = device?;
     let center = gpu_region(center_region);
-    let scales = [1.0f32, 1.0, 0.75, 0.5];
+    let scale = foveated::peripheral_scale(settings.mode);
     let mut peripheral = GpuRegion::default();
-    peripheral.width = dimension(s.render_w as f32 * scales[settings.mode as usize]);
+    peripheral.width = dimension(s.render_w as f32 * scale);
     peripheral.input_w = peripheral.width;
-    peripheral.height = dimension(s.render_h as f32 * scales[settings.mode as usize]);
+    peripheral.height = dimension(s.render_h as f32 * scale);
     peripheral.input_h = peripheral.height;
+    // FOV-01 part b: the rings round the focus -- the fixed placement's middle until the gaze moves it.
+    let (focus_x, focus_y) = (center.source_x as f32 + center.input_w as f32 * 0.5, center.source_y as f32 + center.input_h as f32 * 0.5);
+    let ring = |i: usize| foveated::ring_zone(settings, zones, i, focus_x, focus_y, s.render_w, s.render_h, s.output_w, s.output_h);
     let gpu = Gpu::default();
-    let ok = gpu.initialize(&device, center, peripheral);
-    let prepared = |central: bool| {
-        let (region, r) = gpu.prepared(central);
+    let ok = gpu.initialize_zones(&device, center, peripheral, ring(0), ring(1));
+    let prepared = |which: Pass| {
+        let (region, r) = gpu.prepared_pass(which);
         Prepared {
             region,
             color: owned_resource(r[0]),
@@ -843,11 +852,14 @@ unsafe fn create_state(
             output: owned_resource(r[3]),
         }
     };
-    let (c, p) = (prepared(true), prepared(false));
+    let (c, p) = (prepared(Pass::Center), prepared(Pass::Periphery));
+    let rings = [prepared(Pass::Ring0), prepared(Pass::Ring1)];
     if !ok {
         return None;
     }
-    log(&format!(
+    // LOG-02 (r101): the passes' sizes only with the launcher's DEBUG; a failed creation always
+    cvr_host::vlog_to!(
+        log,
         "[foveated-native] center {}x{} -> {}x{} at {},{} quality={} peripheral={}x{}\n",
         center.input_w,
         center.input_h,
@@ -858,12 +870,34 @@ unsafe fn create_state(
         config.quality,
         peripheral.width,
         peripheral.height
-    ));
+    );
+    for i in 0..2 {
+        let z = gpu.ring_zone(i);
+        if z.enabled {
+            cvr_host::vlog_to!(
+                log,
+                "[foveated-native] ring {} {}x{} at {},{} -> {}x{}, covering {}x{} at {},{}\n",
+                i + 1,
+                z.crop_w,
+                z.crop_h,
+                z.crop_x,
+                z.crop_y,
+                z.dlss.input_w,
+                z.dlss.input_h,
+                z.out_w,
+                z.out_h,
+                z.out_x,
+                z.out_y
+            );
+        }
+    }
     Some(Ref::new(Payload::State(UnsafeCell::new(State {
         gpu,
         center: c,
         periphery: p,
-        handles: [core::ptr::null_mut(); 2],
+        rings,
+        zones,
+        handles: [core::ptr::null_mut(); 4],
         release,
         original,
         render_w: s.render_w,
@@ -891,18 +925,28 @@ unsafe fn evaluate_region(
     source: &Source,
     state: &mut State,
     route: usize,
-    central: bool,
+    which: Pass,
     reset: bool,
 ) -> Result {
-    if !state.gpu.prepare(list, source, central) {
+    if !state.gpu.prepare(list, source, which) {
         return 0xBAD0_0005;
     }
-    let pass = if central {
-        &state.center
-    } else {
-        &state.periphery
+    let central = which == Pass::Center;
+    let pass = match which {
+        Pass::Center => &state.center,
+        Pass::Periphery => &state.periphery,
+        Pass::Ring0 => &state.rings[0],
+        Pass::Ring1 => &state.rings[1],
     };
     let r = pass.region;
+    // The jitter in a reconstructed-smaller pass's input pixels: its source is the frame, or a ring's crop.
+    let (source_w, source_h) = match which.ring_index() {
+        Some(ring) => {
+            let z = state.gpu.ring_zone(ring);
+            (z.crop_w as f32, z.crop_h as f32)
+        }
+        None => (source.render_w as f32, source.render_h as f32),
+    };
     let (color, depth, motion, output) = (
         raw(&pass.color),
         raw(&pass.depth),
@@ -945,27 +989,34 @@ unsafe fn evaluate_region(
         if !central {
             change.set_f32(
                 c"Jitter.Offset.X",
-                read_f32(p, c"Jitter.Offset.X", 0.0) * r.input_w as f32 / source.render_w as f32,
+                read_f32(p, c"Jitter.Offset.X", 0.0) * r.input_w as f32 / source_w,
             );
             change.set_f32(
                 c"Jitter.Offset.Y",
-                read_f32(p, c"Jitter.Offset.Y", 0.0) * r.input_h as f32 / source.render_h as f32,
+                read_f32(p, c"Jitter.Offset.Y", 0.0) * r.input_h as f32 / source_h,
             );
             change.set_u32(c"DLSS.Hint.Render.Preset.DLAA", 5);
         }
         change.set_u32(c"Reset", reset as u32);
         let route = &ROUTES[route];
-        let slot = &mut state.handles[if central { 0 } else { 1 }];
+        let slot = &mut state.handles[which as usize];
         let _ngx = NGX_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_null() {
             let create: CreateFn = core::mem::transmute(route[1].load(SeqCst));
             let result = create(list.as_raw(), 1, p, slot);
-            log(&format!(
-                "[foveated-native] create {} result=0x{:08X} handle={:016X}\n",
-                if central { "center" } else { "periphery" },
-                result,
-                *slot as usize
-            ));
+            if !success(result) || slot.is_null() || cvr_host::log::verbose() {
+                log(&format!(
+                    "[foveated-native] create {} result=0x{:08X} handle={:016X}\n",
+                    match which {
+                        Pass::Center => "center",
+                        Pass::Periphery => "periphery",
+                        Pass::Ring0 => "inner ring",
+                        Pass::Ring1 => "outer ring",
+                    },
+                    result,
+                    *slot as usize
+                ));
+            }
             if !success(result) || slot.is_null() {
                 return 0xBAD0_0005;
             }
@@ -1029,6 +1080,8 @@ unsafe fn process(
         pose.view as usize - 1
     };
     let settings = foveated::cvr_foveated_get_applied_settings();
+    // FOV-01 part b: the zones and rings, applied as the settings are.
+    let zones = foveated::applied_zones();
     CALLS.fetch_add(1, SeqCst);
     LAST_CALL.store(tick(), SeqCst);
     let p = params as *mut Parameters;
@@ -1133,6 +1186,9 @@ unsafe fn process(
         (pose.view as usize - 1) ^ main_right as usize
     };
     let base_axis = foveated::eye_axis(physical);
+    // FOV-04 (r116): the gaze the centre follows is read again here, at the evaluate, once a frame (the first eye of
+    // this camera pose), not only at the game's Present before frame generation's wait.
+    crate::eye_gaze::refresh_at_evaluate(pose.pose_id);
     let (gaze_axis, eff_ox, eff_oy, _driving) = crate::eye_gaze::resolve_eye_center(
         physical,
         base_axis,
@@ -1180,7 +1236,8 @@ unsafe fn process(
                 || s.center.region.width != wanted.width
                 || s.center.region.height != wanted.height
                 || s.center.region.input_w != wanted.input_w
-                || s.center.region.input_h != wanted.input_h;
+                || s.center.region.input_h != wanted.input_h
+                || s.zones != zones;
             // Item #16: if fast travel recreated the game's DLSS handle with identical dimensions/quality/presets,
             // our 4 private NGX features remain 100% valid — just re-associate `s.original` and trigger a temporal reset!
             if !dims_or_cfg_changed && s.original != handle as usize {
@@ -1203,6 +1260,7 @@ unsafe fn process(
                 &source,
                 settings,
                 wanted,
+                zones,
                 [eff_ox, eff_oy],
                 handle as usize,
                 &config,
@@ -1233,6 +1291,7 @@ unsafe fn process(
     };
     let (moved, center_reset, saccade_reset, crop_shift) =
         foveated::compute_crop_step(reset, prev_region, wanted);
+    crate::eye_gaze::note_center_step(physical, gaze_axis.is_some(), moved, saccade_reset);
     let moved_gpu = gpu_region(wanted);
     if moved {
         state.center_region = wanted;
@@ -1241,16 +1300,47 @@ unsafe fn process(
     } else {
         state.gpu.move_center(state.center.region, [0.0, 0.0]);
     }
+    // FOV-01 part b: every zone's circle is centred on the centre crop's middle; the rings follow it by origin with
+    // two pixels of hysteresis -- the circles are cut to their crops, so the slack never samples outside one.
+    // Peripheral shading's follow mode (FOV-02b) takes the same middle, so its circles stay on these zones.
+    {
+        let c = state.center.region;
+        let (render_w, render_h, output_w, output_h) = (source.render_w, source.render_h, source.output_w, source.output_h);
+        let focus_output = (c.x as f32 + c.width as f32 * 0.5, c.y as f32 + c.height as f32 * 0.5);
+        let focus_render = (c.source_x as f32 + c.input_w as f32 * 0.5, c.source_y as f32 + c.input_h as f32 * 0.5);
+        state.gpu.set_focus(focus_output.0, focus_output.1);
+        for ring in 0..2 {
+            let z = state.gpu.ring_zone(ring);
+            if !z.enabled {
+                continue;
+            }
+            let moved = foveated::ring_zone(settings, state.zones, ring, focus_render.0, focus_render.1, render_w, render_h, output_w, output_h);
+            if crate::foveated_gaze::apart(moved.crop_x, z.crop_x) || crate::foveated_gaze::apart(moved.crop_y, z.crop_y) {
+                state.gpu.move_ring(ring, moved);
+            }
+        }
+        if output_w != 0 && output_h != 0 {
+            crate::foveated_gaze::publish_focus(physical, focus_output.0 / output_w as f32, focus_output.1 / output_h as f32, gaze_axis.is_some());
+        }
+    }
+    // FOV-01 part b: the centre's circle (the blend's shape only: no rebuild).
+    let round = foveated::extras().round_center != 0;
     // SAFETY: the recording list, the game's parameters and NGX's entry points.
     unsafe {
         let timer = timer(l, false);
-        let mut result = evaluate_region(l, p, &source, state, index, false, reset);
+        let mut result = evaluate_region(l, p, &source, state, index, Pass::Periphery, reset);
+        // The rings count with the periphery in the timings: all are the cheap, reconstructed-smaller passes.
+        for ring in 0..2 {
+            if success(result) && state.gpu.ring_zone(ring).enabled {
+                result = evaluate_region(l, p, &source, state, index, Pass::ring(ring), reset);
+            }
+        }
         stamp(l, &timer, 1);
         if success(result) {
-            result = evaluate_region(l, p, &source, state, index, true, center_reset);
+            result = evaluate_region(l, p, &source, state, index, Pass::Center, center_reset);
         }
         stamp(l, &timer, 2);
-        if success(result) && state.gpu.composite(l, &source, settings.show_boundary) {
+        if success(result) && state.gpu.composite(l, &source, settings.show_boundary, round) {
             stamp(l, &timer, 3);
             finish_timer(l, timer, 4);
             state.first = false;
@@ -1895,6 +1985,8 @@ pub unsafe extern "C" fn cvr_foveated_dlss_status(out: *mut Status) {
 #[no_mangle]
 pub extern "C" fn cvr_foveated_dlss_tick() {
     foveated::cvr_foveated_update_settings();
+    // FOV-01: the eye-tracking offset in effect, the percent offsets' conversion, the calibration's step.
+    crate::foveated_gaze::tick();
     let slots_available = (0..MAX_MODULES)
         .any(|s| !SLOT_INSTALLED[s].load(SeqCst) && SLOT_ATTEMPT[s].load(SeqCst) < INSTALL_ATTEMPTS);
     if (!INSTALLED.load(SeqCst) || CALLS.load(SeqCst) == 0)

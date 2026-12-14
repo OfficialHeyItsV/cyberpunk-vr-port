@@ -484,8 +484,11 @@ pub(super) fn wire_effect(pl: &Handle, weapon: &Handle, active: bool) {
 }
 
 // ---------------------------------------------------------------- the iconic cyberware
-/// PlayerPuppet.VRActivateIconicCyberware: not with a mask on in a vehicle while the scanner shows.
+/// PlayerPuppet.VRActivateIconicCyberware: not while dead, and not with a mask on in a vehicle while the scanner shows.
 pub(super) fn activate_iconic(pl: &Handle) {
+    if pl.is_null() || r::b(pl, "IsDead", &[]) {
+        return;
+    }
     let vehicle = rt::field(pl, "m_vehicleState").and_then(|v| v.num()).unwrap_or(0.0);
     if r::b(pl, "HasCWMask", &[]) && vehicle != ev("gamePSMVehicle", "Default") {
         let shown = (|| {
@@ -501,6 +504,19 @@ pub(super) fn activate_iconic(pl: &Handle) {
         }
     }
     rt::call(pl, "ActivateIconicCyberware", &[]);
+}
+
+/// MNT-04 (r75): the game's block reported to the Mantis Blades' rig (cvr_settings::mantis::note_block), every frame
+/// with a player: its melee state is Block or Deflect (a held block, a block's parry). The rig folds the blades' hinges
+/// and slides them out while it lasts; the state is the game's own, whichever input started it.
+pub(super) fn mantis_block_tick() {
+    let pl = super::belt::player();
+    if pl.is_null() {
+        return;
+    }
+    let state = super::blade::psm_int(&pl, "MeleeWeapon");
+    let on = state.is_some_and(|m| ["Block", "Deflect"].iter().any(|s| m == ev("gamePSMMeleeWeapon", s)));
+    cvr_settings::mantis::note_block(on);
 }
 
 pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 11] = [

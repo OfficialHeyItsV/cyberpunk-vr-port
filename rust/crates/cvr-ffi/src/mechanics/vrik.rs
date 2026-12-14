@@ -85,7 +85,7 @@ fn request_recenter(s: &mut State) {
     s.recenter_counter += 1;
     let path = cvr_host::paths::file(cvr_host::paths::Folder::Lua, "CyberpunkVRPort_VRIK\\vrik_recenter.ini");
     if std::fs::write(&path, format!("recenter={}\n", s.recenter_counter)).is_ok() {
-        log!("[mechanics] vrik: recenter requested from Rust ({})\n", s.recenter_counter);
+        cvr_host::vlog!("[mechanics] vrik: recenter requested from Rust ({})\n", s.recenter_counter);
     }
 }
 /// The mod's pushLocomotion(): the world's time dilation and the state machine's states to the plugin.
@@ -363,7 +363,7 @@ fn sync_game_fps_lock(s: &mut State, dt: f64) {
     };
     if ok {
         s.fps_lock_value = value;
-        log!("[mechanics] vrik: the game's FPS lock at {value} (the headset's cadence)\n");
+        cvr_host::vlog!("[mechanics] vrik: the game's FPS lock at {value} (the headset's cadence)\n");
     }
 }
 

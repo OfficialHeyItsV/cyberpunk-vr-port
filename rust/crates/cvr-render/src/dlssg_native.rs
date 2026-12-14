@@ -459,10 +459,12 @@ pub unsafe fn create(
         // SAFETY: the capability parameters.
         unsafe { (n.destroy)(caps) };
     }
-    log(&format!(
+    // LOG-02 (r101): only with the launcher's DEBUG
+    cvr_host::vlog_to!(
+        log,
         "[framegen] DLSS-G: feature {width}x{height} render {render_width}x{render_height} created, estimated {:.1} MiB\n",
         feature.bytes as f64 / 1048576.0
-    ));
+    );
     Box::into_raw(feature).cast()
 }
 type EstimateVram = unsafe extern "C" fn(u32, u32, u32, u32, u32, u32, u32, u32, u32, *mut usize) -> Result;

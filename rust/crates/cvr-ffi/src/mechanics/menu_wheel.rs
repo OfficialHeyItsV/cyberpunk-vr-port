@@ -15,6 +15,8 @@ use super::menu_rt::*;
 use crate::script_call::Value;
 use red4ext_abi::handle::{Handle, WeakHandle};
 use std::collections::HashSet;
+use std::collections::HashMap;
+use cvr_host::consume as con;
 use std::sync::Mutex;
 
 const ENT: &str = "vrport\\ui\\vr_menu.ent";
@@ -68,6 +70,12 @@ pub(super) fn inventory_changed() {
     INVENTORY_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 const HAPTIC_CLICK: i32 = 20;
+/// WHL-04 (r120): the food's and the drinks' discs on the arc (their keys; their pictures, the game's own icons of a
+/// hot dog and of a beer), the second arc's discs drawn a frame, and how far out a hand points with the second arc.
+const GROUP_KEY: [&str; 3] = ["vrfood", "vrdrinks", "vrmeds"];
+const GROUP_ICON: [&str; 3] = ["UIIcon.food_hawt_dawg", "UIIcon.alcohol_broseph_ale", "UIIcon.health_booster"];
+const SUB_BATCH: usize = 6;
+const POINT_MOST: f64 = con::R_SUB + con::R_SUB_MOST + 40.0;
 
 /// wheel_art.lua's parts: (name, w, h, ox, oy).
 const PARTS: [(&str, f64, f64, f64, f64); 11] = [
@@ -120,6 +128,9 @@ static SECTORS: [Sector; 7] = [
 struct Choice {
     item: Option<Item>,
     smoke: bool,
+    /// WHL-02 (r106): the computer's disc, and the hub entry's rule says no now.
+    computer: bool,
+    locked: bool,
     lit: bool,
     name: String,
     image: Option<super::menu_data::Icon>,
@@ -135,6 +146,23 @@ struct Entry {
     fists: bool,
     hotkey: f64,
     choices: Vec<Choice>,
+}
+/// WHL-04 (r120): one food or drink V has, as the second arc shows it.
+#[derive(Clone)]
+struct Sub {
+    id: [u64; 2],
+    record: u64,
+    name: String,
+    image: Option<super::menu_data::Icon>,
+    quantity: f64,
+    held: bool,
+}
+/// WHL-04 (r120): what an item's record is to the wheel, asked once (VRConKind, VRConCard).
+#[derive(Clone)]
+struct Card {
+    kind: i32,
+    name: String,
+    image: Option<super::menu_data::Icon>,
 }
 #[derive(Default)]
 struct Surf {
@@ -183,6 +211,8 @@ struct Frame {
     cells: Vec<Cell>,
     choice_layer: Handle,
     choice_cells: Vec<ChoiceCell>,
+    /// WHL-04 (r120): the second arc's discs.
+    sub_cells: Vec<ChoiceCell>,
     cursor: Handle,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -190,6 +220,8 @@ enum Hover {
     Hub,
     Cell(usize),
     Choice(usize, usize),
+    /// WHL-04 (r120): a disc of the second arc: the cell, the first arc's disc, its own.
+    Sub(usize, usize, usize),
 }
 struct Fit {
     widget: Handle,
@@ -230,6 +262,18 @@ struct Wheel {
     filled: bool,
     smoke_at: Option<f64>,
     consume_at: Option<(f64, String)>,
+    /// WHL-04 (r120): the food and the drinks V has (what the second arc shows) and their records' cards; the second
+    /// arc (the cell and the first arc's disc it stands over), what is drawn of it, its discs' size and glass; the
+    /// item last taken of each; a take that waits for the weapons to be put away.
+    groups: [Vec<Sub>; 3],
+    cards: HashMap<u64, Card>,
+    sub: Option<(usize, usize)>,
+    sub_shown: Option<Option<(usize, usize)>>,
+    sub_away: Option<f64>,
+    sub_radius: f64,
+    sub_glass: Vec<Surf>,
+    last: [Option<u64>; 3],
+    take_at: Option<(f64, [u64; 2], usize)>,
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread, where the mechanics tick.
 unsafe impl Send for Wheel {}
@@ -375,7 +419,7 @@ fn in_hand(pl: &Handle) -> HashSet<String> {
     keys
 }
 fn choice_of(it: Item) -> Choice {
-    Choice { name: it.name.clone(), image: it.image.clone(), key: it.key.clone(), quantity: it.quantity, quality: it.quality.clone(), smoke: false, lit: false, item: Some(it) }
+    Choice { name: it.name.clone(), image: it.image.clone(), key: it.key.clone(), quantity: it.quantity, quality: it.quality.clone(), smoke: false, computer: false, locked: false, lit: false, item: Some(it) }
 }
 /// A hotkey's scope (Hotkey.GetScope: its item types in order).
 fn scope(hotkey: &str) -> Vec<f64> {
@@ -388,6 +432,11 @@ fn hotkey_kinds() -> Vec<f64> {
         if let Kind::Misc(hk) = s.kind {
             kinds.extend(scope(hk));
         }
+    }
+    // WHL-04 (r120): the food and the drinks too, while the VR eating's script is in the game
+    if super::consume::present(&player()) {
+        kinds.push(ev("gamedataItemType", "Con_Edible"));
+        kinds.push(ev("gamedataItemType", "Con_LongLasting"));
     }
     kinds
 }
@@ -421,10 +470,50 @@ fn smoke_choice(pl: &Handle) -> Option<Choice> {
     Some(Choice {
         item: None,
         smoke: true,
+        computer: false,
+        locked: false,
         lit: has,
         name: if has { loc::tr("Убрать сигарету", "Put the cigarette away") } else { loc::tr("Сигарета", "Cigarette") },
         image: super::menu_gpdata::image(tdb(CIGARETTE)),
         key: "vrsmoke".into(),
+        quantity: 0.0,
+        quality: String::new(),
+    })
+}
+/// WHL-02 (r106): one of the hub entry's script functions (AnywhereVRPatch.reds, module AnywhereVRPatch), with the
+/// game instance as its argument or none; None when it is not in the game (the VR patch's mod unticked).
+fn any_vr(name: &str, game: bool) -> Option<crate::script_call::Owned> {
+    let g = rt::game();
+    let gi = A::P((&g as *const crate::script_call::GameInstance).cast());
+    rt::global_call(name, if game { std::slice::from_ref(&gi) } else { &[] })
+}
+fn any_vr_bool(name: &str, game: bool) -> bool {
+    any_vr(name, game).is_some_and(|o| Val::of(&o).bool())
+}
+/// WHL-02 (r106): the hub entry's rule (AnyVRComputerPress): both mods in the game, the radial mod's CanDoComp (the
+/// fact can_do_comp above 0, which Computer Anywhere's scene keeps: not with a weapon in hand, moving, in combat, on a
+/// device or swimming; and the computer installed), and the game not holding V in the hub menu.
+fn computer_allowed(pl: &Handle) -> bool {
+    any_vr_bool("AnywhereVRPatch.AnyVRModsThere", false) && any_vr_bool("AnywhereVRPatch.AnyVRCanDoComp", true) && !tagged(pl, "LockInHubMenu")
+}
+/// WHL-02 (r106): the computer's disc, made only when the hub entry would be made (AnyVRModsThere: the radial mod's
+/// icon record and Computer Anywhere's record are in the game; false or missing when either mod, or the VR patch, is
+/// unticked): named Computer, the radial mod's own picture (UIIcon.anywhere_computer, or
+/// UIIcon.anywhere_computer_missing before the computer is installed, as the entry chooses), locked by the entry's rule.
+fn computer_choice(pl: &Handle) -> Option<Choice> {
+    if !any_vr_bool("AnywhereVRPatch.AnyVRModsThere", false) {
+        return None;
+    }
+    let installed = any_vr_bool("AnywhereVRPatch.AnyVRCompInstalled", true);
+    Some(Choice {
+        item: None,
+        smoke: false,
+        computer: true,
+        locked: !computer_allowed(pl),
+        lit: false,
+        name: loc::tr("Компьютер", "Computer"),
+        image: super::menu_gpdata::image(tdb(if installed { "UIIcon.anywhere_computer" } else { "UIIcon.anywhere_computer_missing" })),
+        key: "vrcomputer".into(),
         quantity: 0.0,
         quality: String::new(),
     })
@@ -476,6 +565,10 @@ fn gather(ctx: &mut idt::Ctx, pl: &Handle, hits: &[(f64, WeakHandle)]) -> Vec<En
                     if let Some(sm) = smoke_choice(pl) {
                         e.choices.insert(0, sm);
                     }
+                    // WHL-02 (r106): the computer at the arc's right end, right of the cigarette
+                    if let Some(pc) = computer_choice(pl) {
+                        e.choices.insert(0, pc);
+                    }
                 }
             }
         }
@@ -483,6 +576,223 @@ fn gather(ctx: &mut idt::Ctx, pl: &Handle, hits: &[(f64, WeakHandle)]) -> Vec<En
         out.push(e);
     }
     out
+}
+
+// ---------------------------------------------------------------- WHL-04 (r120): the food and the drinks
+/// Which of the two a disc of the arc is (0 the food's, 1 the drinks'), by its key.
+fn group_of(key: &str) -> Option<usize> {
+    GROUP_KEY.iter().position(|k| *k == key)
+}
+/// Which of the two an item's kind goes in (VRConKind: 1 food; 2 a drink and 3 alcohol).
+fn group_kind(kind: i32) -> Option<usize> {
+    match kind {
+        1 => Some(0),
+        2 | 3 => Some(1),
+        7 => Some(2),
+        _ => None,
+    }
+}
+/// An item's record (its TweakDBID's hash and length), as consume.rs keys it.
+fn record_of(id: &[u64; 2]) -> u64 {
+    id[0] & 0xFF_FFFF_FFFF
+}
+/// WHL-04 (r120): an item's card: its kind (VRConKind) and its icon and name as the inventory shows them (VRConCard:
+/// "<icon>|<name>"), asked once per record: three script calls, not the inventory manager's whole item (~1 ms each,
+/// and V carries dozens of foods).
+fn card_of(cards: &mut HashMap<u64, Card>, id: &[u64; 2]) -> Card {
+    let rec = record_of(id);
+    if let Some(c) = cards.get(&rec) {
+        return c.clone();
+    }
+    let text = rt::global_call("VRConsume.VRConCard", &[A::P(id.as_ptr().cast())]).map(|o| Val::of(&o).text()).unwrap_or_default();
+    let (icon, name) = text.split_once('|').unwrap_or(("", text.as_str()));
+    let card = Card { kind: super::consume::wheel_kind(rec,super::consume::kind_of(id)), name: name.to_string(), image: idt::image_name(icon) };
+    cards.insert(rec, card.clone());
+    card
+}
+/// WHL-04 (r120): the food's or the drinks' disc on the arc: named for what choosing it does, its picture the game's
+/// own icon, its count every unit V has of the kind, dim with none, marked while one of its items is in a hand.
+fn group_choice(g: usize, subs: &[Sub], held: bool) -> Choice {
+    let name = match (g, held) {
+        (2,false)=>loc::tr("Медикаменты","Medication"),
+        (2,true)=>loc::tr("Убрать медикамент","Put medication away"),
+        (0, false) => loc::tr("Еда", "Food"),
+        (0, true) => loc::tr("Убрать еду", "Put the food away"),
+        (_, false) => loc::tr("Напитки", "Drinks"),
+        (_, true) => loc::tr("Убрать напиток", "Put the drink away"),
+    };
+    Choice {
+        item: None,
+        smoke: false,
+        computer: false,
+        locked: subs.is_empty() && !held,
+        lit: held,
+        name,
+        // (black_box: the icon's name stays a text in the DLL, where the checklist looks for it)
+        image: super::menu_gpdata::image(tdb(std::hint::black_box(GROUP_ICON[g]))).or_else(|| subs.first().and_then(|s| s.image.clone())),
+        key: GROUP_KEY[g].into(),
+        quantity: subs.iter().map(|s| s.quantity).sum(),
+        quality: String::new(),
+    }
+}
+/// WHL-04 (r120): the food and the drinks V has, from the inventory scan's edibles (each one's id and count read
+/// now, its card kept), by name; and their two discs put on the consumables' arc right of the cigarette: the computer
+/// (when it is there), the food, the drinks, the cigarette, the healing items -- on the wheel from the left: the
+/// healing items, the cigarette, the drinks, the food, the computer. Nothing is made without the VR eating's script.
+fn consume_groups(w: &mut Wheel, pl: &Handle, hits: &[(f64, WeakHandle)]) {
+    w.groups = Default::default();
+    if !super::consume::present(pl) {
+        return;
+    }
+    let medicine=ev("gamedataItemType","Con_LongLasting");
+    let edible = ev("gamedataItemType", "Con_Edible");
+    let holds: Vec<(u64, i32)> = (0..2).filter_map(|side| super::consume::holding(pl, side)).collect();
+    for (ty, wk) in hits.iter().filter(|(ty, _)| *ty == edible || *ty == medicine) {
+        let d = wk.lock();
+        if d.is_null() {
+            continue;
+        }
+        let Some(id) = rt::call(&d, "GetID", &[]).map(|v| Id16::of(&Val::of(&v)).0) else { continue };
+        if *ty==medicine && super::consume::med_id(record_of(&id))==0 {continue}
+        let quantity=n(&d,"GetQuantity",&[]);
+        if quantity<=0.0 {continue}
+        let card = card_of(&mut w.cards, &id);
+        let Some(g) = group_kind(card.kind) else { continue };
+        let rec = record_of(&id);
+        match w.groups[g].iter_mut().find(|s| s.record == rec) {
+            Some(s) => s.quantity += quantity,
+            None => w.groups[g].push(Sub { id, record: rec, name: card.name, image: card.image, quantity, held: holds.iter().any(|h| h.0 == rec) }),
+        }
+    }
+    for g in w.groups.iter_mut() {
+        g.sort_by_key(|s| s.name.to_lowercase());
+    }
+    let Some(i) = SECTORS.iter().position(|s| s.kind == Kind::Misc("DPAD_UP")) else { return };
+    let Some(e) = w.slots.get_mut(i) else { return };
+    let at = usize::from(e.choices.first().is_some_and(|c| c.computer));
+    for g in [2usize, 1, 0] {
+        e.choices.insert(at, group_choice(g, &w.groups[g], holds.iter().any(|h| group_kind(h.1) == Some(g))));
+    }
+}
+/// WHL-04 (r120): a food or a drink chosen: into the hand that pointed when it can take it, else the other
+/// (consume::take; the same item already in a hand is put away instead). With neither hand free the weapons are put
+/// away first and the item taken once they are (`take_at`, as the cigarette's `smoke_at`).
+fn consume_take(w: &mut Wheel, pl: &Handle, id: [u64; 2]) -> bool {
+    let first = w.hand.unwrap_or_else(dominant) - 1;
+    let rec = record_of(&id);
+    if let Some(g) = w.cards.get(&rec).and_then(|c| group_kind(c.kind)) {
+        w.last[g] = Some(rec);
+    }
+    let held = (0..2).any(|side| super::consume::holding(pl, side).is_some_and(|h| h.0 == rec));
+    if !held && super::consume::free_hand(pl, first).is_none() && !in_hand(pl).is_empty() {
+        manipulation(pl, "UnequipAll");
+        w.take_at = Some((w.time, id, first));
+        cvr_host::vlog!("[menu-wheel] a food or drink chosen with no hand free: the weapons put away first (WHL-04)\n");
+        return true;
+    }
+    let done = super::consume::take(pl, id, first);
+    cvr_host::vlog!("[menu-wheel] a food or drink chosen on the second arc: taken or put away {done} (WHL-04)\n");
+    done
+}
+/// WHL-04 (r120): a disc of the second arc chosen.
+fn sub_apply(w: &mut Wheel, pl: &Handle, i: usize, c: usize, kk: usize) -> bool {
+    let id = w.slots.get(i).and_then(|e| e.choices.get(c)).and_then(|ch| group_of(&ch.key)).and_then(|g| w.groups[g].get(kk)).map(|s| s.id);
+    id.is_some_and(|id| consume_take(w, pl, id))
+}
+/// WHL-04 (r120): the food's or the drinks' own disc chosen: what of it is in a hand is put away; with none held, the
+/// item last taken of it (while V still has it), else its first, is taken.
+fn group_apply(w: &mut Wheel, pl: &Handle, g: usize) -> bool {
+    for side in 0..2 {
+        if super::consume::holding(pl, side).is_some_and(|h| group_kind(h.1) == Some(g)) {
+            super::consume::stow(pl, side);
+            return true;
+        }
+    }
+    let pick = w.groups[g].iter().find(|s| Some(s.record) == w.last[g]).or(w.groups[g].first()).map(|s| s.id);
+    pick.is_some_and(|id| consume_take(w, pl, id))
+}
+/// WHL-04 (r120): the second arc's middle: the angle of the first arc's disc it stands over.
+fn sub_centre(w: &Wheel, i: usize, c: usize) -> f64 {
+    let (n0, shift) = arc_of(&w.slots[i]);
+    choice_angle(i, n0, c) + shift
+}
+/// WHL-04 (r120): the second arc's group (0 the food, 1 the drinks) while it is open.
+fn sub_group(w: &Wheel) -> Option<(usize, usize, usize)> {
+    let (i, c) = w.sub.filter(|(i, _)| Some(*i) == w.arc)?;
+    let g = w.slots.get(i).and_then(|e| e.choices.get(c)).and_then(|ch| group_of(&ch.key))?;
+    Some((i, c, g))
+}
+/// WHL-04 (r120): the second arc: opened by the pointer on a food or drink disc with something in it; kept while the
+/// pointer is on its own discs or on no disc; changed or closed ARC_KEEP after the pointer came to another disc of
+/// the first arc (the way out to an outer disc crosses its neighbours); gone with the first arc.
+fn sub_tick(w: &mut Wheel, hover: Option<Hover>) {
+    if w.sub.is_some_and(|(i, _)| Some(i) != w.arc) {
+        (w.sub, w.sub_away) = (None, None);
+    }
+    let want = match hover {
+        Some(Hover::Sub(i, c, _)) => Some(Some((i, c))),
+        Some(Hover::Choice(i, c)) if Some(i) == w.arc => {
+            let full = w.slots.get(i).and_then(|e| e.choices.get(c)).and_then(|ch| group_of(&ch.key)).is_some_and(|g| !w.groups[g].is_empty());
+            Some(full.then_some((i, c)))
+        }
+        _ => None,
+    };
+    match want {
+        Some(to) if to != w.sub => {
+            let away = *w.sub_away.get_or_insert(w.time);
+            if w.sub.is_none() || w.time - away >= ARC_KEEP {
+                (w.sub, w.sub_away) = (to, None);
+            }
+        }
+        _ => w.sub_away = None,
+    }
+    if w.sub_shown != Some(w.sub) {
+        // the arcs are drawn again with the second one's change
+        w.arc_shown = None;
+        w.sub_shown = Some(w.sub);
+    }
+}
+/// WHL-04 (r120): a count on a small disc: `badge` at the disc's scale.
+fn sub_badge(parent: &Handle, cx: f64, cy: f64, value: f64, kk: f64) {
+    let s = super::menu_gpdata::fmt_g(value);
+    let (w, h) = ((28.0 + 13.0 * s.len() as f64) * kk, 34.0 * kk);
+    k::round_fill(parent, cx - w / 2.0, cy - h / 2.0, w, h, k::CYAN, 0.2, Some(12.0 * kk));
+    k::round_edge(parent, cx - w / 2.0, cy - h / 2.0, w, h, k::CYAN, 0.85, Some(12.0 * kk));
+    k::text(parent, cx - w / 2.0, cy - h / 2.0, w, h, &s, 24.0 * kk, k::WHITE, "center", false);
+}
+/// WHL-04 (r120): the second arc's discs, SUB_BATCH more of them a frame until all stand (dozens of foods drawn in
+/// one frame would be a hitch): each the first arc's disc at the size `sub_arc` gives, the item's own icon, its count
+/// when V has more than one, marked while it is the one in a hand.
+fn draw_subs(w: &mut Wheel) {
+    let Some((i, c, g)) = sub_group(w) else { return };
+    let (shown, step, radius) = con::sub_arc(w.groups[g].len());
+    let centre = sub_centre(w, i, c);
+    let Some(mut f) = w.frame.take() else { return };
+    let from = f.sub_cells.len();
+    if from < shown {
+        w.sub_radius = radius;
+        let (k0, kk) = (radius / R_CELL, radius / R_CHOICE);
+        for at in from..shown.min(from + SUB_BATCH) {
+            let s = w.groups[g][at].clone();
+            let (x, y) = pos(con::sub_angle(centre, shown, at, step), con::R_SUB);
+            let canvas = ink::canvas(&f.choice_layer, x - radius, y - radius, 2.0 * radius, 2.0 * radius);
+            art(&canvas, "disc_fill", 0.0, radius, radius, k::CYAN, 0.4, k0);
+            let glow = art(&canvas, "disc_fill", 0.0, radius, radius, k::YELLOW, 0.0, k0);
+            let edge = vec![art(&canvas, "disc_edge", 0.0, radius, radius, if s.held { k::YELLOW } else { k::CYAN }, if s.held { 0.9 } else { 0.6 }, k0)];
+            f.sub_cells.push(ChoiceCell { x, y, current: s.held, glow, edge });
+            picture(w, &canvas, icon_img(&s.image), radius, radius - 4.0 * kk, 84.0 * kk, 84.0 * kk, 1.0, k::WHITE);
+            if s.quantity > 1.0 {
+                sub_badge(&canvas, radius, 2.0 * radius - 4.0 * kk, s.quantity, kk);
+            }
+        }
+        w.hover_painted = false;
+    }
+    w.frame = Some(f);
+}
+/// WHL-04 (r120): the pointer on a disc of the second arc (its band lies outside the first arc's).
+fn sub_hit(w: &Wheel, a: f64, r: f64) -> Option<Hover> {
+    let (i, c, g) = sub_group(w)?;
+    con::sub_hit(sub_centre(w, i, c), w.groups[g].len(), a, r).map(|kk| Hover::Sub(i, c, kk))
 }
 
 // ---------------------------------------------------------------- applying
@@ -510,6 +820,40 @@ fn smoke(w: &mut Wheel, pl: &Handle) -> bool {
     }
     true
 }
+/// WHL-02 (r106): the computer chosen, as the hub entry's press does it (AnyVRComputerPress), its rule read again:
+/// allowed, the fact deceptious_idle set to 4 (the radial mod's index of the computer, its line 28; Computer
+/// Anywhere's scene then starts the computer); locked, nothing set, the game's own "action restricted" line. Nothing is
+/// put away first: with a weapon in hand the rule says no. Each choice is logged by the entry's own AnyVRLog (CET's
+/// gamelog.log), and with DEBUG in the port's log.
+/// WHL-03 (r107): allowed, the computer is first offered to AnywhereVRPatch.AnyVROpenComputer(game) (the hub patch's,
+/// ddvr16; it calls the Computer Anywhere VR patch's open path, ANY-05): true, it opened without the scene and no fact
+/// is set; false, or the function not in the game (the hub patch from before ddvr16, or unticked), WHL-02 as before.
+fn computer(pl: &Handle) -> bool {
+    let text = |name: &str| any_vr(name, true).map(|o| Val::of(&o).text()).unwrap_or_default();
+    let (facts, state) = (text("AnywhereVRPatch.AnyVRFacts"), text("AnywhereVRPatch.AnyVRState"));
+    let log = |line: String| {
+        let a = Arg::new(&line);
+        rt::global_call("AnywhereVRPatch.AnyVRLog", &[a.a()]);
+    };
+    if computer_allowed(pl) {
+        if any_vr_bool("AnywhereVRPatch.AnyVROpenComputer", true) {
+            log(format!("wheel: allowed, the computer opened without the scene, no fact set ({facts}; {state}) (WHL-03)"));
+            cvr_host::vlog!("[menu-wheel] the computer opened without the scene (WHL-03)\n");
+            return true;
+        }
+        let a = Arg::new("deceptious_idle");
+        rt::call(&super::game_system("GetQuestsSystem"), "SetFactStr", &[a.a(), A::N(4.0)]);
+        log(format!("wheel: allowed, deceptious_idle set to 4 ({facts}; {state}) (WHL-02)"));
+        cvr_host::vlog!("[menu-wheel] the computer chosen: deceptious_idle set to 4 ({facts}) (WHL-02)\n");
+        return true;
+    }
+    let n0 = ink::new("UIInGameNotificationEvent");
+    hset(&n0, "m_notificationType", ev("UIInGameNotificationType", "ActionRestriction"));
+    rt::call(&super::game_system("GetUISystem"), "QueueEvent", &[A::H(&n0)]);
+    log(format!("wheel: locked, nothing set ({facts}; {state}) (WHL-02)"));
+    cvr_host::vlog!("[menu-wheel] the computer chosen while locked: nothing set ({facts}; {state}) (WHL-02)\n");
+    false
+}
 fn consume(pl: &Handle) {
     let up = ev("EHotkey", "DPAD_UP");
     if static_gi("PlayerGameplayRestrictions", "IsHotkeyRestricted", &[A::N(up)]).is_some_and(|o| Val::of(&o).bool()) {
@@ -531,13 +875,22 @@ fn apply(w: &mut Wheel, hover: Option<Hover>) -> bool {
         Hover::Hub => return false,
         Hover::Cell(i) => (i, None),
         Hover::Choice(i, c) => (i, Some(c)),
+        // WHL-04 (r120): a food or a drink of the second arc
+        Hover::Sub(i, c, kk) => return sub_apply(w, &pl, i, c, kk),
     };
     let Some(e) = w.slots.get(index).cloned() else { return false };
     let s = &SECTORS[index];
     if let Kind::Misc(hk) = s.kind {
         let Some(c) = choice.and_then(|c| e.choices.get(c).cloned()) else { return false };
+        if c.computer {
+            return computer(&pl);
+        }
         if c.smoke {
             return smoke(w, &pl);
+        }
+        // WHL-04 (r120): the food's or the drinks' own disc
+        if let Some(g) = group_of(&c.key) {
+            return group_apply(w, &pl, g);
         }
         let consumable = hk == "DPAD_UP";
         let Some(it) = c.item.clone() else { return false };
@@ -645,6 +998,13 @@ fn release(w: &mut Wheel) {
         despawn(g);
     }
     w.choice_glass.clear();
+    // WHL-04 (r120): the second arc's glass, lists and cards
+    for g in w.sub_glass.iter_mut() {
+        despawn(g);
+    }
+    w.sub_glass.clear();
+    w.cards.clear();
+    (w.groups, w.sub, w.sub_shown, w.take_at) = (Default::default(), None, None, None);
     if let Some(c) = w.ctx.take() {
         idt::close(c);
     }
@@ -934,6 +1294,22 @@ fn fill_cells(w: &mut Wheel) {
     }
     w.frame = Some(f);
 }
+/// WHL-02 (r106): an arc's drawn count and its turn. With the computer at the arc's right end the other discs keep
+/// their places (the arc's middle turned half a step right) and none of them drops off (one disc more).
+/// WHL-04 (r120): the food's and the drinks' discs stand right of the cigarette too (with the computer, three discs
+/// there): one disc more and half a step more of the turn for each, so the cigarette and the healing items keep their
+/// places and none of them drops off.
+fn arc_of(e: &Entry) -> (usize, f64) {
+    let right = e.choices.iter().take(3).filter(|c| c.computer || group_of(&c.key).is_some()).count();
+    if right > 1 {
+        return (e.choices.len().min(MAX_CHOICES + right), -ARC_STEP / 2.0 * right as f64);
+    }
+    if e.choices.first().is_some_and(|c| c.computer) {
+        (e.choices.len().min(MAX_CHOICES + 1), -ARC_STEP / 2.0)
+    } else {
+        (e.choices.len().min(MAX_CHOICES), 0.0)
+    }
+}
 fn choice_angle(i: usize, n: usize, kk: usize) -> f64 {
     SECTORS[i].angle + (kk as f64 + 1.0 - (n as f64 + 1.0) / 2.0) * ARC_STEP
 }
@@ -941,22 +1317,32 @@ fn draw_choices(w: &mut Wheel, index: Option<usize>) {
     let Some(mut f) = w.frame.take() else { return };
     ink::remove_all(&f.choice_layer);
     f.choice_cells.clear();
+    // WHL-04 (r120): the second arc's discs are on the same layer: gone with it, drawn again by `draw_subs`
+    f.sub_cells.clear();
     if let Some(i) = index {
         let e = w.slots[i].clone();
-        let n0 = e.choices.len().min(MAX_CHOICES);
+        let (n0, shift) = arc_of(&e);
         let k0 = R_CHOICE / R_CELL;
         for kk in 0..n0 {
             let c = &e.choices[kk];
-            let (x, y) = pos(choice_angle(i, n0, kk), R_ARC);
+            let (x, y) = pos(choice_angle(i, n0, kk) + shift, R_ARC);
             let canvas = ink::canvas(&f.choice_layer, x - R_CHOICE, y - R_CHOICE, 2.0 * R_CHOICE, 2.0 * R_CHOICE);
             let current = (c.smoke && c.lit) || (!c.smoke && e.item.as_ref().is_some_and(|it| it.key == c.key));
             art(&canvas, "disc_fill", 0.0, R_CHOICE, R_CHOICE, quality_color(&c.quality).unwrap_or(k::CYAN), 0.4, k0);
             let glow = art(&canvas, "disc_fill", 0.0, R_CHOICE, R_CHOICE, k::YELLOW, 0.0, k0);
             let edge = vec![art(&canvas, "disc_edge", 0.0, R_CHOICE, R_CHOICE, if current { k::YELLOW } else { k::CYAN }, if current { 0.9 } else { 0.6 }, k0)];
             f.choice_cells.push(ChoiceCell { x, y, current, glow, edge });
-            picture(w, &canvas, icon_img(&c.image), R_CHOICE, R_CHOICE - 4.0, 84.0, 84.0, 1.0, k::WHITE);
+            picture(w, &canvas, icon_img(&c.image), R_CHOICE, R_CHOICE - 4.0, 84.0, 84.0, if c.locked { 0.3 } else { 1.0 }, k::WHITE);
             if c.quantity > 0.0 {
                 badge(&canvas, R_CHOICE, 2.0 * R_CHOICE - 4.0, c.quantity);
+            }
+        }
+        // WHL-04 (r120): the food's or the drinks' disc with one of its items in a hand is marked as the lit
+        // cigarette's is
+        for (kk, cell) in f.choice_cells.iter_mut().enumerate() {
+            if e.choices.get(kk).is_some_and(|c| c.lit && group_of(&c.key).is_some()) {
+                cell.current = true;
+                k::tint(&cell.edge, k::YELLOW, Some(0.9));
             }
         }
     }
@@ -971,16 +1357,20 @@ fn hit(w: &Wheel, x: f64, y: f64) -> Option<Hover> {
         return Some(Hover::Hub);
     }
     let a = dx.atan2(-dy).to_degrees().rem_euclid(360.0);
+    // WHL-04 (r120): the second arc first: it lies outside the first
+    if let Some(hv) = sub_hit(w, a, r) {
+        return Some(hv);
+    }
     if let Some(i) = w.arc {
         if r > R_CELLS + R_CELL {
-            let n0 = w.slots[i].choices.len().min(MAX_CHOICES);
-            if turn(SECTORS[i].angle, a).abs() <= (n0 as f64 + 1.0) / 2.0 * ARC_STEP {
+            let (n0, shift) = arc_of(&w.slots[i]);
+            if turn(SECTORS[i].angle + shift, a).abs() <= (n0 as f64 + 1.0) / 2.0 * ARC_STEP {
                 if r > R_ARC + R_CHOICE + 40.0 {
                     return None;
                 }
                 if r > R_ARC - R_CHOICE - 20.0 {
                     for kk in 0..n0 {
-                        if turn(choice_angle(i, n0, kk), a).abs() <= ARC_STEP / 2.0 {
+                        if turn(choice_angle(i, n0, kk) + shift, a).abs() <= ARC_STEP / 2.0 {
                             return Some(Hover::Choice(i, kk));
                         }
                     }
@@ -1043,7 +1433,8 @@ fn point(c: V3, r: V3, u: V3) -> Option<Point> {
         };
         if let Some((uu, vv)) = uv.filter(|(a, b)| (0.0..=1.0).contains(a) && (0.0..=1.0).contains(b)) {
             let (x, y) = (uu * CW, vv * CH);
-            if (x - CX).powi(2) + (y - CY).powi(2) < (R_ARC + R_CHOICE + 60.0).powi(2) {
+            // WHL-04 (r120): out to the second arc (was R_ARC + R_CHOICE + 60)
+            if (x - CX).powi(2) + (y - CY).powi(2) < POINT_MOST.powi(2) {
                 return Some(Point { hand, x, y, beam, origin: [f(origin[0]), f(origin[1]), f(origin[2])], at: [f(at[0]), f(at[1]), f(at[2])], length: f(ray[2]) });
             }
         }
@@ -1125,8 +1516,26 @@ fn paint_hover(w: &Wheel, hover: Option<Hover>) {
         ink::opacity(&cell.glow, if on { 0.5 } else { 0.0 });
         k::tint(&cell.edge, if on || cell.current { k::YELLOW } else { k::CYAN }, Some(if on { 1.0 } else if cell.current { 0.9 } else { 0.6 }));
     }
+    // WHL-04 (r120): the second arc's discs, and the first arc's disc they belong to while one of them is pointed at
+    for (kk, cell) in f.sub_cells.iter().enumerate() {
+        let on = matches!(hover, Some(Hover::Sub(_, _, s)) if s == kk);
+        ink::opacity(&cell.glow, if on { 0.5 } else { 0.0 });
+        k::tint(&cell.edge, if on || cell.current { k::YELLOW } else { k::CYAN }, Some(if on { 1.0 } else if cell.current { 0.9 } else { 0.6 }));
+    }
+    if let Some(Hover::Sub(_, c, _)) = hover {
+        if let Some(cell) = f.choice_cells.get(c) {
+            ink::opacity(&cell.glow, 0.25);
+        }
+    }
     let hub = hover == Some(Hover::Hub);
     match hover {
+        // WHL-04 (r120): a food or a drink of the second arc: its name, and its count or that it is the one in hand
+        Some(Hover::Sub(_, _, kk)) => {
+            let sub = sub_group(w).and_then(|(_, _, g)| w.groups[g].get(kk));
+            ink::set_text(&f.hub_name, &k::clip(&sub.map_or(String::new(), |s| s.name.clone()), 18));
+            ink::set_text(&f.hub_info, &sub.map_or(String::new(), |s| if s.held { loc::tr("В руке", "In hand") } else { format!("x{}", super::menu_gpdata::fmt_g(s.quantity)) }));
+            k::tint(&f.hub_mark, k::GREY, Some(0.0));
+        }
         Some(Hover::Cell(i)) | Some(Hover::Choice(i, _)) => {
             let e = &w.slots[i];
             let choice = if let Some(Hover::Choice(_, c)) = hover { e.choices.get(c) } else { None };
@@ -1137,6 +1546,14 @@ fn paint_hover(w: &Wheel, hover: Option<Hover>) {
                 kind.clear();
             }
             ink::set_text(&f.hub_info, &if e.blocked { loc::tr("Недоступно", "Unavailable") } else { kind });
+            // WHL-02 (r106): the computer's kind line: Unavailable while the hub entry's rule says no, else none
+            if let Some(pc) = choice.filter(|c| c.computer) {
+                ink::set_text(&f.hub_info, &if pc.locked { loc::tr("Недоступно", "Unavailable") } else { String::new() });
+            }
+            // WHL-04 (r120): the food's and the drinks' kind line: None with none of it, else none
+            if let Some(gc) = choice.filter(|c| group_of(&c.key).is_some()) {
+                ink::set_text(&f.hub_info, &if gc.locked { loc::tr("Нет", "None") } else { String::new() });
+            }
             k::tint(&f.hub_mark, k::GREY, Some(0.0));
         }
         _ => {
@@ -1227,6 +1644,9 @@ fn open(w: &mut Wheel, pl: &Handle, b: &(V3, [f64; 4])) -> bool {
     let mut ctx = w.ctx.take().expect("ctx");
     w.slots = gather(&mut ctx, pl, &hits);
     w.ctx = Some(ctx);
+    // WHL-04 (r120): the food and the drinks V has, and their two discs on the consumables' arc
+    consume_groups(w, pl, &hits);
+    (w.sub, w.sub_shown, w.sub_away) = (None, None, None);
     (w.open, w.hover, w.arc, w.arc_away, w.hand, w.filled) = (true, None, None, None, None, false);
     play("open");
     true
@@ -1245,6 +1665,11 @@ fn close(w: &mut Wheel, applied: bool) {
     for g in w.choice_glass.iter_mut() {
         show_glass(g, false, None);
     }
+    // WHL-04 (r120): the second arc's glass and the arc itself
+    for g in w.sub_glass.iter_mut() {
+        show_glass(g, false, None);
+    }
+    (w.sub, w.sub_away) = (None, None);
     if applied {
         play("click");
         haptic(w.hand);
@@ -1280,6 +1705,25 @@ fn place_glass(w: &mut Wheel, c: V3, r: V3, u: V3) {
             None => show_glass(&mut w.choice_glass[kk], false, None),
         }
     }
+    // WHL-04 (r120): the second arc's discs likewise, each on a glass of its own size
+    let subs: Vec<(f64, f64)> = w.frame.as_ref().map(|f| f.sub_cells.iter().map(|cc| (cc.x, cc.y)).collect()).unwrap_or_default();
+    let size = 2.0 * (w.sub_radius + 4.0) / PX;
+    for kk in 0..subs.len().max(w.sub_glass.len()) {
+        match subs.get(kk) {
+            Some(&(x, y)) => {
+                if w.sub_glass.len() <= kk {
+                    w.sub_glass.push(spawn(DISC_ENT, c, r, u));
+                }
+                let g = &mut w.sub_glass[kk];
+                if resolve(g, "display") {
+                    let at = add(add(add(c, mul(r, (x - CX) / PX)), mul(u, (CY - y) / PX)), mul(n0, -GLASS_BACK));
+                    place(g, at, r, u);
+                    show_glass(g, true, Some(size));
+                }
+            }
+            None => show_glass(&mut w.sub_glass[kk], false, None),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the frame
@@ -1309,6 +1753,15 @@ fn tick(w: &mut Wheel, menu_open: bool) {
             }
         } else if w.time - at0 > SMOKE_WAIT {
             w.smoke_at = None;
+        }
+    }
+    // WHL-04 (r120): a food or drink chosen with no hand free: taken once the weapons are put away
+    if let Some((at0, id, first)) = w.take_at {
+        if super::consume::free_hand(&pl, first).is_some() {
+            w.take_at = None;
+            super::consume::take(&pl, id, first);
+        } else if w.time - at0 > SMOKE_WAIT {
+            w.take_at = None;
         }
     }
     // The body's pose (the player's GetWorldPosition and GetWorldOrientation, two script calls) only on a frame that can
@@ -1413,12 +1866,16 @@ fn tick(w: &mut Wheel, menu_open: bool) {
             }
         }
     }
+    // WHL-04 (r120): the second arc over the food's or the drinks' disc
+    sub_tick(w, hover);
     if w.arc_shown != Some(w.arc) {
         let arc = w.arc;
         draw_choices(w, arc);
         w.arc_shown = Some(arc);
         w.hover_painted = false;
     }
+    // WHL-04 (r120): the second arc's discs, a few more a frame
+    draw_subs(w);
     if hover != w.hover || !w.hover_painted {
         paint_hover(w, hover);
         w.hover = hover;
@@ -1446,11 +1903,27 @@ pub(super) fn update(dt: f64, menu_open: bool) {
     w.time += dt;
     if player().is_null() {
         w.present = 0.0;
-        (w.hits, w.scan) = (None, None);
+        // WHL-04 (r120): the food's and the drinks' lists and cards go with the world they were read in
+        (w.groups, w.take_at, w.last, w.sub, w.sub_shown) = (Default::default(), None, [None; 3], None, None);
+        w.cards.clear();
+        // MEL-33 (r94): the items the wheel held (its cells' and the hotkey scan's item data) let go of without
+        // deleting what only the wheel still held: the world they came from is going or gone (the crash of Dec 3,
+        // 5:20 PM: an item from before a load, let go of at the next opening)
+        let old = (core::mem::take(&mut w.slots), w.hits.take(), w.scan.take());
+        let held = old.0.len() + old.1.as_ref().map_or(0, Vec::len);
+        // MEL-33 (r94): the context too (its manager, and any item it made after V's leave), within the same keeping
+        let ctx = w.ctx.take();
+        let had_ctx = ctx.is_some();
+        let ((), kept) = red4ext_abi::handle::keep_last_references(move || drop((old, ctx)));
+        if held > 0 || kept > 0 {
+            cvr_host::log!("[menu-wheel] the player is gone: {held} of the wheel's items let go of, {kept} kept, not deleted (MEL-33)\n");
+        }
         sp::native::<i32>("VRWeaponWheel", &[Value::Bool(false)]);
-        if w.screen.id.is_some() || w.ctx.is_some() || !w.slots.is_empty() || !w.fits.is_empty() || w.frame.is_some() {
+        // r102: 0.2.8.5 also resets on cells, fits or a frame left (the cells were taken above: held counts them)
+        if w.screen.id.is_some() || had_ctx || held > 0 || !w.fits.is_empty() || w.frame.is_some() {
             (w.screen, w.beam, w.glass) = (Surf::default(), Surf::default(), Surf::default());
             w.choice_glass.clear();
+            w.sub_glass.clear();
             w.slots.clear();
             w.fits.clear();
             w.ctx = None;
@@ -1461,6 +1934,31 @@ pub(super) fn update(dt: f64, menu_open: bool) {
     }
     w.present += dt;
     tick(w, menu_open);
+}
+/// MEL-33 (r94): the player leaves the world (a load): the wheel closed and the items it holds (its cells' item data,
+/// the hotkey scan's) let go of while that world still stands, not at the first opening after the load (gather's new
+/// cells replaced the old ones then: the crash of Dec 3, 5:20 PM). Its screen and context go as before, once the
+/// player is gone. How many cells it held.
+pub(super) fn session_end() -> usize {
+    let mut g = WHEEL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(w) = g.as_mut() else { return 0 };
+    if w.open {
+        close(w, false);
+        sp::native::<i32>("VRWeaponWheel", &[Value::Bool(false)]);
+    }
+    let old = (core::mem::take(&mut w.slots), w.hits.take(), w.scan.take());
+    // MEL-33 (r94): the context too, which keeps its own copy of every cell's item (item_kept's, by key) and the
+    // per-area caches: else its release at the first frame without a player was the items' last, after the leave
+    let ctx = w.ctx.take();
+    drop(g);
+    let n = old.0.len();
+    drop(old);
+    if let Some(ctx) = ctx {
+        let borrowed = ctx.borrowed();
+        drop(ctx);
+        cvr_host::log!("[menu-wheel] V leaves the world: the wheel's context let go of with the items it kept (the game's manager: {borrowed}) (MEL-33)\n");
+    }
+    n
 }
 /// Release every cached game handle (`Ctx`, `Item`, `Surf`, `Frame`, `HotkeyScan`, `RADIAL`) before world teardown
 /// so no `gameItemData` destructor runs after `gameStatsSystem` has cleared.

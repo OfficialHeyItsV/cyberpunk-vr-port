@@ -23,6 +23,17 @@ pub mod live_controls_block;
 pub mod live_controls_ui_state;
 pub mod settings_profile;
 pub mod haptic_route;
+// r59: the lines of vrport.ini no key of this build takes, written back at each save.
+pub mod kept_keys;
+// SCN-01: the scanner's eye-gaze keys.
+pub mod scanner_gaze;
+pub mod stick_dpad;
+pub mod revolver_flick;
+// MEL-01 (r71): physical melee force's switches, rules and last hit (F10 > Controls > PHYSICAL MELEE).
+pub mod melee_force;
+// MNT-01 and MNT-02 (r74): the Mantis Blades' length by the arm's reach, finger tracking on their hands (F10 > Controls >
+// MANTIS BLADES).
+pub mod mantis;
 pub mod wheel_range;
 pub mod updater;
 
@@ -51,9 +62,13 @@ pub unsafe extern "C" fn cvr_settings_parse_live_controls(path: *const c_char, v
     unsafe {
         let Some(mut file) = crt::File::open_shared(path) else { return false };
         let mut line = [0 as c_char; 128];
+        let mut kept = kept_keys::Read::new();
         while file.gets(&mut line) {
+            kept.before_line();
             live_controls::parse_line(line.as_ptr(), &mut *v, s);
+            kept.after_line(line.as_ptr());
         }
+        kept.finish();
     }
     true
 }

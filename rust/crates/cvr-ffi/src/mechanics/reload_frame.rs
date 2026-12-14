@@ -127,9 +127,15 @@ pub(super) struct HatchS {
     pub rest_time: f64,
     pub flick_samples: i32,
     pub flick_travel: f64,
+    /// RLD-10 (r64): the wrist roll about the bore that shuts the crane too (the old build's cylinderRollFlick).
+    pub roll_samples: i32,
+    pub roll_travel: f64,
+    pub roll_peak: f64,
     pub want_prev: Option<f64>,
     pub wrote: bool,
     pub write_slot: Option<i32>,
+    /// r45: the cover of several parts last driven, for reload_parts::hatch_home, which hands its parts back
+    pub hc: Option<&'static J>,
 }
 #[derive(Default)]
 pub(super) struct HamS {
@@ -137,6 +143,8 @@ pub(super) struct HamS {
     pub fall: Option<f64>,
     pub fin: bool,
     pub fired: bool,
+    /// our r44: the hand the thumb's or the trigger finger's pose was laid on (drop_poses)
+    pub hand: Option<usize>,
     pub key: Option<String>,
     pub last: Option<i32>,
     pub p: f64,
@@ -178,6 +186,11 @@ pub(super) struct Glide {
     pub from: V3,
     pub from_q: Q,
     pub dur: f64,
+    /// r45: how long it takes, on a gun with no `selfSeat.time` of its own (reload_mag glide_t)
+    pub time: Option<f64>,
+    /// r45: drawn on this hand's carrier, the one the gun hangs on (reload_mag, the click)
+    pub side: Option<usize>,
+    /// the port's (0.2.8.5): the hand that brought it, for the magazine palmed beside it and the wrist's ease
     pub hand: Option<usize>,
 }
 /// A hand's hold on a magazine in its well: the hand's place along the well less the magazine's depth when it took
@@ -411,6 +424,10 @@ pub(super) struct MagS {
     pub stage_key: Option<String>,
     pub stage_pose: Option<super::reload_data::Pose>,
     pub turn_on: bool,
+    /// r45: the last stretch into the gun is travelled (Tune::glide, mag.glide, no eject) ...
+    pub glide_on: bool,
+    /// ...and drawn on the gun hand's carrier
+    pub on_gun: bool,
     pub well: Option<Well>,
     /// Smooth wrist release ease after locking or Stage 3->4 exit.
     pub unpin_ease: Option<UnpinEase>,
@@ -496,6 +513,8 @@ pub(super) fn mag_home(s: &mut State) {
     (mg.drop_c, mg.drop_w, mg.drop_rest, mg.drop_hits, mg.hold) = (None, None, None, 0, None);
     // the loose magazine's entity is gone, its rounds with it
     (mg.drop_touch, mg.drop_rounds, mg.take_from) = (None, None, None);
+    // r45: ...and a cover of several parts is handed back part by part first (hatch_home)
+    super::reload_parts::hatch_home(s);
     let h = &mut s.frame.hatch;
     (h.p, h.wrote, h.pw, h.want_prev) = (0.0, false, Vec::new(), None);
     if had_seated {
@@ -528,6 +547,7 @@ pub(super) fn mag_home(s: &mut State) {
     (h.open, h.btn_prev, h.open_t) = (false, false, 0.0);
     (h.rest, h.rest_candidate, h.rest_time) = (None, None, 0.0);
     (h.flick_travel, h.flick_samples) = (0.0, 0);
+    (h.roll_travel, h.roll_samples) = (0.0, 0);
 }
 /// The game's own reload is running (the PSM's weapon state of the support hand reads Reload).
 pub(super) fn game_reloading() -> bool {
@@ -567,6 +587,36 @@ pub(super) fn ours_active(s: &State) -> bool {
         || sl.fired
         || sl.cycle_held
         || super::reload_shotgun::active(s)
+}
+/// M.dropPoses: EVERY FINGER POSE THIS MODULE LAID, TAKEN OFF (our r44, 2026-11-24).
+///
+/// A pose is cleared by the block that laid it, on the frame that block sees its own condition end -- and a block only
+/// runs for a gun that has its part. Swapped quickly, one gun becomes the next with no frame in between that has no
+/// weapon, so the block is simply not run again and its pose stays on the hand at full strength: the Overture's open
+/// "roll the cylinder" hand on a rifle, a thumb half way to a slide release. Seen as the hand that holds the gun with
+/// its fingers straight out, since our r43 (cvr-rig vrik/weapon_grip.rs) gives that hand back whatever the layers before
+/// the gloves left on it.
+///
+/// So the poses belong to ONE weapon in ONE pair of hands: this is called when the weapon is another one, when there is
+/// none, when the hands change roles, and when the game's own reload takes the gun. It clears only hands this module
+/// posed -- the belt's grenade wears the same natives on a hand of its own choosing.
+fn drop_poses(s: &mut State) {
+    fade_reset(s);
+    if s.press.on {
+        if let Some(h) = s.press.hand {
+            clear_grip(h);
+        }
+    }
+    s.press = Press { t: -1.0, hand: None, on: false, kind: PressKind::None };
+    if s.frame.ham.key.is_some() || s.frame.ham.fin {
+        if let Some(h) = s.frame.ham.hand {
+            clear_grip(h);
+        }
+    }
+    let hm = &mut s.frame.ham;
+    (hm.key, hm.fin, hm.seq, hm.hand) = (None, false, None, None);
+    s.frame.spin.faded = false;
+    s.frame.mag.slide_has_pose = false;
 }
 /// yieldAll: everything of ours let go; the game's reload has the weapon.
 pub(super) fn yield_all(s: &mut State, weapon: &Handle) {
@@ -611,6 +661,7 @@ pub(super) fn yield_all(s: &mut State, weapon: &Handle) {
     fade_reset(s);
     clear_press(s);
     pull_in_reset(s);
+    drop_poses(s); // our r44: the hammer's thumb and the trigger finger as well
     for h in 0..2 {
         stop_rot(h, 0, [0.0, 0.0, 0.0, 1.0]);
         stop_model(h, false, [0.0; 3]);
@@ -655,29 +706,50 @@ pub(super) fn game_reload(s: &mut State, weapon: &Handle) -> bool {
     cvr_host::log!("[Reload] game reload: our interaction cancelled, the reload is the game's (from Rust)\n");
     true
 }
-/// cylinderLateralFlick (main's 60ad61ac9): a crane shut by a lateral swing of the tracked hand -- turning the gun to
-/// look into the chambers and bringing it upright is not a closing gesture. At least two samples in one direction and
-/// 2.5 cm of travel at the swing's speed: a single tracking spike cannot close it.
+/// cylinderLateralFlick: a crane shut by a sideways snap of the tracked hand across the bore.
 pub(super) fn cylinder_lateral_flick(h: &mut HatchS, v: Option<[f32; 4]>, a: V3, dt: f64, threshold: f64) -> bool {
+    (h.flick_travel, h.flick_samples) = (0.0, 0);
     let Some(v) = v.filter(|v| v[3] > 0.5 && dt.is_finite() && dt > 0.0 && dt <= 0.10) else {
-        (h.flick_travel, h.flick_samples) = (0.0, 0);
         return false;
     };
     let rate = f64::from(v[0]) * a[0] + f64::from(v[1]) * a[1] + f64::from(v[2]) * a[2];
     let speed = rate.abs();
-    if !speed.is_finite() || speed < threshold {
-        (h.flick_travel, h.flick_samples) = (0.0, 0);
+    if !speed.is_finite() {
         return false;
     }
     h.lat = Some(h.lat.unwrap_or(0.0).max(speed));
-    let mut travel = h.flick_travel;
-    if travel * rate < 0.0 {
-        travel = 0.0;
-        h.flick_samples = 0;
+    speed >= threshold
+}
+/// RLD-10 (r64): cylinderRollFlick, the old build's second way: "Wrist roll can close a cylinder without translating
+/// the controller." `w` is the hand's angular velocity in the model's axes (VRHandMotion with true, rad/s), `a` the
+/// bore. A deliberate, sustained roll about the bore, not ordinary aiming yaw or pitch: at least `min_rate` (250 deg/s,
+/// divided by the sensitivity) for two samples or more, one way round, and `min_turn` (20 degrees) of turn at speed, so
+/// a single tracking jitter cannot close it.
+pub(super) fn cylinder_roll_flick(h: &mut HatchS, w: Option<[f32; 4]>, a: V3, dt: f64, min_rate: f64, min_turn: f64) -> bool {
+    let Some(w) = w.filter(|w| w[3] > 0.5 && dt.is_finite() && dt > 0.0 && dt <= 0.10) else {
+        (h.roll_travel, h.roll_samples) = (0.0, 0);
+        return false;
+    };
+    let rate = f64::from(w[0]) * a[0] + f64::from(w[1]) * a[1] + f64::from(w[2]) * a[2];
+    let speed = rate.abs();
+    if !speed.is_finite() {
+        (h.roll_travel, h.roll_samples) = (0.0, 0);
+        return false;
     }
-    h.flick_travel = travel + rate * dt;
-    h.flick_samples += 1;
-    h.flick_samples >= 2 && h.flick_travel.abs() >= 0.025
+    h.roll_peak = h.roll_peak.max(speed.to_degrees());
+    if speed < min_rate {
+        (h.roll_travel, h.roll_samples) = (0.0, 0);
+        return false;
+    }
+    let roll = rate * dt;
+    let mut travel = h.roll_travel;
+    if travel * roll < 0.0 {
+        travel = 0.0;
+        h.roll_samples = 0;
+    }
+    h.roll_travel = travel + roll;
+    h.roll_samples += 1;
+    h.roll_samples >= 2 && h.roll_travel.abs() >= min_turn
 }
 /// captureCraneRest: the crane bone's own rest pose, once it has been still for 0.15 s.
 pub(super) fn capture_crane_rest(h: &mut HatchS, hc: &J, dt: f64) {
@@ -1613,6 +1685,10 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
         if s.frame.mag.state != "in" || s.frame.mag.ent_id.is_some() {
             mag_home(s);
         }
+        // r45: ...and no cover of several parts left on its way shut over a magazine that is home (hatch_home)
+        if s.frame.hatch.hc.is_some() {
+            super::reload_parts::hatch_home(s);
+        }
         if s.frame.slide.grabbed || s.fade.hand.is_some() || s.frame.mag.unpin_ease.is_some() || s.frame.mag.in_well {
             rig_write_clear();
             (s.frame.slide.grabbed, s.frame.slide.hand, s.frame.slide.grab_with, s.frame.slide.lt_near) = (false, None, None, false);
@@ -1626,6 +1702,9 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
                 cvr_rig::vrik::arm::set_rel_stop(h, None);
             }
         }
+        // our r44: no weapon in the hand is no finger pose of ours on either hand (drop_poses), grabbed or not
+        s.pose_key = None;
+        drop_poses(s);
         super::reload_shotgun::lost(s);
         s.frame.slide.preview_hand = None;
         cvr_rig::vrik::physhands::body::set_slide_preview(0, false);
@@ -1633,6 +1712,14 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
         s.exit_at = "noholder";
         return;
     };
+    // our r44: ANOTHER WEAPON IS ANOTHER SET OF POSES (drop_poses). Asked before the config, so that it holds for a gun
+    // this module has no config for as well: that gun runs none of the blocks that would clear the last one's.
+    if let Some(pk) = super::belt::entity_hash(weapon) {
+        if s.pose_key != Some(pk) {
+            s.pose_key = Some(pk);
+            drop_poses(s);
+        }
+    }
     let cfg = cfg_for(s, weapon);
     if cfg.is_none_or(|c| !c.g("shotgun").present()) {
         super::reload_shotgun::lost(s);
@@ -1640,6 +1727,15 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
     let alt = cfg.and_then(|c| c.g("mag").fo("holdAlt")).filter(|_| s.frame.mag.state != "in");
     th_mask(s, alt.map_or(0, |a| 2f64.powf(a + 1.0).floor() as i32));
     let Some(cfg) = cfg else {
+        // r45: A GUN THIS MODULE HAS NO CONFIG FOR IS STILL ANOTHER GUN. Swapped to with a magazine in the hand or on its
+        // way into the well, the last gun's leftovers used to stay where they were until a gun WITH a config was drawn:
+        // this return comes before the mag_home a change of weapon gets further down.
+        if s.frame.mag.state != "in" || s.frame.mag.ent_id.is_some() {
+            mag_home(s);
+        }
+        if s.frame.hatch.hc.is_some() {
+            super::reload_parts::hatch_home(s); // ...nor its cover on the way shut over a magazine that is home
+        }
         s.frame.slide.preview_hand = None;
         cvr_rig::vrik::physhands::body::set_slide_preview(0, false);
         cvr_rig::vrik::physhands::body::set_slide_preview(1, false);
@@ -1651,6 +1747,11 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
         new_weapon(s, cfg, wkey);
     }
     let flight_holder = super::gun_flight::grip_held_by().is_some();
+    // our r44 (drop_poses) with the port's grip-held gun (0.2.8.5): caught by the other hand, the hands change roles
+    // at once, and nothing laid on either under the old roles stands
+    if (flight_holder || s.was_flight_holder) && s.holder_ok.is_some_and(|h| h != holder) {
+        drop_poses(s);
+    }
     if flight_holder {
         // gun_flight explicitly owns which hand holds the grip (e.g. caught by the left hand out of a twirl):
         // do not debounce against the pre-flight holder, or the catching hand looks like the free hand for 0.25 s.
@@ -1663,6 +1764,11 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
             (s.holder_seen, s.holder_for) = (Some(holder), 0.0);
         } else {
             s.holder_for += dt;
+        }
+        // our r44: the hands changed roles, and stayed changed for that quarter of a second: nothing laid on either
+        // under the old roles stands (drop_poses). The blocks below lay their poses again, on the right hand this time.
+        if s.holder_ok.is_some() && s.holder_for >= 0.25 && Some(holder) != s.holder_ok {
+            drop_poses(s);
         }
         if s.holder_ok.is_none() || (s.holder_for >= 0.25 && Some(holder) != s.holder_ok) {
             s.holder_ok = Some(holder);
@@ -1898,13 +2004,13 @@ fn slide_lock(s: &mut State, c: &Ctx) {
             if has_pistol_slide_stop_anim(c.cfg, sc) {
                 // Spring-slide pistol: play the holding-hand thumb reach+press animation first; the slide
                 // stays physically locked until the thumb drives the slide-stop lever down (~80 ms).
-                cvr_host::log!("[SlideLock] R3 release anim=true ({wid})\n");
+                cvr_host::vlog!("[SlideLock] R3 release anim=true ({wid})\n");
                 s.frame.slide.release_pending = true;
                 trigger_press(s, c.holder, PressKind::SlideRelease);
             } else {
                 // Rifles, SMGs, revolvers, and non-spring-slide weapons: release bolt/slider directly
                 // without playing the pistol thumb animation or palm cant.
-                cvr_host::log!("[SlideLock] R3 release anim=false ({wid})\n");
+                cvr_host::vlog!("[SlideLock] R3 release anim=false ({wid})\n");
                 execute_slide_release(s, c);
             }
         }

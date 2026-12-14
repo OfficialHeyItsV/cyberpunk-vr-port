@@ -7,16 +7,18 @@
 //! asymmetric headset ~12 % of the width towards the nose and ~9 % of the height above the image centre on a Quest 3)
 //! -- plus the user's offset. Its crop is chosen so that its origin and size land on whole output pixels: the centre's
 //! own DLSS output is then copied into the eye image pixel for pixel, never resampled.
+//! FOV-01 part b (ours): the far periphery's scale per mode, the rings' zones and the centre moved with the eyes.
 use core::ffi::{c_char, c_void};
 use std::sync::Mutex;
 
 use cvr_crt::{cpp_clamp, format, lroundf, ptr, scan, Arg};
+use cvr_gpu::foveated_gpu::{Region as GpuRegion, Zone};
 
 /// cvr::foveated::Settings.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
-    /// Off, Quality, Balanced, Performance.
+    /// Off, Quality, Balanced, Performance, Ultra performance, Extreme (peripheral_scale).
     pub mode: i32,
     pub width_percent: f32,
     pub height_percent: f32,
@@ -80,9 +82,10 @@ pub struct Region {
     pub source_y: u32,
 }
 
-/// Normalize: the mode 0..3, the centre 20..100% (non-finite: the defaults), its offset within the view.
+/// Normalize: the mode 0..5, the centre 20..100% (non-finite: the defaults), its offset within the view.
 pub fn normalize(mut v: Settings) -> Settings {
-    v.mode = v.mode.clamp(0, 3);
+    // FOV keys: 4 (Ultra performance) and 5 (Extreme) are kept as set (FOV-01 part b: a third and a quarter).
+    v.mode = v.mode.clamp(0, 5);
     v.width_percent = if v.width_percent.is_finite() { cpp_clamp(v.width_percent, 20.0, 100.0) } else { DEFAULTS.width_percent };
     v.height_percent = if v.height_percent.is_finite() { cpp_clamp(v.height_percent, 20.0, 100.0) } else { DEFAULTS.height_percent };
     let range = OFFSET_RANGE;
@@ -311,6 +314,10 @@ pub unsafe fn parse_setting(line: *const c_char, v: &mut Settings) -> bool {
             v.show_boundary = number != 0;
             return true;
         }
+        // FOV keys: the members 0.2.5.9's Settings has no room for, applied as read.
+        if parse_extra(line) {
+            return true;
+        }
     }
     false
 }
@@ -329,6 +336,293 @@ pub fn settings_text(v: Settings) -> std::ffi::CString {
             Arg::F(v.offset_y_percent as f64),
         ],
     )
+}
+
+// ---- FOV keys: our keys beside 0.2.5.9's Settings (its size is fixed by the C++ half's static_assert)
+
+/// The keys the Settings struct has no room for, kept in Rust beside it and in the panel's snapshot (its last
+/// members): eye tracking's (FOV-01 part a) and the zones' (part b: the round centre, the rings).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extras {
+    /// xr_foveated_gaze: the first follow setting (FOV-01 part a), kept in the ini and the snapshot; on 0.2.7 the
+    /// centre follows the eyes with Region tracking (xr_eye_tracked_foveation) instead.
+    pub gaze_follow: i32,
+    /// xr_foveated_round (part b): the centre blended in as a circle.
+    pub round_center: i32,
+    /// xr_foveated_zones (part b): 2..4 (3 and 4 add rings).
+    pub zones: i32,
+    /// xr_foveated_ring1_size / _ring2_size (part b): each ring's diameter, percent of the view.
+    pub ring_size_percent: [f32; 2],
+    /// xr_foveated_ring1_scale / _ring2_scale (part b): each ring's resolution, percent.
+    pub ring_scale_percent: [f32; 2],
+    /// xr_eye_gaze_offset_x / _y: the eye-tracking offset, degrees (yaw right, pitch up).
+    pub gaze_offset_deg: [f32; 2],
+    /// xr_foveated_gaze_offset_x / _y: the first version's offsets, percent of the eye image (+y down), converted to
+    /// degrees once an eye image is known.
+    pub gaze_offset_percent: [f32; 2],
+}
+const _: () = assert!(core::mem::size_of::<Extras>() == 44);
+pub const EXTRAS_DEFAULTS: Extras = Extras {
+    gaze_follow: 0,
+    round_center: 1,
+    zones: 2,
+    ring_size_percent: [80.0, 92.0],
+    ring_scale_percent: [75.0, 50.0],
+    gaze_offset_deg: [0.0; 2],
+    gaze_offset_percent: [0.0; 2],
+};
+/// NormalizeExtras (the old Normalize's part): the zones 2..4, each ring at least 5 % wider than the zone inside it
+/// (the centre's smaller side first) within 20..100, the rings' resolution 20..100, the offsets within 15 degrees and
+/// 25 %.
+pub fn normalize_extras(mut e: Extras, s: Settings) -> Extras {
+    let s = normalize(s);
+    let finite = |x: f32, fallback: f32| if x.is_finite() { x } else { fallback };
+    e.gaze_follow = (e.gaze_follow != 0) as i32;
+    e.round_center = (e.round_center != 0) as i32;
+    e.zones = e.zones.clamp(2, 4);
+    let mut inside = s.width_percent.min(s.height_percent);
+    for i in 0..2 {
+        let size = finite(e.ring_size_percent[i], EXTRAS_DEFAULTS.ring_size_percent[i]);
+        e.ring_size_percent[i] = cpp_clamp(size.max(inside + 5.0), 20.0, 100.0);
+        inside = e.ring_size_percent[i];
+        e.ring_scale_percent[i] = cpp_clamp(finite(e.ring_scale_percent[i], EXTRAS_DEFAULTS.ring_scale_percent[i]), 20.0, 100.0);
+    }
+    for i in 0..2 {
+        e.gaze_offset_deg[i] = cpp_clamp(finite(e.gaze_offset_deg[i], 0.0), -15.0, 15.0);
+        e.gaze_offset_percent[i] = cpp_clamp(finite(e.gaze_offset_percent[i], 0.0), -25.0, 25.0);
+    }
+    e
+}
+static EXTRAS: Mutex<Extras> = Mutex::new(EXTRAS_DEFAULTS);
+fn extras_lock() -> std::sync::MutexGuard<'static, Extras> {
+    EXTRAS.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// The keys in effect.
+pub fn extras() -> Extras {
+    *extras_lock()
+}
+/// Set from the panel's snapshot (normalized against the centre requested).
+pub fn set_extras(e: Extras) {
+    let s = delay().requested;
+    *extras_lock() = normalize_extras(e, s);
+}
+/// One of our keys, as `sscanf_s` reads it, into the keys in effect (the ini's poll applies what it reads).
+///
+/// # Safety
+/// `line` is a C string.
+unsafe fn parse_extra(line: *const c_char) -> bool {
+    let (mut number, mut amount) = (0i32, 0f32);
+    let mut guard = extras_lock();
+    let e = &mut *guard;
+    // SAFETY: the caller's line; each field converted into its own type.
+    unsafe {
+        let int_keys: [(&core::ffi::CStr, &mut i32); 3] = [
+            (c"xr_foveated_gaze = %d", &mut e.gaze_follow),
+            (c"xr_foveated_round = %d", &mut e.round_center),
+            (c"xr_foveated_zones = %d", &mut e.zones),
+        ];
+        for (format, field) in int_keys {
+            if scan(line, format, &[ptr(&mut number)]) == 1 {
+                *field = number;
+                return true;
+            }
+        }
+        let [size1, size2] = &mut e.ring_size_percent;
+        let [scale1, scale2] = &mut e.ring_scale_percent;
+        let [deg_x, deg_y] = &mut e.gaze_offset_deg;
+        let [pct_x, pct_y] = &mut e.gaze_offset_percent;
+        let float_keys: [(&core::ffi::CStr, &mut f32); 8] = [
+            (c"xr_foveated_ring1_size = %f", size1),
+            (c"xr_foveated_ring1_scale = %f", scale1),
+            (c"xr_foveated_ring2_size = %f", size2),
+            (c"xr_foveated_ring2_scale = %f", scale2),
+            (c"xr_eye_gaze_offset_x = %f", deg_x),
+            (c"xr_eye_gaze_offset_y = %f", deg_y),
+            (c"xr_foveated_gaze_offset_x = %f", pct_x),
+            (c"xr_foveated_gaze_offset_y = %f", pct_y),
+        ];
+        for (format, field) in float_keys {
+            if scan(line, format, &[ptr(&mut amount)]) == 1 {
+                *field = amount;
+                return true;
+            }
+        }
+    }
+    false
+}
+/// FOV-01 part b: the keys whose change needs a rebuild (the zones, the rings' sizes and resolutions; the old
+/// SameReconstruction's part), applied as the settings are: a second after their last change and never while the
+/// panel is being edited. The rest of the keys apply at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zones {
+    pub zones: i32,
+    pub ring_size_percent: [f32; 2],
+    pub ring_scale_percent: [f32; 2],
+}
+impl Zones {
+    pub fn of(e: &Extras) -> Zones {
+        Zones { zones: e.zones, ring_size_percent: e.ring_size_percent, ring_scale_percent: e.ring_scale_percent }
+    }
+    /// The zones over the other keys of `e`, normalized against the centre of `s`.
+    pub fn in_extras(self, e: Extras, s: Settings) -> Extras {
+        normalize_extras(
+            Extras { zones: self.zones, ring_size_percent: self.ring_size_percent, ring_scale_percent: self.ring_scale_percent, ..e },
+            s,
+        )
+    }
+}
+/// SettingsDelay's rule for the zones.
+#[derive(Clone, Copy, Debug)]
+pub struct ZonesDelay {
+    pub requested: Zones,
+    pub applied: Zones,
+    pub apply_after: u64,
+    pub editing: bool,
+}
+impl ZonesDelay {
+    pub const NEW: ZonesDelay = ZonesDelay {
+        requested: Zones { zones: EXTRAS_DEFAULTS.zones, ring_size_percent: EXTRAS_DEFAULTS.ring_size_percent, ring_scale_percent: EXTRAS_DEFAULTS.ring_scale_percent },
+        applied: Zones { zones: EXTRAS_DEFAULTS.zones, ring_size_percent: EXTRAS_DEFAULTS.ring_size_percent, ring_scale_percent: EXTRAS_DEFAULTS.ring_scale_percent },
+        apply_after: 0,
+        editing: false,
+    };
+    /// The zones asked for now: a change waits a second; with foveation off they apply at once.
+    pub fn update(&mut self, wanted: Zones, on: bool, now: u64) {
+        if wanted != self.requested {
+            self.requested = wanted;
+            self.apply_after = now + 1000;
+        }
+        if !on || (!self.editing && now >= self.apply_after) {
+            self.applied = self.requested;
+        }
+    }
+    pub fn set_editing(&mut self, active: bool, now: u64) {
+        if active || self.editing {
+            self.apply_after = now + 1000;
+        }
+        self.editing = active;
+    }
+}
+static ZONES_DELAY: Mutex<ZonesDelay> = Mutex::new(ZonesDelay::NEW);
+fn zones_delay() -> std::sync::MutexGuard<'static, ZonesDelay> {
+    ZONES_DELAY.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// The zones the passes are built with now.
+pub fn applied_zones() -> Zones {
+    zones_delay().applied
+}
+/// The keys in effect with the zones applied, normalized against `s` (the settings applied): what the passes and VRS's
+/// follow mode draw.
+pub fn applied_extras(s: Settings) -> Extras {
+    applied_zones().in_extras(extras(), s)
+}
+
+/// PeripheralScale: the far periphery's share of the render resolution for a mode -- Off and Quality 1, Balanced 0.75,
+/// Performance 0.5, Ultra performance a third, Extreme a quarter.
+pub fn peripheral_scale(mode: i32) -> f32 {
+    const SCALES: [f32; 6] = [1.0, 1.0, 0.75, 0.5, 1.0 / 3.0, 0.25];
+    SCALES[mode.clamp(0, 5) as usize]
+}
+/// RingZone: ring `ring` (0 inner, 1 outer) round the focus (render pixels) -- the square on the eye image bounding its
+/// circle (the diameter a share of each axis), clamped inside the image, reconstructed at the ring's resolution
+/// (DLAA: input = output), and the rectangle of the output it covers; disabled when the settings have no such ring.
+#[allow(clippy::too_many_arguments)]
+pub fn ring_zone(settings: Settings, zones: Zones, ring: usize, focus_x: f32, focus_y: f32, render_w: u32, render_h: u32, output_w: u32, output_h: u32) -> Zone {
+    let s = normalize(settings);
+    let e = zones.in_extras(EXTRAS_DEFAULTS, s);
+    let mut z = Zone::default();
+    if ring >= 2 || ring as i32 >= e.zones - 2 || render_w == 0 || render_h == 0 || output_w == 0 || output_h == 0 {
+        return z;
+    }
+    if !focus_x.is_finite() || !focus_y.is_finite() {
+        return z;
+    }
+    let percent = e.ring_size_percent[ring];
+    z.crop_w = (lroundf(render_w as f32 * percent / 100.0).max(0) as u32).max(32).min(render_w);
+    z.crop_h = (lroundf(render_h as f32 * percent / 100.0).max(0) as u32).max(32).min(render_h);
+    let origin = |focus: f32, size: u32, full: u32| (i64::from(lroundf(focus - size as f32 * 0.5))).clamp(0, i64::from(full - size)) as u32;
+    z.crop_x = origin(focus_x, z.crop_w, render_w);
+    z.crop_y = origin(focus_y, z.crop_h, render_h);
+    let scale = e.ring_scale_percent[ring] / 100.0;
+    z.dlss.input_w = (lroundf(z.crop_w as f32 * scale).max(0) as u32).max(32);
+    z.dlss.width = z.dlss.input_w;
+    z.dlss.input_h = (lroundf(z.crop_h as f32 * scale).max(0) as u32).max(32);
+    z.dlss.height = z.dlss.input_h;
+    z.out_w = output_w.min((f64::from(z.crop_w) * f64::from(output_w) / f64::from(render_w)).ceil() as u32);
+    z.out_h = output_h.min((f64::from(z.crop_h) * f64::from(output_h) / f64::from(render_h)).ceil() as u32);
+    z.out_x = ((f64::from(z.crop_x) * f64::from(output_w) / f64::from(render_w)) as u32).min(output_w - z.out_w);
+    z.out_y = ((f64::from(z.crop_y) * f64::from(output_h) / f64::from(render_h)) as u32).min(output_h - z.out_h);
+    z.enabled = true;
+    z
+}
+/// MoveRegion: the same region with its crop origin moved to `source_x`, `source_y` on the render grid (clamped inside
+/// it); the output rectangle follows, kept inside the output after the rounding. The size is unchanged, so the private
+/// NGX features and textures stay valid. r72 (0.2.6): the origin is taken within three render pixels of the one asked
+/// for where its image lands on a whole output pixel (aligned_origin), because 0.2.6's Composite copies the centre's
+/// output into the eye image pixel for pixel from the region's output origin.
+pub fn move_region(mut r: GpuRegion, source_x: u32, source_y: u32, render_w: u32, render_h: u32, output_w: u32, output_h: u32) -> GpuRegion {
+    if render_w == 0 || render_h == 0 || output_w == 0 || output_h == 0 || r.input_w > render_w || r.input_h > render_h {
+        return r;
+    }
+    let (scale_x, scale_y) = (f64::from(output_w) / f64::from(render_w), f64::from(output_h) / f64::from(render_h));
+    r.source_x = aligned_origin(source_x.min(render_w - r.input_w), render_w - r.input_w, scale_x);
+    r.source_y = aligned_origin(source_y.min(render_h - r.input_h), render_h - r.input_h, scale_y);
+    r.x = (f64::from(r.source_x) * scale_x).round() as u32;
+    r.y = (f64::from(r.source_y) * scale_y).round() as u32;
+    if r.width <= output_w && r.x > output_w - r.width {
+        r.x = output_w - r.width;
+    }
+    if r.height <= output_h && r.y > output_h - r.height {
+        r.y = output_h - r.height;
+    }
+    r
+}
+/// The origin within three render pixels of `wanted` (and within 0..=`last`) whose image at `scale` output pixels per
+/// render pixel is nearest a whole output pixel; the nearer to `wanted` of two as good.
+pub fn aligned_origin(wanted: u32, last: u32, scale: f64) -> u32 {
+    let off_grid = |v: f64| (v - v.round()).abs();
+    let mut best = (f64::MAX, wanted.min(last));
+    for d in -3i64..=3 {
+        let candidate = i64::from(wanted) + d;
+        if candidate < 0 || candidate > i64::from(last) {
+            continue;
+        }
+        let cost = off_grid(candidate as f64 * scale) + d.unsigned_abs() as f64 * 1e-3;
+        if cost < best.0 {
+            best = (cost, candidate as u32);
+        }
+    }
+    best.1
+}
+
+/// Our keys' text, after the stock ones and in the old file's order.
+pub fn extras_text(e: Extras, s: Settings) -> std::ffi::CString {
+    let e = normalize_extras(e, s);
+    format(
+        c"xr_foveated_gaze=%d\nxr_foveated_round=%d\nxr_foveated_zones=%d\nxr_foveated_ring1_size=%.2f\nxr_foveated_ring1_scale=%.2f\nxr_foveated_ring2_size=%.2f\nxr_foveated_ring2_scale=%.2f\nxr_eye_gaze_offset_x=%.2f\nxr_eye_gaze_offset_y=%.2f\nxr_foveated_gaze_offset_x=%.2f\nxr_foveated_gaze_offset_y=%.2f\n",
+        &[
+            Arg::I(e.gaze_follow),
+            Arg::I(e.round_center),
+            Arg::I(e.zones),
+            Arg::F(e.ring_size_percent[0] as f64),
+            Arg::F(e.ring_scale_percent[0] as f64),
+            Arg::F(e.ring_size_percent[1] as f64),
+            Arg::F(e.ring_scale_percent[1] as f64),
+            Arg::F(e.gaze_offset_deg[0] as f64),
+            Arg::F(e.gaze_offset_deg[1] as f64),
+            Arg::F(e.gaze_offset_percent[0] as f64),
+            Arg::F(e.gaze_offset_percent[1] as f64),
+        ],
+    )
+}
+/// Our keys written to vrport.ini's FILE (after cvr_foveated_write_settings).
+///
+/// # Safety
+/// `file` is an open C runtime FILE.
+pub unsafe fn write_extras(file: *mut c_void, e: Extras, s: Settings) {
+    // SAFETY: the caller's FILE.
+    unsafe { cvr_crt::fputs_to(file, &extras_text(e, s)) };
 }
 
 // ---- the settings the passes read (GetSettings / SetSettings ...)
@@ -366,11 +660,22 @@ pub extern "C" fn cvr_foveated_set_settings(v: Settings) {
 }
 #[no_mangle]
 pub extern "C" fn cvr_foveated_set_ui_editing(active: bool) {
-    delay().set_editing(active, tick_ms());
+    let now = tick_ms();
+    delay().set_editing(active, now);
+    // FOV-01 part b: the ring sliders hold the zones' rebuild as the centre's hold the settings'.
+    zones_delay().set_editing(active, now);
 }
 #[no_mangle]
 pub extern "C" fn cvr_foveated_update_settings() {
-    delay().update(tick_ms());
+    let now = tick_ms();
+    let on = {
+        let mut d = delay();
+        d.update(now);
+        enabled(d.applied)
+    };
+    // FOV-01 part b: the zones asked for now, applied as the settings are.
+    let wanted = Zones::of(&extras());
+    zones_delay().update(wanted, on, now);
 }
 #[no_mangle]
 pub extern "C" fn cvr_foveated_center_region(v: Settings, render_w: u32, render_h: u32, output_w: u32, output_h: u32) -> Region {
@@ -541,6 +846,86 @@ mod tests {
         s.mode = 0;
         d.request(s, 2000);
         assert_eq!(d.applied.mode, 0);
+    }
+
+    #[test]
+    fn our_keys_survive_the_rewrite() {
+        let mut v = DEFAULTS;
+        unsafe {
+            assert!(parse_setting(c"xr_foveated_dlss=5".as_ptr(), &mut v));
+            assert!(parse_setting(c"xr_foveated_gaze=1".as_ptr(), &mut v));
+            assert!(parse_setting(c"xr_foveated_zones=3".as_ptr(), &mut v));
+            assert!(parse_setting(c"xr_foveated_ring1_size=60.00".as_ptr(), &mut v));
+            assert!(parse_setting(c"xr_eye_gaze_offset_x=-2.16".as_ptr(), &mut v));
+        }
+        assert_eq!(normalize(v).mode, 5);
+        let e = extras();
+        assert_eq!((e.gaze_follow, e.zones, e.ring_size_percent[0], e.gaze_offset_deg[0]), (1, 3, 60.0, -2.16));
+        let text = extras_text(e, v);
+        let text = text.to_str().unwrap();
+        assert!(text.starts_with("xr_foveated_gaze=1\nxr_foveated_round=1\nxr_foveated_zones=3\nxr_foveated_ring1_size=60.00\n"));
+        assert!(text.contains("xr_eye_gaze_offset_x=-2.16\n"));
+    }
+
+    #[test]
+    fn the_zones_wait_as_the_settings_do() {
+        let mut d = ZonesDelay::NEW;
+        let mut z = d.requested;
+        z.zones = 4;
+        d.update(z, true, 0);
+        assert_eq!(d.applied.zones, 2);
+        d.set_editing(true, 500);
+        d.update(z, true, 2000);
+        assert_eq!(d.applied.zones, 2, "held while the panel is edited");
+        d.set_editing(false, 2000);
+        d.update(z, true, 2999);
+        assert_eq!(d.applied.zones, 2);
+        d.update(z, true, 3000);
+        assert_eq!(d.applied.zones, 4);
+        z.zones = 3;
+        d.update(z, false, 3001);
+        assert_eq!(d.applied.zones, 3, "off never waits");
+    }
+
+    #[test]
+    fn the_far_periphery_per_mode() {
+        let got: Vec<f32> = (-1..7).map(peripheral_scale).collect();
+        assert_eq!(got, vec![1.0, 1.0, 1.0, 0.75, 0.5, 1.0 / 3.0, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn rings_round_the_focus_as_the_old_ring_zone() {
+        let s = Settings { mode: 4, width_percent: 40.0, height_percent: 40.0, ..DEFAULTS };
+        let z = Zones { zones: 4, ring_size_percent: [60.0, 80.0], ring_scale_percent: [70.0, 50.0] };
+        // 2000 x 2000 render, 3000 x 3000 output, the focus in the middle
+        let inner = ring_zone(s, z, 0, 1000.0, 1000.0, 2000, 2000, 3000, 3000);
+        assert!(inner.enabled);
+        assert_eq!((inner.crop_w, inner.crop_h, inner.crop_x, inner.crop_y), (1200, 1200, 400, 400));
+        assert_eq!((inner.dlss.input_w, inner.dlss.width, inner.dlss.input_h), (840, 840, 840));
+        assert_eq!((inner.out_w, inner.out_h, inner.out_x, inner.out_y), (1800, 1800, 600, 600));
+        let outer = ring_zone(s, z, 1, 1000.0, 1000.0, 2000, 2000, 3000, 3000);
+        assert_eq!((outer.crop_w, outer.crop_x, outer.dlss.input_w), (1600, 200, 800));
+        // clamped inside the image at an edge
+        let edge = ring_zone(s, z, 1, 1990.0, 10.0, 2000, 2000, 3000, 3000);
+        assert_eq!((edge.crop_x, edge.crop_y), (400, 0));
+        assert_eq!(edge.out_x + edge.out_w, 3000);
+        // three zones have no outer ring; two none
+        assert!(!ring_zone(s, Zones { zones: 3, ..z }, 1, 1000.0, 1000.0, 2000, 2000, 3000, 3000).enabled);
+        assert!(!ring_zone(s, Zones { zones: 2, ..z }, 0, 1000.0, 1000.0, 2000, 2000, 3000, 3000).enabled);
+        // a ring a few % wider than the zone inside it: 30 % asked inside a 40 % centre is 45 %
+        let small = ring_zone(s, Zones { ring_size_percent: [30.0, 80.0], ..z }, 0, 1000.0, 1000.0, 2000, 2000, 3000, 3000);
+        assert_eq!(small.crop_w, 900);
+        assert!(!ring_zone(s, z, 0, f32::NAN, 1000.0, 2000, 2000, 3000, 3000).enabled);
+    }
+
+    #[test]
+    fn a_moved_centre_stays_inside() {
+        let s = Settings { mode: 1, width_percent: 50.0, height_percent: 50.0, offset_x_percent: 0.0, offset_y_percent: 0.0, ..DEFAULTS };
+        let c = center_region(s, 1001, 1001, 1999, 1999, [0.5, 0.5]);
+        let g = GpuRegion { x: c.x, y: c.y, width: c.width, height: c.height, input_w: c.input_w, input_h: c.input_h, source_x: c.source_x, source_y: c.source_y };
+        let m = move_region(g, 5000, 0, 1001, 1001, 1999, 1999);
+        assert_eq!((m.source_x, m.source_y, m.input_w, m.width), (1001 - g.input_w, 0, g.input_w, g.width));
+        assert!(m.x + m.width <= 1999);
     }
 
     #[test]

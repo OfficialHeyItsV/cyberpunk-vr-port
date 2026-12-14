@@ -49,6 +49,7 @@ pub use baked::{grasp_baked_has, grasp_load_baked, grasp_take_baked, BakedTake};
 pub use natives::*;
 pub use person::{grasp_ease, grasp_let_go, grasp_part_of, grasp_person, grasp_person_gap};
 pub use seat::{cvr_anim_grasp_fingers, cvr_anim_grasp_holding, grasp_holding, grasp_take};
+pub use seat::grasp_holds_thing; // GRASP-HOLD (our r31)
 
 extern "C" {
     static mut g_VRSmokeCigIdx: i32;

@@ -58,6 +58,46 @@ const WM_CLUSTERS_PROLOGUE: &str = "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18
 //    while the rest of the game world remains 100% paused.
 const GPS_TICK_RVA: usize = 0x7C00C0;
 const GPS_TICK_PROLOGUE: &str = "40 55 53 56 57 41 56 48 8B EC 48 83 EC 30";
+// 7) MAP-02 (r103): the 3D map view's read of two floats of its settings record (exe+0x2D4C2DC: view, a, b -> f32:
+//    the camera's distance within the record's two values, mapped onto a..b; the view is the object the preview holds
+//    at +0x138, vtable exe+0x3221540). It takes the record through the view's own getter (exe+0x2D4B218: null when the
+//    view's byte at +0x35C is not 0, or when its record id at +0x328 finds no record) and reads the record at +0xC0
+//    without a test. The byte at +0x35C has one writer in the game's map code, the setter exe+0x2D4C408 (a mode: 0, 1):
+//    by that it is the view's camera mode, which the map's X button toggles (toggle_camera_mode: SetCameraMode), and
+//    the game's own menu never does. r102's first play crashed in that read (Dec 8, 12:32:59: exe+0x3EDBF7 read of
+//    0xC9, on a worker thread, from WorldMap::OnTick of the embedded controller: OnTick -> exe+0xAEEF10 ->
+//    exe+0x3ED540 -> the controller's virtual +0x230 (exe+0x2D55CCC) -> exe+0x2D545B8 -> here; none of it reads the
+//    argument the port patches). The caller (exe+0x2D545B8) answers 0.0 itself when there is no view: with no record
+//    the guard answers the same.
+const VIEW_SCALE_RVA: usize = 0x2D4C2DC;
+const VIEW_SCALE_PROLOGUE: &str = "48 8B C4 48 89 58 08 57 48 81 EC 90 00 00 00";
+const VIEW_SETTINGS_RVA: usize = 0x2D4B218;
+const VIEW_SETTINGS_PROLOGUE: &str = "40 53 48 83 EC 20 33 C0 48 8B DA 38 81 5C 03 00 00";
+const VIEW_MODE: usize = 0x35C;
+const VIEW_SETTINGS_ID: usize = 0x328;
+// 8) MAP-03 (r104): the view's settings getter itself (exe+0x2D4B218: view, out handle; VIEW_SETTINGS_RVA above).
+//    In the view's mode 0 it asks the object the view holds at +0x328 (a counted handle; VIEW_SETTINGS_ID above) for
+//    the record that object names (exe+0x28413C8: the object, out handle; the name is the id at the object's +0x54);
+//    in any other mode it answers "no record". The mode is gameuiEWorldMapCameraMode: 0 = TopDown, 1 = ZoomLevels,
+//    the map's "3D view" on X (SetCameraMode's native, exe+0x2D5E25C, is the mode byte's setter's caller).
+//    The getter has 14 call sites in game 2.5. Two test the answer (exe+0x2D4AC0F, 0x2D5C021). One is the mode
+//    setter's own mode-0 path (0x2D4C45C). Seven sit in functions that test the mode byte themselves and ask only in
+//    mode 0 (0x2D4B008, 0x2D4B24C, 0x2D4B384, 0x2D4B4BC, 0x2D4B618, and ZoomIn's and ZoomOut's 0x2D4CB98, 0x2D4CC54).
+//    Four take the record with no test of it or of the mode, and crash the game in the 3D view when it reaches them:
+//    VIEW_RECORD_SITES below. The second is MAP-02's, the one r102's first play crashed in, after the 3D view had
+//    been switched back and forth. The hook gives those four, in a mode other than 0, the record mode 0 would give.
+//    Every other caller, and mode 0, get the game's own answer.
+const VIEW_SETTINGS_BODY: &str = "40 53 48 83 EC 20 33 C0 48 8B DA 38 81 5C 03 00 00 74 09 48 89 02 48 89 42 08 EB 0C 48 8B 89 28 03 00 00 E8 88 61 AF FF 48 8B C3 48 83 C4 20 5B C3";
+const VIEW_RECORD_RVA: usize = 0x28413C8;
+const VIEW_RECORD_PROLOGUE: &str = "48 89 5C 24 08 57 48 83 EC 40 48 8D 79 54 48 8B DA 48 8B CF E8 DF CC BA FD";
+/// MAP-03: the getter's four call instructions no test stands behind (the instruction's address and bytes, checked
+/// before the hook goes in; the caller's return address is 5 past it) and the function each sits in.
+const VIEW_RECORD_SITES: [(usize, &str, &str); 4] = [
+    (0x2D4BAAC, "E8 67 F7 FF FF", "in exe+0x2D4BA78, which FrameMappinPath's native reaches"),
+    (0x2D4C316, "E8 FD EE FF FF", "in exe+0x2D4C2DC, MAP-02's"),
+    (0x2D5A045, "E8 CE 11 FF FF", "in exe+0x2D59FF0, which the controller's loops over its pins call"),
+    (0x2D5BC1A, "E8 F9 F5 FE FF", "in exe+0x2D5BB68, which the controller's OnTick calls"),
+];
 
 type RegRttCamFn = unsafe extern "C" fn(*mut core::ffi::c_void, *mut core::ffi::c_void, i32);
 type KickMappinsFn = unsafe extern "C" fn(usize, usize, usize) -> usize;
@@ -65,6 +105,9 @@ type WmOnTickFn = unsafe extern "C" fn(usize, usize) -> usize;
 type WmSetEnvFn = unsafe extern "C" fn(usize, u8) -> f64;
 type WmClustersFn = unsafe extern "C" fn(usize, usize, usize) -> usize;
 type GpsTickFn = unsafe extern "C" fn(usize, usize) -> usize;
+type ViewScaleFn = unsafe extern "C" fn(usize, f32, f32) -> f32;
+type ViewSettingsFn = unsafe extern "C" fn(usize, *mut Handle) -> *mut Handle;
+type ViewRecordFn = unsafe extern "C" fn(usize, *mut Handle) -> *mut Handle;
 
 static mut ORIGINAL_REG_RTT_CAM: *mut core::ffi::c_void = core::ptr::null_mut();
 static mut ORIGINAL_KICK_MAPPINS: *mut core::ffi::c_void = core::ptr::null_mut();
@@ -72,6 +115,20 @@ static mut ORIGINAL_WM_ONTICK: *mut core::ffi::c_void = core::ptr::null_mut();
 static mut ORIGINAL_WM_SET_ENV: *mut core::ffi::c_void = core::ptr::null_mut();
 static mut ORIGINAL_WM_CLUSTERS: *mut core::ffi::c_void = core::ptr::null_mut();
 static mut ORIGINAL_GPS_TICK: *mut core::ffi::c_void = core::ptr::null_mut();
+static mut ORIGINAL_VIEW_SCALE: *mut core::ffi::c_void = core::ptr::null_mut();
+/// MAP-02: the view's settings getter, once its bytes were checked (0 until then: the guard only passes the call on).
+static VIEW_SETTINGS_FN: AtomicUsize = AtomicUsize::new(0);
+/// MAP-02: the reads answered without a record since the map was last opened (the first one is said).
+static VIEW_NO_RECORD: AtomicU32 = AtomicU32::new(0);
+/// MAP-02: when the map was last opened, for the guard's line.
+static MAP_OPENED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static mut ORIGINAL_VIEW_SETTINGS: *mut core::ffi::c_void = core::ptr::null_mut();
+/// MAP-03: the function the getter's mode-0 path asks (exe+0x28413C8), once every byte the hook rests on was checked.
+static VIEW_RECORD_FN: AtomicUsize = AtomicUsize::new(0);
+/// MAP-03: the getter's hook is in (MAP-02's guard then asks as the game's own read will be answered).
+static VIEW_RECORD_HOOKED: AtomicBool = AtomicBool::new(false);
+/// MAP-03: the sites given the record since the map was last opened, a bit each (each one's first is said).
+static VIEW_RECORD_LENT: AtomicU32 = AtomicU32::new(0);
 static MAP_HOOKS_DONE: AtomicBool = AtomicBool::new(false);
 static MAP_RTT_COMP: AtomicUsize = AtomicUsize::new(0);
 static MAP_CAM_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -357,7 +414,7 @@ unsafe extern "C" fn detour_register_rtt_cam(sys: *mut core::ffi::c_void, comp: 
             MAP_CAM_LOGGED.store(false, Ordering::Release);
             cvr_render::frame_graph::set_vr_map_rtt_comp(comp_ptr);
         }
-        cvr_host::log!("[VRMap] CameraSystem::RegisterRTTCamera mode 2 -> 1 comp={comp_ptr:016X} (keeping VR eyes on player)\n");
+        cvr_host::vlog!("[VRMap] CameraSystem::RegisterRTTCamera mode 2 -> 1 comp={comp_ptr:016X} (keeping VR eyes on player)\n");
         1
     } else {
         mode
@@ -465,6 +522,104 @@ unsafe extern "C" fn detour_gps_tick(gps: usize, dt_ctx: usize) -> usize {
     unsafe { orig(gps, dt_ctx) }
 }
 
+/// MAP-02 (r103): the view's read of its settings record, guarded. The game's own getter is asked first, as the
+/// function itself asks it: with no record the function would read address 0xC9 (r102's crash), so the read answers
+/// 0.0, which is what its caller answers when the map has no view at all. With a record the game's function runs
+/// untouched. Said once per opening of the map, with what the view held (its mode byte and record id): the line that
+/// tells a camera mode without a record from a record id the game does not know.
+unsafe extern "C" fn detour_view_scale(view: usize, a: f32, b: f32) -> f32 {
+    // SAFETY: trampoline initialized before the detour was armed.
+    let orig = unsafe { core::mem::transmute::<*mut core::ffi::c_void, ViewScaleFn>(ORIGINAL_VIEW_SCALE) };
+    let getter = VIEW_SETTINGS_FN.load(Ordering::Acquire);
+    if view != 0 && getter != 0 {
+        let mut record = Handle::null();
+        // SAFETY: the game's getter (bytes checked in ensure_map_hooks) on the object the game is about to call it
+        // on itself; it writes a counted handle, which `record` lets go of when it drops.
+        unsafe { core::mem::transmute::<usize, ViewSettingsFn>(getter)(view, &mut record) };
+        // MAP-03: with the getter's hook in, the game's own read below gets the record in the 3D view too: the same
+        // question here, so that this guard answers only when there is no record at all
+        if record.is_null() && VIEW_RECORD_HOOKED.load(Ordering::Acquire) {
+            // SAFETY: the same object; `record` holds nothing.
+            unsafe { lend_view_record(view, &mut record) };
+        }
+        if record.is_null() {
+            if VIEW_NO_RECORD.fetch_add(1, Ordering::AcqRel) == 0 {
+                let flag = cvr_engine::code::read::<u8>(view + VIEW_MODE);
+                let id = cvr_engine::code::read::<u64>(view + VIEW_SETTINGS_ID);
+                let open_for = MAP_OPENED_AT.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs_f32());
+                cvr_host::log!(
+                    "[VRMap] the 3D map's view has no settings record (its mode byte {flag:?}: only mode 0 has one; its record id {id:X?}; the VR map wanted {}, its controller claimed {}, opened {open_for:.1?} s ago): the game's read of the record answers 0 instead of crashing the game (MAP-02)\n",
+                    EMBED_WANTED.load(Ordering::Acquire),
+                    EMBED_CTRL_PTR.load(Ordering::Acquire) != 0
+                );
+                cvr_host::log::flush();
+            }
+            return 0.0;
+        }
+    }
+    // SAFETY: the game's own call, passed on as it came.
+    unsafe { orig(view, a, b) }
+}
+
+/// MAP-03 (r104): the record a view's settings object names, as the getter's own mode-0 path takes it (exe+0x28413C8
+/// on the object the view holds at +0x328), for a view in another mode. Its mode when a record came of it. Nothing
+/// when the function's bytes were not checked, in mode 0 (the getter asked there itself), or when the view holds no
+/// settings object (the function reads the object at +0x54 with no test: the game's own mode-0 path would crash).
+///
+/// # Safety
+/// `view` is the map view the game is using on this thread; `out` is a handle in memory that holds no reference
+/// (the function overwrites it without letting go of what was there).
+unsafe fn lend_view_record(view: usize, out: *mut Handle) -> Option<u8> {
+    let record_fn = VIEW_RECORD_FN.load(Ordering::Acquire);
+    if record_fn == 0 {
+        return None;
+    }
+    let mode = cvr_engine::code::read::<u8>(view + VIEW_MODE).filter(|m| *m != 0)?;
+    let settings = cvr_engine::code::read::<usize>(view + VIEW_SETTINGS_ID).filter(|s| *s != 0)?;
+    // SAFETY: the game's function (bytes checked in install_view_record) with what the getter's mode-0 path passes
+    // it: the settings object and the caller's handle, into which it moves a counted handle or nothing.
+    unsafe {
+        core::mem::transmute::<usize, ViewRecordFn>(record_fn)(settings, out);
+        (!(*out).is_null()).then_some(mode)
+    }
+}
+
+/// MAP-03 (r104): the getter, with its caller's return address. The game's getter answers first. Its answer stands
+/// when it holds a record, and for every caller but the four that take the record with no test (VIEW_RECORD_SITES):
+/// those, in a mode other than 0, get the record their view's settings name, the one mode 0 gives them, and release
+/// it as they release mode 0's. Each site's first per opening of the map is said, with the mode.
+unsafe extern "C" fn view_settings(view: usize, out: *mut Handle, return_address: usize) -> *mut Handle {
+    // SAFETY: trampoline initialized before the detour was armed; the game's own call, passed on as it came.
+    let answer = unsafe { core::mem::transmute::<*mut core::ffi::c_void, ViewSettingsFn>(ORIGINAL_VIEW_SETTINGS)(view, out) };
+    // SAFETY: the caller's handle, which the getter has just written.
+    if out.is_null() || view == 0 || !unsafe { (*out).is_null() } {
+        return answer;
+    }
+    let base = cvr_engine::code::image_base();
+    let Some(site) = VIEW_RECORD_SITES.iter().position(|s| return_address == base + s.0 + 5) else {
+        return answer;
+    };
+    // SAFETY: the view the game called its getter on; `out` holds nothing (the getter's "no record").
+    if let Some(mode) = unsafe { lend_view_record(view, out) } {
+        if VIEW_RECORD_LENT.fetch_or(1 << site, Ordering::AcqRel) & (1 << site) == 0 {
+            cvr_host::log!(
+                "[VRMap] the 3D map's view is in camera mode {mode}, where the game's getter gives no settings record: the read at exe+0x{:X} ({}) takes it without a test and gets the record the view's settings name instead of crashing the game (MAP-03)\n",
+                VIEW_RECORD_SITES[site].0,
+                VIEW_RECORD_SITES[site].2
+            );
+            cvr_host::log::flush();
+        }
+    }
+    answer
+}
+
+/// The getter's detour as the game enters it: the caller's return address handed on as a third argument (the getter
+/// takes two, and r8 is the caller's to lose across the call).
+#[unsafe(naked)]
+unsafe extern "C" fn detour_view_settings() {
+    core::arch::naked_asm!("mov r8, [rsp]", "jmp {body}", body = sym view_settings);
+}
+
 fn ensure_map_hooks() {
     if MAP_HOOKS_DONE.load(Ordering::Acquire) || !cvr_engine::game_build::supported() {
         return;
@@ -502,8 +657,68 @@ fn ensure_map_hooks() {
         Ok(_) => {
             MAP_HOOKS_DONE.store(true, Ordering::Release);
             cvr_host::log!("[VRMap] installed {} native map hook(s)\n", detours.len());
+            install_view_guard(base);
+            install_view_record(base);
         }
         Err(e) => cvr_host::log!("[VRMap] native map hooks failed: {e:?}\n"),
+    }
+}
+
+/// MAP-02 (r103): the guard on the view's read of its settings record, a chain of its own after the port's six are
+/// in: a refusal of this one hook (bytes that are not 2.5's, a hook that cannot be made) leaves the port's map hooks
+/// as they are, and says so. Once per process, with the port's (ensure_map_hooks returns before it from then on).
+fn install_view_guard(base: usize) {
+    let fits = |rva: usize, bytes: &str| cvr_engine::code::Pattern::parse(bytes).is_some_and(|pat| cvr_engine::code::expect(base + rva, &pat));
+    if !fits(VIEW_SCALE_RVA, VIEW_SCALE_PROLOGUE) || !fits(VIEW_SETTINGS_RVA, VIEW_SETTINGS_PROLOGUE) {
+        cvr_host::log!("[VRMap] the 3D map view's record read or its getter is not where game 2.5 has it: no guard on it (MAP-02)\n");
+        return;
+    }
+    // the getter the guard asks, before the guard can be called
+    VIEW_SETTINGS_FN.store(base + VIEW_SETTINGS_RVA, Ordering::Release);
+    let guard = [cvr_engine::hooks::Detour {
+        name: "WorldMapView::SettingsScale",
+        target: base + VIEW_SCALE_RVA,
+        absolute: true,
+        detour: detour_view_scale as *const core::ffi::c_void,
+        original: core::ptr::addr_of_mut!(ORIGINAL_VIEW_SCALE),
+        expect: None,
+    }];
+    // SAFETY: the target's bytes checked above on the supported build; the detour has the function's signature
+    // (the view, two floats; a float) and reads its trampoline from ORIGINAL_VIEW_SCALE.
+    if let Err(e) = unsafe { cvr_engine::hooks::install_chain("vr-map-view-guard", &guard) } {
+        VIEW_SETTINGS_FN.store(0, Ordering::Release);
+        cvr_host::log!("[VRMap] the guard on the 3D map view's record read is not in: {e:?} (MAP-02)\n");
+    }
+}
+
+/// MAP-03 (r104): the hook on the view's settings getter, a chain of its own after MAP-02's guard (whose check of
+/// the getter's first bytes must see them before a hook rewrites them): a refusal leaves the port's map hooks and
+/// MAP-02's guard as they are, and says so. Once per process, with them. The whole getter is checked, the function
+/// its mode-0 path calls, and the four call instructions whose return addresses the hook knows.
+fn install_view_record(base: usize) {
+    let fits = |rva: usize, bytes: &str| cvr_engine::code::Pattern::parse(bytes).is_some_and(|pat| cvr_engine::code::expect(base + rva, &pat));
+    if !fits(VIEW_SETTINGS_RVA, VIEW_SETTINGS_BODY) || !fits(VIEW_RECORD_RVA, VIEW_RECORD_PROLOGUE) || !VIEW_RECORD_SITES.iter().all(|s| fits(s.0, s.1)) {
+        cvr_host::log!("[VRMap] the 3D map view's settings getter, the function it asks or one of its four untested reads is not where game 2.5 has it: no hook on the getter (MAP-03)\n");
+        return;
+    }
+    // what the hook asks, before the hook can be called
+    VIEW_RECORD_FN.store(base + VIEW_RECORD_RVA, Ordering::Release);
+    let hook = [cvr_engine::hooks::Detour {
+        name: "WorldMapView::Settings",
+        target: base + VIEW_SETTINGS_RVA,
+        absolute: true,
+        detour: detour_view_settings as *const core::ffi::c_void,
+        original: core::ptr::addr_of_mut!(ORIGINAL_VIEW_SETTINGS),
+        expect: None,
+    }];
+    // SAFETY: the target's bytes checked above on the supported build; the detour enters view_settings with the
+    // getter's two arguments untouched and reads its trampoline from ORIGINAL_VIEW_SETTINGS.
+    match unsafe { cvr_engine::hooks::install_chain("vr-map-view-record", &hook) } {
+        Ok(_) => VIEW_RECORD_HOOKED.store(true, Ordering::Release),
+        Err(e) => {
+            VIEW_RECORD_FN.store(0, Ordering::Release);
+            cvr_host::log!("[VRMap] the hook on the 3D map view's settings getter is not in: {e:?} (MAP-03)\n");
+        }
     }
 }
 
@@ -568,7 +783,7 @@ pub(crate) fn claim_on_init(ctrl: &Handle) -> bool {
     st.ctrl = ctrl.clone();
     st.entity_attached = false;
     st.hints_hidden = false;
-    cvr_host::log!("[VRMap] claimed embedded WorldMapMenuGameController {:016X}\n", ctrl.instance as usize);
+    cvr_host::vlog!("[VRMap] claimed embedded WorldMapMenuGameController {:016X}\n", ctrl.instance as usize);
     true
 }
 
@@ -582,7 +797,7 @@ pub(crate) fn release_on_uninit(ctrl: &Handle) -> bool {
         st.ctrl = Handle::null();
         st.entity_attached = false;
     }
-    cvr_host::log!("[VRMap] released embedded WorldMapMenuGameController\n");
+    cvr_host::vlog!("[VRMap] released embedded WorldMapMenuGameController\n");
     true
 }
 
@@ -594,7 +809,7 @@ pub(crate) fn on_entity_attached(ctrl: &Handle) {
     if let Some(st) = shared_lock().as_mut() {
         st.entity_attached = true;
     }
-    cvr_host::log!("[VRMap] embedded 3D world map entity attached and live\n");
+    cvr_host::vlog!("[VRMap] embedded 3D world map entity attached and live\n");
 }
 
 // ---- Time dilation & invulnerability pause while map is open
@@ -616,7 +831,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = true;
         }
-        cvr_host::log!("[VRMap] time paused (TimeDilation=0.0 + Invulnerable)\n");
+        cvr_host::vlog!("[VRMap] time paused (TimeDilation=0.0 + Invulnerable)\n");
     } else {
         if !ts.is_null() {
             rt::call(&ts, "UnsetTimeDilation", &[A::Name(cname("VRMap"))]);
@@ -631,7 +846,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = false;
         }
-        cvr_host::log!("[VRMap] time resumed (TimeDilation unset)\n");
+        cvr_host::vlog!("[VRMap] time resumed (TimeDilation unset)\n");
     }
 }
 
@@ -949,6 +1164,11 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
     }
     MAP_CAM_DATA[14].store(0, Ordering::Release);
     MAP_CAM_LOGGED.store(false, Ordering::Release);
+    // MAP-02: the guard's line once per opening
+    VIEW_NO_RECORD.store(0, Ordering::Release);
+    // MAP-03: each site's line once per opening
+    VIEW_RECORD_LENT.store(0, Ordering::Release);
+    *MAP_OPENED_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
     cvr_render::frame_graph::set_vr_map_rtt_clamp(true);
     let prev_cursor = read_ink_cursor();
     {
@@ -966,7 +1186,7 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
     let n_dir = cross(r, u);
     let (p, q) = pose(add(c, mul(n_dir, -BACK_DEPTH)), r, u);
     m.map.surf = spawn(m, MAP_ENT, p, q);
-    cvr_host::log!("[VRMap] spawned embedded {MAP_ENT} id={:?}\n", m.map.surf.id);
+    cvr_host::vlog!("[VRMap] spawned embedded {MAP_ENT} id={:?}\n", m.map.surf.id);
 }
 
 /// Leave embedded VR Map mode: despawn `vr_world_map.ent`, restore time, release sticks/grips, restore Ink cursor.
@@ -993,7 +1213,7 @@ pub(super) fn leave(m: &mut Menu) {
     EMBED_CTRL_PTR.store(0, Ordering::Release);
     *shared_lock() = None;
     m.map = MapState::default();
-    cvr_host::log!("[VRMap] left embedded VR Map cleanly\n");
+    cvr_host::vlog!("[VRMap] left embedded VR Map cleanly\n");
 }
 
 fn hud_icon(host: &Handle, part: &str, x: f64, y: f64, size: f64, col: [f64; 3]) -> Handle {

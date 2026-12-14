@@ -351,6 +351,10 @@ unsafe fn cycle_end(c: &CycleEndIn, fence: *mut c_void, depth: &crate::depth_lay
                 layers.as_ptr(),
                 end_info.layer_count,
             );
+            // FOV-01: the submitted eyes (orientation, FOV) the eye gaze is projected into.
+            if !c.menu_rect_active && c.view_count == 2 {
+                cvr_xr::eye_gaze_fov::publish_eye_images(&[views[0].pose, views[1].pose], &[views[0].fov, views[1].fov]);
+            }
             let real_submission = !c.fg_selected || !c.fg_synthetic;
             let last_submitted = *c.last_submitted_serial;
             let submitted = cvr_xr::cycle::Submitted {

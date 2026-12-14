@@ -4,7 +4,7 @@ use super::body::{actor, hands_meet_on, made_centre, made_half, MOST_WEAPON_BOXE
 use super::loose::{global_pose, penetration};
 use super::math::{compose, qrot};
 use super::near::{front_if_fresh, world_bounds_fn, NearShape, NEAR_MAX_AGE_MS};
-use super::people::{person_meets, person_meets_hand, person_near, person_near_n, person_owner, person_simulates, SELF_OWNER};
+use super::people::{person_dead, person_meets, person_meets_hand, person_near, person_near_n, person_owner, person_simulates, SELF_OWNER};
 use super::px::{self, BoxGeometry, CapsuleGeometry, PxTransform, SphereGeometry};
 use super::seq::Seq;
 use super::settings::Settings;
@@ -118,7 +118,10 @@ pub unsafe fn touches_world(side: usize, at_pose: &PxTransform, _s: &Settings, w
         // while the hand meets it)
         let mut i = 0;
         while what >= TOUCH_PEOPLE && i < person_near_n && calls < 48 {
-            if person_meets_hand(i, side) && !(person_owner[i] == SELF_OWNER && what < TOUCH_ALL) {
+            // MEL-21 (r82): what V may push off from (TOUCH_PEOPLE, body.rs's on_pushable) is not a dead body: a corpse
+            // the Mantis Blades pressed into pushed V about
+            let corpse = what == TOUCH_PEOPLE && person_dead[i] && cvr_settings::melee_force::corpse_steady_on();
+            if person_meets_hand(i, side) && !(person_owner[i] == SELF_OWNER && what < TOUCH_ALL) && !corpse {
                 let e = &person_near[i];
                 if !apart(&at.p, reach, e) {
                     calls += 1;

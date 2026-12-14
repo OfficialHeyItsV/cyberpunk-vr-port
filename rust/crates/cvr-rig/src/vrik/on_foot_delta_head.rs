@@ -81,7 +81,9 @@ pub unsafe extern "C" fn OnOnFootDeltaHeadCallback(delta_head: *mut f32) {
             *sh.add(148) = *sh.add(141);
             *sh.add(150) = *sh.add(99);
             *sh.add(147) += 1.0;
-            log(&format!(
+            // LOG-02 (r101): the snap's line only with the launcher's DEBUG
+            cvr_host::vlog_to!(
+                log,
                 "[snap-pub] ms={} ctr={:.0} delta={:.2}deg preHeading={:.4} ack={:.0} tick={:.0}\n",
                 GetTickCount64(),
                 *sh.add(147),
@@ -89,7 +91,7 @@ pub unsafe extern "C" fn OnOnFootDeltaHeadCallback(delta_head: *mut f32) {
                 *sh.add(148),
                 *sh.add(149),
                 *sh.add(150)
-            ));
+            );
         }
     }
     if snap != 0.0 {

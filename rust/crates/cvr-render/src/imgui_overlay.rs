@@ -74,8 +74,12 @@ mod table {
         crate::overlay_debug_view::cvr_overlay_debug_view();
         crate::overlay_crosshair::cvr_overlay_barrel_crosshair();
         crate::overlay_barrel::cvr_overlay_left_barrel_dot();
+        // MEL-36 (r110): the deflect dot while blocking
+        crate::overlay_deflect::draw();
         crate::overlay_fbt_helpers::cvr_overlay_fbt_helpers();
         crate::overlay_telemetry::cvr_overlay_compact_ads_telemetry();
+        // FOV-01: the eye-tracking calibration's dot (only while a calibration shows it).
+        crate::foveated_gaze::draw_calibration_dot();
     }
     pub(super) static RT: OverlayRuntime = OverlayRuntime {
         load_cyberpunk_font: cvr_cpp_load_cyberpunk_font,
@@ -1003,7 +1007,8 @@ fn should_drain_this_frame() -> bool {
         return false;
     }
     let active = tick() < LOAD_GUARD_UNTIL_MS.load(Relaxed);
-    if active != LOAD_GUARD_ENGAGED.swap(active, Relaxed) {
+    // LOG-02 (r101): the guard's line only with the launcher's DEBUG
+    if active != LOAD_GUARD_ENGAGED.swap(active, Relaxed) && cvr_host::log::verbose() {
         log(
             c"Overlay load guard %s.\n",
             &[Arg::S(

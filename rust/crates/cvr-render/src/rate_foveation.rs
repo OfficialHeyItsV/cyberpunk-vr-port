@@ -395,7 +395,7 @@ mod frame {
         let hidden = crate::used_moved_exports_rest::CyberpunkVR_HiddenAreaEnabled.load(Relaxed) != 0;
         // SAFETY: a plain getter of the plugin.
         let menu = unsafe { GetMenuMode() } != 0 && !crate::menu_lobby::cvr_menu_lobby_world_shown();
-        let wanted = CyberpunkVR_RateFoveation.load(Relaxed) != 0 && crate::engine_stereo::enabled() && (vrs_mode != 0 || hidden) && !menu;
+        let wanted = CyberpunkVR_RateFoveation.load(Relaxed) != 0 && crate::engine_stereo::enabled() && (vrs_mode != 0 || hidden) && !menu && !crate::fixed_vrs::follow_owns_rate();
         WANTED.store(wanted, Relaxed);
         probe_tick();
     }

@@ -3,6 +3,9 @@
 //! XAudio2 -- one-shot sounds, and named channels whose sound, volume and low-pass filter fade to what they are told,
 //! with a loop's seam crossfaded into its samples (equal power) so the loop is one continuous sound. A relative file is
 //! under the plugin's Lua folder. Decoded once per file and loop.
+//! r72 (MEL-07): MP3 too, decoded by Windows' own Media Foundation (mfplat / mfreadwrite, loaded when a file needs them:
+//! no import, so a Windows without them still loads the plugin and only the MP3 stays silent); and a file decoded ahead
+//! on another thread (preload), then played only once it is in (play_loaded), so a hit never waits on a decode.
 #![allow(clippy::missing_safety_doc)]
 use core::ffi::{c_char, c_void, CStr};
 use std::collections::HashMap;
@@ -13,7 +16,7 @@ use windows::Win32::Media::Audio::XAudio2::{
     XAUDIO2_VOICE_STATE,
 };
 use windows::Win32::Media::Audio::{AudioCategory_GameEffects, WAVEFORMATEX};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 extern "C" {
@@ -121,6 +124,129 @@ fn decode_ogg(b: &[u8], pcm: &mut Pcm) -> bool {
     };
     true
 }
+/// r72 (MEL-07): an MP3 (whatever Media Foundation's source reader opens) decoded to 16-bit PCM. mfplat.dll and
+/// mfreadwrite.dll come from System32 at run time; a Windows without them (an N edition without its media pack) answers
+/// false. COM is joined (multithreaded) for the call and left again.
+fn decode_media_foundation(path: &std::path::Path, pcm: &mut Pcm) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{Interface, HRESULT};
+    use windows::Win32::Media::MediaFoundation::{
+        IMFMediaType, IMFSample, IMFSourceReader, MFAudioFormat_PCM, MFMediaType_Audio, MFSTARTUP_LITE, MF_MT_AUDIO_BITS_PER_SAMPLE,
+        MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+        MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_VERSION,
+    };
+    type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
+    type Shutdown = unsafe extern "system" fn() -> HRESULT;
+    type CreateType = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+    type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
+    /// The most a sound may decode to (a minute of 48 kHz stereo is 11.5 MB).
+    const MOST_BYTES: usize = 64 << 20;
+    // SAFETY (whole block): System32's own libraries and their documented entry points; the COM objects they hand out
+    // are owned here (from_raw takes the reference each one comes with) and dropped before MFShutdown.
+    unsafe {
+        let (Ok(plat), Ok(rw)) = (
+            LoadLibraryExW(windows::core::w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32),
+            LoadLibraryExW(windows::core::w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32),
+        ) else {
+            return false;
+        };
+        let proc = |m, name: &CStr| GetProcAddress(m, PCSTR(name.as_ptr() as *const u8));
+        let (Some(startup), Some(shutdown), Some(create_type), Some(create_reader)) =
+            (proc(plat, c"MFStartup"), proc(plat, c"MFShutdown"), proc(plat, c"MFCreateMediaType"), proc(rw, c"MFCreateSourceReaderFromURL"))
+        else {
+            return false;
+        };
+        let startup: Startup = core::mem::transmute(startup);
+        let shutdown: Shutdown = core::mem::transmute(shutdown);
+        let create_type: CreateType = core::mem::transmute(create_type);
+        let create_reader: CreateReader = core::mem::transmute(create_reader);
+        let joined = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let started = startup(MF_VERSION, MFSTARTUP_LITE).is_ok();
+        let decoded = started
+            && (|| -> Option<()> {
+                let wide: Vec<u16> = path.as_os_str().encode_wide().chain(core::iter::once(0)).collect();
+                let mut raw: *mut c_void = core::ptr::null_mut();
+                create_reader(PCWSTR(wide.as_ptr()), core::ptr::null_mut(), &mut raw).ok().ok()?;
+                if raw.is_null() {
+                    return None;
+                }
+                let reader = IMFSourceReader::from_raw(raw);
+                let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+                reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).ok()?;
+                reader.SetStreamSelection(audio, true).ok()?;
+                let mut raw: *mut c_void = core::ptr::null_mut();
+                create_type(&mut raw).ok().ok()?;
+                if raw.is_null() {
+                    return None;
+                }
+                let wanted = IMFMediaType::from_raw(raw);
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
+                wanted.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).ok()?;
+                wanted.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).ok()?;
+                reader.SetCurrentMediaType(audio, None, &wanted).ok()?;
+                let given = reader.GetCurrentMediaType(audio).ok()?;
+                let channels = given.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).ok()?;
+                let rate = given.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).ok()?;
+                let bits = given.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16);
+                if bits != 16 || !(1..=8).contains(&channels) || !(8000..=192_000).contains(&rate) {
+                    return None;
+                }
+                let mut bytes: Vec<u8> = Vec::new();
+                loop {
+                    let mut flags = 0u32;
+                    let mut sample: Option<IMFSample> = None;
+                    reader.ReadSample(audio, 0, None, Some(&mut flags), None, Some(&mut sample)).ok()?;
+                    if let Some(sample) = sample {
+                        let buffer = sample.ConvertToContiguousBuffer().ok()?;
+                        let (mut at, mut length) = (core::ptr::null_mut::<u8>(), 0u32);
+                        buffer.Lock(&mut at, None, Some(&mut length)).ok()?;
+                        if !at.is_null() {
+                            bytes.extend_from_slice(core::slice::from_raw_parts(at, length as usize));
+                        }
+                        let _ = buffer.Unlock();
+                    }
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                        break;
+                    }
+                    if bytes.len() > MOST_BYTES {
+                        return None;
+                    }
+                }
+                pcm.samples = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                let block = (channels * 2) as u16;
+                pcm.format = WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_PCM,
+                    nChannels: channels as u16,
+                    nSamplesPerSec: rate,
+                    nAvgBytesPerSec: rate * u32::from(block),
+                    nBlockAlign: block,
+                    wBitsPerSample: 16,
+                    cbSize: 0,
+                };
+                (pcm.frames() > 0).then_some(())
+            })()
+            .is_some();
+        if started {
+            let _ = shutdown();
+        }
+        if joined {
+            CoUninitialize();
+        }
+        decoded
+    }
+}
+/// A file decoded by its extension: .ogg by stb_vorbis, .mp3 by Media Foundation (r72), anything else as a WAV.
+fn decode_file(path: &std::path::Path) -> Option<Pcm> {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let mut decoded = Pcm::default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let ok = match ext.as_str() {
+        "ogg" => decode_ogg(&bytes, &mut decoded),
+        "mp3" => !bytes.is_empty() && decode_media_foundation(path, &mut decoded),
+        _ => decode_wav(&bytes, &mut decoded),
+    };
+    ok.then_some(decoded)
+}
 /// std::lround on a double, to i64.
 fn lround(v: f64) -> i64 {
     v.round() as i64
@@ -183,7 +309,8 @@ struct Audio {
     master: Option<IXAudio2MasteringVoice>,
     failed: bool,
     cache: HashMap<String, Arc<Pcm>>,
-    once: Vec<IXAudio2SourceVoice>,
+    /// the one-shot voices playing, oldest first, each with its claim (MEL-39, r113: ONCE_SWING .. ONCE_HIT)
+    once: Vec<(IXAudio2SourceVoice, u8)>,
     channels: HashMap<String, Voice>,
     fading: Vec<Voice>,
     last_tick: u64,
@@ -212,18 +339,10 @@ impl Audio {
             return Some(pcm.clone());
         }
         let path = sound_path(file);
-        let bytes = std::fs::read(&path).unwrap_or_default();
-        let mut decoded = Pcm::default();
-        let ogg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg"));
-        let ok = if ogg {
-            decode_ogg(&bytes, &mut decoded)
-        } else {
-            decode_wav(&bytes, &mut decoded)
-        };
-        if !ok {
-            log(&format!("[sound] {file}: not a 16-bit WAV or an Ogg Vorbis to play\n"));
+        let Some(mut decoded) = decode_file(&path) else {
+            log(&format!("[sound] {file}: not a 16-bit WAV, an Ogg Vorbis or an MP3 to play\n"));
             return None;
-        }
+        };
         if from >= 0.0 {
             make_loop(&mut decoded, from, to, crossfade);
         }
@@ -384,26 +503,75 @@ unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
     (!p.is_null()).then(|| CStr::from_ptr(p).to_str().unwrap_or(""))
 }
 
-/// cvr::sound::PlayOnce: a sound played once (at most 16 at a time).
+/// cvr::sound::PlayOnce: a sound played once (at most 32 at a time; 16 before r76).
 #[no_mangle]
 pub unsafe extern "C" fn cvr_sound_play_once(file: *const c_char, volume: f32) -> bool {
+    let Some(file) = text(file) else { return false };
+    play_once(file, volume.clamp(0.0, 1.0), 1.0)
+}
+/// One-shot sounds playing at once, at most: r76 (MEL-13) plays a swing's whoosh and a hit's impact from files, often
+/// two of each, each up to 3.5 s long, so 16 could run out in a fast fight.
+const ONCE_VOICES: usize = 32;
+pub const ONCE_SWING: u8 = 0;
+pub const ONCE_NORMAL: u8 = 1;
+/// MEL-39: a melee hit's impact.
+pub const ONCE_HIT: u8 = 2;
+/// MEL-39: whooshes playing at once, at most.
+const SWING_VOICES: usize = 14;
+/// MEL-39: sounds that ended an older one to play, and sounds refused with every voice busy, this launch.
+static ONCE_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static ONCE_REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// MEL-39: (voices taken from an older sound, sounds refused with every voice busy) this launch.
+pub fn once_counts() -> (u32, u32) {
+    (ONCE_TAKEN.load(core::sync::atomic::Ordering::Relaxed), ONCE_REFUSED.load(core::sync::atomic::Ordering::Relaxed))
+}
+/// A sound played once at `volume` as given (the callers clamp it: PlayOnce to the file's level, MEL-09/MEL-13's melee sounds
+/// to four times it -- XAudio2 takes a source voice's volume above 1 as gain).
+unsafe fn play_once(file: &str, volume: f32, ratio: f32) -> bool {
+    play_once_as(file, volume, ratio, ONCE_NORMAL)
+}
+/// MEL-39 (r113): play_once with the sound's claim on a voice.
+unsafe fn play_once_as(file: &str, volume: f32, ratio: f32, claim: u8) -> bool {
     with_audio(|a| {
-        let Some(file) = text(file) else { return false };
         if !a.start() {
             return false;
         }
         let mut i = 0;
         while i < a.once.len() {
-            if finished(&a.once[i]) {
-                a.once[i].DestroyVoice();
-                a.once.swap_remove(i);
+            if finished(&a.once[i].0) {
+                a.once[i].0.DestroyVoice();
+                // MEL-39: kept in order, oldest first
+                a.once.remove(i);
             } else {
                 i += 1;
             }
         }
         let Some(pcm) = a.load(file, -1.0, 0.0, 0.0) else { return false };
-        if a.once.len() >= 16 {
-            return false;
+        // MEL-39 (r113): the whooshes' own cap, then the oldest voice of a lower claim (or a hit's or whoosh's own)
+        let swings = a.once.iter().filter(|v| v.1 == ONCE_SWING).count();
+        let mut victim = if claim == ONCE_SWING && swings >= SWING_VOICES { a.once.iter().position(|v| v.1 == ONCE_SWING) } else { None };
+        if victim.is_none() && a.once.len() >= ONCE_VOICES {
+            victim = a.once.iter().position(|v| v.1 < claim).or_else(|| if claim == ONCE_NORMAL { None } else { a.once.iter().position(|v| v.1 == claim) });
+            if victim.is_none() {
+                let n = ONCE_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                if n <= 5 {
+                    log(&format!("[sound] {file}: not played, all {ONCE_VOICES} one-shot voices busy with sounds that keep theirs (MEL-39; {n} this launch)\n"));
+                }
+                return false;
+            }
+        }
+        if let Some(v) = victim {
+            let (old, old_claim) = a.once.remove(v);
+            let _ = old.Stop(0, 0);
+            old.DestroyVoice();
+            let n = ONCE_TAKEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 3 {
+                log(&format!(
+                    "[sound] {file} took the voice of an older {} (claim {claim}; {} voices busy): one-shot voices are shared by claim (MEL-39; {n} this launch)\n",
+                    ["whoosh", "sound", "hit"][usize::from(old_claim.min(2))],
+                    a.once.len() + 1
+                ));
+            }
         }
         let audio = a.audio.as_ref().unwrap();
         let mut voice: Option<IXAudio2SourceVoice> = None;
@@ -415,14 +583,64 @@ pub unsafe extern "C" fn cvr_sound_play_once(file: *const c_char, volume: f32) -
         }
         let Some(voice) = voice else { return false };
         let buf = buffer(&pcm);
-        let _ = voice.SetVolume(volume.clamp(0.0, 1.0), 0);
+        let _ = voice.SetVolume(volume, 0);
+        if ratio != 1.0 {
+            // r76 (MEL-13): the game's pitch for the sound (2^(cents/1200)), within the voice's range
+            let _ = voice.SetFrequencyRatio(ratio.clamp(0.25, XAUDIO2_DEFAULT_FREQ_RATIO), 0);
+        }
         if voice.SubmitSourceBuffer(&buf, None).is_err() || voice.Start(0, 0).is_err() {
             voice.DestroyVoice();
             return false;
         }
-        a.once.push(voice);
+        a.once.push((voice, claim));
         true
     })
+}
+
+/// r72 (MEL-07): a one-shot file decoded now, on the calling thread, outside the sounds' lock (a worker's: a hit never
+/// waits on it), and kept for play_loaded. False when it is not a sound this plays.
+pub fn preload(file: &str) -> bool {
+    let k = key(file, -1.0, 0.0, 0.0);
+    if with_audio(|a| a.cache.contains_key(&k)) {
+        return true;
+    }
+    let Some(pcm) = decode_file(&sound_path(file)) else {
+        log(&format!("[sound] {file}: not a 16-bit WAV, an Ogg Vorbis or an MP3 to play\n"));
+        return false;
+    };
+    with_audio(|a| {
+        a.cache.entry(k).or_insert_with(|| Arc::new(pcm));
+    });
+    true
+}
+/// r72 (MEL-07): a file preload decoded, played once at `volume` (r73, MEL-09: 0..2, up to twice the file's level;
+/// r76, MEL-13: 0..4, so the game's own melee sounds can be made four times louder);
+/// false when it is not in yet, or no voice is free.
+pub fn play_loaded(file: &str, volume: f32) -> bool {
+    let k = key(file, -1.0, 0.0, 0.0);
+    if !with_audio(|a| a.cache.contains_key(&k)) {
+        return false;
+    }
+    if file.contains('\0') {
+        return false;
+    }
+    // SAFETY: the sounds' own state, under their lock (with_audio).
+    unsafe { play_once(file, volume.clamp(0.0, 4.0), 1.0) }
+}
+/// r76 (MEL-13): play_loaded at a frequency `ratio` (the game's pitch for the sound, 0.25 .. 2), its `volume` up to 16
+/// (the hit or swing volume, up to 4, times the game's own level for the sound).
+pub fn play_loaded_at(file: &str, volume: f32, ratio: f32) -> bool {
+    play_loaded_claim(file, volume, ratio, ONCE_NORMAL)
+}
+/// MEL-39 (r113): play_loaded_at with the sound's claim on a voice (ONCE_SWING, ONCE_NORMAL, ONCE_HIT).
+pub fn play_loaded_claim(file: &str, volume: f32, ratio: f32, claim: u8) -> bool {
+    let k = key(file, -1.0, 0.0, 0.0);
+    if !with_audio(|a| a.cache.contains_key(&k)) || file.contains('\0') {
+        return false;
+    }
+    let ratio = if ratio.is_finite() { ratio } else { 1.0 };
+    // SAFETY: the sounds' own state, under their lock (with_audio).
+    unsafe { play_once_as(file, volume.clamp(0.0, 16.0), ratio, claim.min(ONCE_HIT)) }
 }
 
 /// cvr::sound::Sound.

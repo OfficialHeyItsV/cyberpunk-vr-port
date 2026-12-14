@@ -707,7 +707,7 @@ fn throw_from_hand(s: &State, pl: &Handle, side: usize, two_handed: bool, mass: 
         v = lb::add(v, f3(pv));
     }
     let last = h_main.last().map_or([0.0; 3], |x| x.1);
-    log!(
+    cvr_host::vlog!(
         "[GunFlight] throw from hand (2H={two_handed}): {:.2} m/s ({:.2} {:.2} {:.2}), spin {:.1} rad/s; hand at release {:.2} m/s; gun path {:.2} m/s\n",
         speed,
         v[0],
@@ -979,7 +979,7 @@ fn launch(s: &mut State, pl: &Handle, weapon: &Handle, given: Option<(V3, V3)>, 
     cvr_rig::vrik::physhands::held_shape::clear();
     place(weapon, origin, q);
     s.world = GameWorld::about(pl);
-    log!(
+    cvr_host::vlog!(
         "[GunFlight] let go (2H={suppress_2h}, ring={ringed_hand:?}): {family} ({mass:.1} kg), v ({:.2} {:.2} {:.2}) {:.2} m/s, w ({:.1} {:.1} {:.1}) {:.1} rad/s, centre of mass ({:.3} {:.3} {:.3}), hold ({:.3} {:.3} {:.3}), {} probes, {} exact parts\n",
         v[0], v[1], v[2], speed, w[0], w[1], w[2], lb::len(w), com[0], com[1], com[2], hold.0[0], hold.0[1], hold.0[2], shape.probes.len(), exact.as_ref().map_or(0, |c| c.parts.len())
     );
@@ -1054,7 +1054,7 @@ fn hand_over(s: &mut State, weapon: &Handle, to: usize) -> bool {
     cvr_rig::vrik::two_hand::CARRY_FOREGRIP_FINGERS.store(true, Relaxed);
     cvr_rig::vrik::two_hand::REENGAGE_TWO_HAND.store(false, Relaxed);
     native::<()>("SetVRCarryLeft", &[Value::Int32(1)]);
-    log!("[GunFlight] {family}: the drawing hand let go, the support hand keeps it\n");
+    cvr_host::vlog!("[GunFlight] {family}: the drawing hand let go, the support hand keeps it\n");
     s.flight = Some(Flight { weapon: WeakHandle::from_handle(weapon), key, item, body, shape, com, mass, hold, phase: Phase::Carried { side: to }, started: s.t, rest_at: None, root, family, rays: 0, impacts: 0, origin_prev: None, carry_local: None, ease: None, carry_hand: None, carry_vel: [0.0; 3], rack: (0.0, 0.0), rack_travel: None, rack_rest: 0.0, rack_open: false, slide_lock_off: 0.0, slide_by_trigger: false, pin: None, pump: (0.0, 0.0), pump_travel: None, pump_none: false, pump_rest: 0.0, pump_flick_t0: None, pump_moving: false, exact, hands: LooseHands::default(), ring: [0.0; 2], ring_axis: [None; 2], turns: 0.0, visual: None, hit_npcs: std::collections::HashMap::new(), carried_at: s.t, from_two_hand: true, real_restored: false, handoff_left_hand: false });
     if let Some(f) = s.flight.as_mut() {
         f.carry_local = carried_at;
@@ -1150,7 +1150,7 @@ fn slide_over(s: &mut State, pl: &Handle, weapon: &Handle, to: usize) -> bool {
     set_loose(key, weapon.instance as usize);
     s.samples.clear();
     s.armed = false;
-    log!("[GunFlight] the drawing hand let go, the {} hand keeps it by the slide (back={:.0} mm, locked={still_locked})\n", if to == 0 { "left" } else { "right" }, 1000.0 * cur_back);
+    cvr_host::vlog!("[GunFlight] the drawing hand let go, the {} hand keeps it by the slide (back={:.0} mm, locked={still_locked})\n", if to == 0 { "left" } else { "right" }, 1000.0 * cur_back);
     true
 }
 
@@ -1407,7 +1407,7 @@ fn one_hand_rack(f: &mut Flight, t: f64, side: usize) {
         if unlocked_now {
             super::reload::one_hand_unlock_slide(&fw);
             f.rack_rest = t + RACK_REARM;
-            log!("[GunFlight] {}: slide unlatched by inertia ({:.0} mm -> running home)\n", f.family, 1000.0 * peak_x);
+            cvr_host::vlog!("[GunFlight] {}: slide unlatched by inertia ({:.0} mm -> running home)\n", f.family, 1000.0 * peak_x);
         }
     } else {
         (x, v) = (x.max(lock_now), hand_v);
@@ -1416,7 +1416,7 @@ fn one_hand_rack(f: &mut Flight, t: f64, side: usize) {
     f.rack = (x, v);
     let still_locked = !unlocked_now && super::reload::slide_lock_offset(&fw) > 0.0;
     if x > lock_now + 0.005 && was <= lock_now + 0.005 {
-        log!("[GunFlight] {}: the frame runs out of the hand ({:+.2} m/s, the hand {:+.2})\n", f.family, v, hand_v);
+        cvr_host::vlog!("[GunFlight] {}: the frame runs out of the hand ({:+.2} m/s, the hand {:+.2})\n", f.family, v, hand_v);
     }
     if still_locked {
         // Slide stays latched back on its stop: actively write `lockLocal` (plus any small sub-unlatch pull)
@@ -1438,7 +1438,7 @@ fn one_hand_rack(f: &mut Flight, t: f64, side: usize) {
             super::reload::one_hand_rack(&fw, frac);
             if rearm {
                 f.rack_rest = t + RACK_REARM;
-                log!("[GunFlight] {}: racked by the slide (the frame's inertia, {:.0} mm)\n", f.family, 1000.0 * peak_x);
+                cvr_host::vlog!("[GunFlight] {}: racked by the slide (the frame's inertia, {:.0} mm)\n", f.family, 1000.0 * peak_x);
             }
         }
     }
@@ -1598,7 +1598,7 @@ fn one_hand_pump(f: &mut Flight, t: f64, side: usize, grip: bool) {
         if x <= 0.002 {
             if !action_locked && t >= f.pump_rest && -hand_v >= PUMP_FLICK_THRESH && axial_dominant {
                 f.pump_flick_t0 = Some(t);
-                log!(
+                cvr_host::vlog!(
                     "[GunFlight] {}: one-hand pump flick triggered (axial {:.2} m/s)\n",
                     f.family,
                     -hand_v
@@ -1628,10 +1628,10 @@ fn one_hand_pump(f: &mut Flight, t: f64, side: usize, grip: bool) {
             return;
         }
         if x >= 0.75 * travel && was < 0.75 * travel {
-            log!("[GunFlight] {}: one-hand pump open ({:.0} mm)\n", f.family, 1000.0 * x);
+            cvr_host::vlog!("[GunFlight] {}: one-hand pump open ({:.0} mm)\n", f.family, 1000.0 * x);
         }
         if x <= 0.14 * travel && was > 0.14 * travel {
-            log!("[GunFlight] {}: one-hand pump shut\n", f.family);
+            cvr_host::vlog!("[GunFlight] {}: one-hand pump shut\n", f.family);
         }
     }
     // the receiver ahead along its barrel by what it ran: the fore-end stays where the hand holds it
@@ -1708,7 +1708,7 @@ fn relaunch(s: &mut State, pl: &Handle) {
     s.world = GameWorld::about(pl);
     s.samples.clear();
     clear_hand_motions(s);
-    log!("[GunFlight] let go from the other hand (2H={suppress_2h}, ring={ringed_hand:?}): v {:.2} m/s, w {:.1} rad/s\n", speed, lb::len(w));
+    cvr_host::vlog!("[GunFlight] let go from the other hand (2H={suppress_2h}, ring={ringed_hand:?}): v {:.2} m/s, w {:.1} rad/s\n", speed, lb::len(w));
 }
 
 /// The nearest a hand at `p` is to the gun: its grip (along the way the grip went since the last frame, so a fast gun
@@ -1774,7 +1774,7 @@ fn catch_with(s: &mut State, pl: &Handle, side: usize, force_slide_by_trigger: b
     }
     let nearer = grip.as_ref().zip(own).is_some_and(|(g, o)| g.score < o.0);
     if let (Some(g), Some(o)) = (&grip, own) {
-        log!("[GunFlight] the hand met it {:.0} mm / {:.0} deg off its grip, {:.0} mm / {:.0} deg off the slide's {}\n", 1000.0 * o.1, o.2, 1000.0 * g.off, g.turn, g.style);
+        cvr_host::vlog!("[GunFlight] the hand met it {:.0} mm / {:.0} deg off its grip, {:.0} mm / {:.0} deg off the slide's {}\n", 1000.0 * o.1, o.2, 1000.0 * g.off, g.turn, g.style);
     }
     // Align slide-catch radius with `CATCH_BODY (0.12 m)` when the hand is genuinely closer to the slide than the handle,
     // so pre-buffered mid-air slide catches don't get hijacked onto the grip at 90-125 mm!
@@ -1805,7 +1805,7 @@ fn catch_with(s: &mut State, pl: &Handle, side: usize, force_slide_by_trigger: b
             cvr_rig::vrik::two_hand::CARRY_FOREGRIP_FINGERS.store(false, Relaxed);
             native::<()>("SetVRCarryLeft", &[Value::Int32(1)]);
         }
-        log!(
+        cvr_host::vlog!(
             "[GunFlight] caught by the {} hand by the slide {:.2} s after its launch or a hand's last touch (hand at ({:.3} {:.3} {:.3}) in the gun, grip {}, brought {:.0} mm, back {:.0} mm)\n",
             if side == 0 { "left" } else { "right" },
             s.t - f.started,
@@ -1837,7 +1837,7 @@ fn catch_with(s: &mut State, pl: &Handle, side: usize, force_slide_by_trigger: b
     f.pump_flick_t0 = None;
     f.pump_moving = false;
     f.phase = Phase::Caught { side, from, to: f.hold, t0: s.t, settled: false };
-    log!(
+    cvr_host::vlog!(
         "[GunFlight] caught by the {} hand {:.2} s after its launch or a hand's last touch ({} rays, {} impacts), eased from ({:.3} {:.3} {:.3}) to its hold\n",
         if side == 0 { "left" } else { "right" },
         s.t - f.started,
@@ -1879,7 +1879,7 @@ fn start_home(s: &mut State, pl: &Handle, why: &str) {
     };
     let dist = lb::len(lb::sub(to.0, from.0));
     let span = (dist / HOME_SPEED).clamp(HOME_MIN, HOME_MAX);
-    log!("[GunFlight] {why}: home to its holster, {dist:.2} m in {span:.2} s\n");
+    cvr_host::vlog!("[GunFlight] {why}: home to its holster, {dist:.2} m in {span:.2} s\n");
     f.phase = Phase::Home { from, to, t0: s.t, span };
 }
 fn finish_home(s: &mut State, pl: &Handle, at: (V3, Q)) {
@@ -1904,7 +1904,7 @@ fn finish_home(s: &mut State, pl: &Handle, at: (V3, Q)) {
     } else if !ok && handed_off {
         super::holster::abort_flight(&f.item);
     }
-    log!("[GunFlight] home: {} ({})\n", f.family, if ok { "teleported to holster" } else { "put away" });
+    cvr_host::vlog!("[GunFlight] home: {} ({})\n", f.family, if ok { "teleported to holster" } else { "put away" });
     set_loose(0, 0);
 }
 fn release_flags() {
@@ -1960,7 +1960,7 @@ fn check_thrown_npc_impact(f: &mut Flight, pl: &Handle, t: f64, prev_origin: V3,
     super::gun_sounds::impact(vis, speed, CName::hashed("flesh").0, if long { super::gun_sounds::Thing::LongGun } else { super::gun_sounds::Thing::SmallGun });
     let stun = !is_leg;
     let ok = !fw.is_null() && super::melee::firearm_impact_attack(pl, &fw, &npc, hit_pos, travel, body_part, stun, true, 0);
-    log!(
+    cvr_host::vlog!(
         "[GunFlight] thrown hit npc={npc_id} family={} speed={speed:.2} m/s part={body_part} leg={is_leg} stun={stun} started={ok}\n",
         f.family
     );
@@ -1977,7 +1977,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
             // SAFETY: an exported atomic.
             unsafe { CyberpunkVR_FramegenCapture.store(1, Relaxed) };
             s.dev_capture = None;
-            log!("[GunFlight] framegen inputs captured in flight\n");
+            cvr_host::vlog!("[GunFlight] framegen inputs captured in flight\n");
         } else {
             *n -= 1;
         }
@@ -2049,13 +2049,13 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
                 cvr_rig::vrik::xinput::WEAPON_LOOSE.store(false, Relaxed);
                 cvr_rig::vrik::xinput::WEAPON_HELD_LOOSE.store(false, Relaxed);
                 cvr_rig::vrik::xinput::HAND_EMPTY.store(false, Relaxed);
-                log!("[GunFlight] {} handed off to holster copy after non-holster weapon swap\n", f.family);
+                cvr_host::vlog!("[GunFlight] {} handed off to holster copy after non-holster weapon swap\n", f.family);
             } else {
                 if let Some(mut old) = s.flight.take() {
                     if let Phase::Slide { side } = old.phase {
                         unpin(&mut old, side);
                     }
-                    log!("[GunFlight] {} flight ended after non-holster weapon swap (no holster copy)\n", old.family);
+                    cvr_host::vlog!("[GunFlight] {} flight ended after non-holster weapon swap (no holster copy)\n", old.family);
                 }
                 release_flags();
                 return;
@@ -2081,7 +2081,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
                     }
                 }
                 super::holster::abort_flight(&old.item);
-                log!("[GunFlight] {} re-drawn while returning -- aborted copy flight cleanly\n", old.family);
+                cvr_host::vlog!("[GunFlight] {} re-drawn while returning -- aborted copy flight cleanly\n", old.family);
             }
             release_flags();
             return;
@@ -2135,7 +2135,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
             }
             if f.body.hand_knock > 0.6 && s.said < 40 {
                 s.said += 1;
-                log!("[GunFlight] on the hand: parts {:#06x}, {:.2} m/s\n", f.body.hand_parts, f.body.hand_knock);
+                cvr_host::vlog!("[GunFlight] on the hand: parts {:#06x}, {:.2} m/s\n", f.body.hand_parts, f.body.hand_knock);
             }
             f.rays += s.world.rays;
             f.impacts += heard.len() as u32;
@@ -2143,7 +2143,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
             for i in heard.iter().take(1) {
                 if s.said < 40 {
                     s.said += 1;
-                    log!("[GunFlight] struck {} at {:.2} m/s\n", CName(i.material).text(), i.speed);
+                    cvr_host::vlog!("[GunFlight] struck {} at {:.2} m/s\n", CName(i.material).text(), i.speed);
                 }
                 let long = f.shape.probes.iter().map(|o| o[1]).fold(f64::MIN, f64::max) - f.shape.probes.iter().map(|o| o[1]).fold(f64::MAX, f64::min) > 0.45;
                 let vis = f.visual.as_ref().unwrap_or(&fw);
@@ -2209,7 +2209,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
                 // `to = f.hold` BEFORE `reload::tick` runs and captures any still-held trigger pinch `HeldRef`!
                 if side == draw_side() {
                     if let Some(d) = s.flight.take() {
-                        log!("[GunFlight] {} in the hand\n", d.family);
+                        cvr_host::vlog!("[GunFlight] {} in the hand\n", d.family);
                     }
                     release_flags();
                     s.armed = s.grip[side];
@@ -2217,7 +2217,7 @@ fn fly(s: &mut State, pl: &Handle, dt: f64) {
                 } else {
                     f.phase = Phase::Carried { side };
                     f.carry_local = Some(to);
-                    log!("[GunFlight] {} carried in the other hand\n", f.family);
+                    cvr_host::vlog!("[GunFlight] {} carried in the other hand\n", f.family);
                 }
             } else {
                 let u = ((t - t0) / CATCH_EASE).min(1.0);
@@ -2302,7 +2302,7 @@ fn update(s: &mut State, dt: f64) -> R<()> {
                         if !open && forced != Some(side) {
                             if s.catch_until[side] > 0.0 && s.t > s.catch_until[side] {
                                 let (g, b) = s.catch_near[side];
-                                log!("[GunFlight] the {} hand closed {:.3} m from the grip, {:.3} m from the barrel: missed\n", if side == 0 { "left" } else { "right" }, g, b);
+                                cvr_host::vlog!("[GunFlight] the {} hand closed {:.3} m from the grip, {:.3} m from the barrel: missed\n", if side == 0 { "left" } else { "right" }, g, b);
                                 s.catch_until[side] = 0.0;
                             }
                             continue;
@@ -2652,7 +2652,7 @@ pub(in crate::mechanics) fn cancel_if_loaned() {
                 give_back(&fw, &pl, f.hold);
             }
             release_flags();
-            log!("[GunFlight] cancelled flight of range-loaned weapon {}\n", f.family);
+            cvr_host::vlog!("[GunFlight] cancelled flight of range-loaned weapon {}\n", f.family);
         }
     }
 }

@@ -7,7 +7,7 @@
 //! The state is owned here; in the Rust build OpenXRManager's members are references to it.
 #![cfg_attr(test, allow(dead_code, unused_imports))]
 use cvr_body::xr::{conjugate_quat, multiply_quat, rotate_vector, Quat, Vec3};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use crate::calibration::AtomicF32;
 use crate::hands::Pose;
@@ -102,6 +102,44 @@ pub extern "C" fn cvr_xr_frame_aim_time_now() -> i64 {
     let now = now_us();
     let d = now.saturating_sub(a.stamp_us);
     a.time + (d.min(40000) * 1000) as i64
+}
+
+/// PACE-02 (r118): THE GAME TICK'S AIM, STEPPED IN WHOLE DISPLAY PERIODS (cvr_host::pace::AimStep). The tick took the
+/// aim of the XR cycle current when it ran, so a tick that runs about when the next cycle's aim is published got this
+/// cycle's or the next one's by chance: the head and the hands placed 1 or 3 display periods on from the last
+/// frame's where the frames are 2 apart (0 or 2 where they are 1). While the ticks keep a cadence of whole periods
+/// the aim goes on from the last tick's instead.
+static AIM_STEP: std::sync::Mutex<cvr_host::pace::AimStep> = std::sync::Mutex::new(cvr_host::pace::AimStep::new());
+/// The cycle (its aim epoch) of the last tick and how far that tick's aim was from the cycle's own, and the same of
+/// the head sample; all three written and read under the sample lock.
+static TICK_EPOCH: AtomicU64 = AtomicU64::new(!0);
+static TICK_OFF: AtomicI64 = AtomicI64::new(0);
+static SAMPLE_OFF: AtomicI64 = AtomicI64::new(0);
+/// PACE (r118), for the DEBUG line: the ticks, those whose aim was stepped, those of them over a race at the cycle's
+/// edge, and the times the stepped aim was given up for the cycle's.
+pub fn aim_step_counts() -> [u64; 4] {
+    let s = AIM_STEP.lock().unwrap_or_else(|p| p.into_inner());
+    [s.ticks, s.stepped, s.edges, s.resyncs]
+}
+/// PACE-04 (r119), for the DEBUG line: the ticks the frame queue's drain moved.
+pub fn aim_moved_count() -> u64 {
+    AIM_STEP.lock().unwrap_or_else(|p| p.into_inner()).moved
+}
+/// The aim of the game tick that runs now: the cycle's aim as read, and the tick's offset from it (0: the cycle's
+/// own, as before -- no aim yet, no display period yet, or the pose taken from the cycle's own locate).
+#[cfg(not(test))]
+fn tick_aim() -> (AimSnapshot, i64) {
+    let a = aim();
+    // SAFETY: the panel's knob.
+    if a.time <= 0 || unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CyberpunkVR_PoseFromCycle)) } != 0 {
+        // PACE-04 (r119): a step of the frame queue's drain is not kept for a later tick
+        let _ = cvr_host::pace::take_aim_moved();
+        return (a, 0);
+    }
+    let period = cvr_gpu::framegen_core::display_period_ns();
+    // PACE-04 (r119): a tick the pacing moved later (the frame queue's drain) has its slot and its aim moved as far
+    let stepped = AIM_STEP.lock().unwrap_or_else(|p| p.into_inner()).step_moved(now_us(), a.time, period, cvr_host::pace::take_aim_moved);
+    (a, stepped - a.time)
 }
 
 /// OpenXRManager::GetCycleHeadPoseLocal: the pose the last XR cycle located, in LOCAL space.
@@ -251,9 +289,33 @@ pub unsafe extern "C" fn cvr_xr_acquire_frame_head_sample(out: *mut HeadPose, se
         if prefer_native && crate::published::cvr_xr_native_frame_head(out, sequence, sampled_us, frame_time, core::ptr::null_mut()) {
             return true;
         }
+        acquire_at(None, out, sequence, sampled_us, frame_time)
+    }
+}
+/// AcquireFrameHeadSample's body. `tick` (PACE-02, r118): the game tick's own read of the aim and its offset from it
+/// (tick_aim); none for every other reader, which gets the tick's offset while the tick's cycle is still the current
+/// one (so the tick's sample), else the cycle's own aim as before.
+///
+/// # Safety
+/// `sequence`, `sampled_us` and `frame_time` are null or valid.
+#[cfg(not(test))]
+unsafe fn acquire_at(tick: Option<(AimSnapshot, i64)>, out: &mut HeadPose, sequence: *mut u64, sampled_us: *mut u64, frame_time: *mut i64) -> bool {
+    // SAFETY (whole body): the caller's outputs.
+    unsafe {
         let guard = FRAME.sample_lock.lock();
         let s = FRAME.sample.get(&guard);
-        let a = aim();
+        let (a, off) = match tick {
+            Some((a, off)) => {
+                TICK_EPOCH.store(a.epoch, Ordering::Relaxed);
+                TICK_OFF.store(off, Ordering::Relaxed);
+                (a, off)
+            }
+            None => {
+                let a = aim();
+                (a, if TICK_EPOCH.load(Ordering::Relaxed) == a.epoch { TICK_OFF.load(Ordering::Relaxed) } else { 0 })
+            }
+        };
+        let same_aim = |s: &SampleState| s.epoch == a.epoch && SAMPLE_OFF.load(Ordering::Relaxed) == off;
         let give = |s: &SampleState, out: &mut HeadPose| {
             *out = s.pose;
             if let Some(v) = sequence.as_mut() {
@@ -266,12 +328,12 @@ pub unsafe extern "C" fn cvr_xr_acquire_frame_head_sample(out: *mut HeadPose, se
                 *v = s.aim;
             }
         };
-        if s.epoch == a.epoch && s.pose.valid && s.pose.origin_serial == crate::tracking::origin_serial() {
+        if same_aim(s) && s.pose.valid && s.pose.origin_serial == crate::tracking::origin_serial() {
             give(s, out);
             return true;
         }
         let mut p = HeadPose::EMPTY;
-        let mut ok = a.time > 0 && cvr_xr_locate_head_pose_at(a.time, &mut p) && p.valid;
+        let mut ok = a.time > 0 && cvr_xr_locate_head_pose_at(a.time + off, &mut p) && p.valid;
         let located_at_aim = ok;
         if !ok {
             ok = crate::tracking::cvr_xr_get_head_pose(&mut p) && p.valid; // pre-session / locate failure
@@ -279,13 +341,14 @@ pub unsafe extern "C" fn cvr_xr_acquire_frame_head_sample(out: *mut HeadPose, se
         if !ok || crate::published::external_reset_pending() || p.origin_serial != crate::tracking::origin_serial() {
             return false;
         }
-        if s.epoch != a.epoch || !s.pose.valid || s.pose.origin_serial != p.origin_serial {
+        if !same_aim(s) || !s.pose.valid || s.pose.origin_serial != p.origin_serial {
             crate::posture::cvr_xr_update_body_posture(&mut p);
             s.pose = p;
             s.epoch = a.epoch;
+            SAMPLE_OFF.store(off, Ordering::Relaxed);
             s.sequence += 1;
             s.stamp_us = now_us();
-            s.aim = if located_at_aim { a.time } else { 0 };
+            s.aim = if located_at_aim { a.time + off } else { 0 };
         }
         give(s, out);
         out.valid
@@ -332,7 +395,9 @@ pub unsafe extern "C" fn cvr_xr_get_roomscale_sample(out: *mut crate::tracking::
         // The native tick starts a NEW pose transaction: it samples XR, not the preceding tick's controller packet.
         let mut head = HeadPose::EMPTY;
         let (mut sequence, mut sampled_us, mut aim) = (0u64, 0u64, 0i64);
-        let have_frame = cvr_xr_acquire_frame_head_sample(&mut head, &mut sequence, &mut sampled_us, &mut aim, false);
+        // PACE-02 (r118): at the aim this tick's cadence gives it (tick_aim), not at whichever cycle's is current now
+        let have_frame =
+            !crate::published::external_reset_pending() && acquire_at(Some(tick_aim()), &mut head, &mut sequence, &mut sampled_us, &mut aim);
         tracking = crate::tracking::roomscale_sample();
         tracking.valid = tracking.valid && running() && !crate::published::external_reset_pending();
         if cvr_swimming_active() {

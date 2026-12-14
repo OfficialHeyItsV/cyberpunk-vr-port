@@ -716,17 +716,29 @@ unsafe fn cycle_picture(c: &CycleSubmitIn, s: &mut Submit) -> bool {
         // On the runtime's queue a capture still running on the game's is not taken: the one before it when finished
         // and not sent, else the last frame goes again.
         let mut taken: crate::xr_capture_state::Taken = core::mem::zeroed();
+        // PACE-03 (r118): under SteamVR the frames go out in order without frame generation too (`steamvr` where
+        // `current_fg` stood; the other runtimes read finished captures only without generation, so nothing changes
+        // for them). Without it a frame the GPU finished about when this cycle takes one was sent again and the next
+        // cycle took the newest: the one between never shown, a repeat and a skip in pairs.
         let finished = crate::xr_capture_state::Finished {
             only: finished_capture,
-            buffer: finished_capture && current_fg && read(&*(&raw const crate::xr_cycle_end::CyberpunkVR_SteamVrFrameBuffer)) != 0,
+            buffer: finished_capture && steamvr && read(&*(&raw const crate::xr_cycle_end::CyberpunkVR_SteamVrFrameBuffer)) != 0,
         };
-        if crate::xr_capture_state::take(
+        // PACE-04 (r119): a cycle that takes the older finished frame with the newest finished too has a whole frame
+        // waiting behind it; while cycles keep finding that, frame generation's pacing lets the wait out again
+        // (cvr_host::pace::QueueDrain).
+        let buffered_before = crate::xr_capture_state::CyberpunkVR_XrCaptureBuffered.load(Relaxed);
+        let took = crate::xr_capture_state::take(
             stereo_submit && view_count >= 2,
             read(&*(&raw const CyberpunkVR_VrcamEyeReuseMax)),
             core_fg::cvr_framegen_capture_inputs_enabled(),
             finished,
             &mut taken,
-        ) {
+        );
+        if finished.buffer && current_fg {
+            cvr_host::pace::queue_note(crate::xr_capture_state::CyberpunkVR_XrCaptureBuffered.load(Relaxed) != buffered_before);
+        }
+        if took {
             mono_source = taken.texture;
             serial = taken.serial;
             capture_ms = taken.capture_ms;

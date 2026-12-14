@@ -134,6 +134,8 @@ unsafe extern "C" fn query(tester: usize, out: *mut WorldHit, screen: *const [f3
     let state = guard.get_or_insert_with(CursorState::default);
     let Some(current) = current.filter(|_| keypad_input_active()) else {
         *state = CursorState::default();
+        // CMP-01 (r105): no keypad has the cursor: the computer pointer's record, when it has a fresh one for this tester
+        pointer_write(tester, out, screen);
         return result;
     };
     let root = current.root.lock();
@@ -338,4 +340,170 @@ pub unsafe fn update(root: &Handle) -> i32 {
         CyberpunkVR_KeypadLayer = layer.instance as u64;
     }
     active as i32
+}
+
+// ---- CMP-01 (r105): the computer pointer. While a computer is in use and no keypad panel has the cursor, the mechanic
+// (cvr-ffi's mechanics/computer_pointer.rs) reports each frame where the hand's ray meets the computer's screen: the
+// game's own hit record from its picker (world_touch.rs's ray_pick). The query's detour writes that record into the
+// tester's answer (its "no keypad" branch above), so the game's cursor, hover and click are at the hand's ray;
+// xinput.rs reads the state for the trigger's click (CMP-03). Weak references only, as the keypad's scope.
+struct PointerHit {
+    /// The picker's record of the last pick that met the screen in this use (a null window: none yet).
+    hit: WorldHit,
+    /// The world layer above that window: its hit tester is the one the record is written for.
+    layer: WeakHandle,
+    /// The computer in use: the entity the tester has selected.
+    device: u64,
+}
+// SAFETY: as Scope; only touched under its mutex.
+unsafe impl Send for PointerHit {}
+static POINTER: Mutex<Option<PointerHit>> = Mutex::new(None);
+/// The clock of the mechanic's last report (0: none -- no computer is pointed at).
+static POINTER_STAMP: AtomicU64 = AtomicU64::new(0);
+/// Whether that report's pick met the screen.
+static POINTER_ON_SCREEN: AtomicBool = AtomicBool::new(false);
+/// For the mechanic's log: the answers written, why the last one was not (1 the tester has another device, or none,
+/// selected; 2 the tester is not the one of the window's layer; 3 the window is gone or hidden, or the component is
+/// gone), and the trigger's clicks (CMP-03, counted by the merge).
+static POINTER_WRITES: AtomicU64 = AtomicU64::new(0);
+static POINTER_WHY: AtomicU64 = AtomicU64::new(0);
+static POINTER_CLICKS: AtomicU64 = AtomicU64::new(0);
+
+/// The world layer a widget lies on: the layer of the layer proxy found on the way up its parents (as `update` finds
+/// the keypad's), null when there is none or it is no inkWorldLayer.
+unsafe fn world_layer_of(start: &Handle) -> Handle {
+    let mut layer = Handle::null();
+    let mut current = start.clone();
+    let mut i = 0;
+    while !current.is_null() && i < 24 {
+        let w = current.instance as *const c_void;
+        let proxy = (*((w as *const u8).add(WIDGET_LAYER_PROXY) as *const Handle)).clone();
+        if !proxy.is_null() {
+            layer = weak_at(proxy.instance, PROXY_LAYER).lock();
+        }
+        current = weak_at(w, WIDGET_PARENT).lock();
+        i += 1;
+    }
+    if !layer.is_null() && class_is(layer.instance, "inkWorldLayer") {
+        layer
+    } else {
+        Handle::null()
+    }
+}
+
+/// CMP-01: the query's hook is in, so a reported pointer can become the game's cursor.
+pub fn pointer_ready() -> bool {
+    HOOK_READY.load(Ordering::Acquire)
+}
+/// CMP-01: the mechanic's report for this frame: the computer in use (`device`, its entity id), its game controller's
+/// root widget (null: unknown) and where the hand's ray meets its screen (None: beside it). An off-screen report
+/// keeps the record of the last pick that met this computer's screen, so the cursor rests where it was. Answers 1
+/// when the pick met the screen and its record was taken, 0 beside the screen, -1 when a pick could not be placed on
+/// a world layer (nothing is written for it), -2 when the hook is not in or there is no device.
+///
+/// # Safety
+/// On the game's main thread; `root` is null or a live inkWidget's handle.
+pub unsafe fn pointer_report(device: u64, root: &Handle, pick: Option<&super::world_touch::RayPick>) -> i32 {
+    if device == 0 || !HOOK_READY.load(Ordering::Acquire) {
+        pointer_clear();
+        return -2;
+    }
+    let mut answer = 0;
+    {
+        let mut guard = POINTER.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.as_ref().is_some_and(|p| p.device == device) {
+            *guard = Some(PointerHit {
+                hit: WorldHit::default(),
+                layer: WeakHandle::null(),
+                device,
+            });
+        }
+        if let (Some(state), Some(pick)) = (guard.as_mut(), pick) {
+            let window = pick.window.lock();
+            let mut layer = world_layer_of(&window);
+            if layer.is_null() {
+                layer = world_layer_of(root);
+            }
+            if window.is_null() || layer.is_null() {
+                answer = -1;
+            } else {
+                state.hit = WorldHit {
+                    window: pick.window.clone(),
+                    component: pick.component.clone(),
+                    local: pick.local,
+                    cursor: pick.cursor,
+                    screen: [0.0; 2],
+                };
+                state.layer = WeakHandle::from_handle(&layer);
+                answer = 1;
+            }
+        }
+    }
+    POINTER_ON_SCREEN.store(answer == 1, Ordering::Release);
+    POINTER_STAMP.store(GetTickCount64(), Ordering::Release);
+    answer
+}
+/// CMP-01: no computer is pointed at (none in use, the switch off, a keypad or a menu has the input, no hand ray): the
+/// report and its record taken back at once -- from the next query and the next poll on nothing is written, added or
+/// taken.
+pub fn pointer_clear() {
+    POINTER_ON_SCREEN.store(false, Ordering::Release);
+    if POINTER_STAMP.swap(0, Ordering::AcqRel) != 0 {
+        *POINTER.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+/// CMP-03: what the merge reads on a poll: whether a computer is pointed at (the mechanic reported within 150 ms),
+/// and whether that report's pick met the screen.
+pub fn pointer_state() -> (bool, bool) {
+    // SAFETY: the system clock.
+    let pointing = cvr_input::pointer::fresh(POINTER_STAMP.load(Ordering::Acquire), unsafe { GetTickCount64() });
+    (pointing, pointing && POINTER_ON_SCREEN.load(Ordering::Acquire))
+}
+/// For the mechanic's log: how many answers the detour has written, why the last refused one was (0: none), and
+/// how many clicks the trigger has made.
+pub fn pointer_counts() -> (u64, u64, u64) {
+    (POINTER_WRITES.load(Ordering::Relaxed), POINTER_WHY.swap(0, Ordering::Relaxed), POINTER_CLICKS.load(Ordering::Relaxed))
+}
+/// CMP-03: the merge began a click (the pad's X for a trigger pulled on the screen).
+pub(super) fn pointer_clicked() {
+    POINTER_CLICKS.fetch_add(1, Ordering::Relaxed);
+}
+/// CMP-01: the pointer's record into the tester's answer. Nothing is written unless the mechanic reported within
+/// 150 ms, the hand has met the screen in this use (there is a record), no menu and no VR UI holds the input, the
+/// tester's selected device is the computer in use, the record's window lies on this tester's world layer, the
+/// window is alive and visible up its parents and its component is alive. The five fields are the ones the keypad's
+/// path writes.
+unsafe fn pointer_write(tester: usize, out: *mut WorldHit, screen: *const [f32; 2]) {
+    if !cvr_input::pointer::fresh(POINTER_STAMP.load(Ordering::Acquire), GetTickCount64()) {
+        return;
+    }
+    if out.is_null() || screen.is_null() || menu_mode() != 0 || cvr_cpp_vrui_captures_input() {
+        return;
+    }
+    let guard = POINTER.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(p) = guard.as_ref() else { return };
+    if p.hit.window.instance.is_null() {
+        return;
+    }
+    if at::<u64>(tester as *const c_void, TESTER_DEVICE) != p.device {
+        POINTER_WHY.store(1, Ordering::Relaxed);
+        return;
+    }
+    let layer = p.layer.lock();
+    if layer.is_null() || at::<usize>(layer.instance, LAYER_TESTER) != tester {
+        POINTER_WHY.store(2, Ordering::Relaxed);
+        return;
+    }
+    let window = p.hit.window.lock();
+    if window.is_null() || !visible(&window) || !alive(&p.hit.component) {
+        POINTER_WHY.store(3, Ordering::Relaxed);
+        return;
+    }
+    let out_hit = &mut *out;
+    WeakHandle::assign(&mut out_hit.window, &p.hit.window);
+    WeakHandle::assign(&mut out_hit.component, &p.hit.component);
+    out_hit.cursor = p.hit.cursor;
+    out_hit.local = p.hit.local;
+    out_hit.screen = *screen;
+    POINTER_WRITES.fetch_add(1, Ordering::Relaxed);
 }

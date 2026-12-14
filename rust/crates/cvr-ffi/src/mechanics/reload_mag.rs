@@ -224,10 +224,15 @@ fn mag_skin(weapon: &Handle) -> Option<String> {
     }
     None
 }
-/// Multi-part magazine entities (Quasar `mag_mesh` + `mag_mesh_01..17` where `mag_mesh_16` is the disc body,
-/// Defender/MA70/Masamune/Overture) name their plain static meshes `mag_mesh` and `mag_mesh_NN`.
+/// RLD-11 (r108, from 0.2.9): the LMG drum box's parts (Defender, MA70) ride with the magazine.
+static DRUM_BOX: &str = "drum_box_";
+/// Multi-part magazine entities name their plain static meshes `mag_mesh` and `mag_mesh_NN`
+/// (Quasar `mag_mesh` + `mag_mesh_01..17` where `mag_mesh_16` is the disc body, Masamune, Overture),
+/// and LMG drum boxes (Defender, MA70) additionally carry the box body and its decals under `drum_box_00..02`.
 pub(super) fn is_mag_mesh_comp(name: &str) -> bool {
-    name == "mag_mesh" || name.starts_with("mag_mesh_")
+    // r109: RLD-11's prefix read through black_box, so its text stays in the DLL for the checklist (the optimizer had
+    // folded every literal "drum_box_" into compares of an 8-byte number and a byte); the same test as before
+    name == "mag_mesh" || name.starts_with("mag_mesh_") || name.starts_with(std::hint::black_box(DRUM_BOX))
 }
 fn apply_skin(s: &mut State) {
     let Some(skin) = s.frame.mag.skin_want.clone() else { return };
@@ -250,11 +255,6 @@ fn held_mag_empty(s: &State) -> bool {
 fn drop_mag_empty(s: &State) -> bool {
     s.frame.mag.drop_rounds.is_some_and(|r| r <= 0)
 }
-/// Switches a spawned magazine entity between its loaded `mag_mesh*` and its top-round-stripped `vrp_mag_empty`
-/// component, AND unconditionally disables any legacy `entSkinnedMeshComponent` / shadow `entMeshComponent`
-/// whenever `mag_mesh*` is authored on the template. (Templates repacked with `mag_mesh` left the base skinned
-/// component enabled; on Tsunami Nue its `BindPose * IBM` adds an extra 63.3 mm shift straight through the hand
-/// and wrist, and on all other weapons it causes Z-fighting / default-skin bleed on iconic magazines.)
 pub(super) fn sync_mag_empty(e: &Handle, empty: bool) {
     if e.is_null() {
         return;
@@ -812,7 +812,7 @@ fn take_dropped(s: &mut State, c: &Ctx, mc: &J, side: usize) -> bool {
     mg.variant.get_or_insert(1);
     mag_fade(s, mc, true, side, None);
     play_snd(&c.weapon, c.snd.s("magGrab"));
-    log!("[MagWell] the loose magazine taken back by the hand {:.0} mm from the palm ({} rounds in it)\n", 1000.0 * d, rounds.unwrap_or(0));
+    cvr_host::vlog!("[MagWell] the loose magazine taken back by the hand {:.0} mm from the palm ({} rounds in it)\n", 1000.0 * d, rounds.unwrap_or(0));
     true
 }
 /// The magazine taken off the hand or out of the air goes into the hold over this long, s: from the pose it was caught
@@ -894,7 +894,7 @@ pub(super) fn loose_tick(s: &mut State, weapon: &Handle, mc: &J, dt: f64) -> boo
         let mut hands = super::loose_hands::LooseHands::default();
         hands.part([super::loose_hands::Free::Fingers; 2]);
         let root = super::loose_hands::root_of(&e);
-        log!("[MagWell] the dropped magazine has its exact shape ({} parts, {} probes)\n", exact.parts.len(), shape.probes.len());
+        cvr_host::vlog!("[MagWell] the dropped magazine has its exact shape ({} parts, {} probes)\n", exact.parts.len(), shape.probes.len());
         *g = Some(LooseMag { id, entity: e, root, exact, shape, com, body, hands, world: super::gun_flight::GameWorld::about(&super::belt::player()), prm });
     }
     let Some(l) = g.as_mut() else { return false };
@@ -1380,7 +1380,7 @@ fn palm_tick(s: &mut State, c: &Ctx, mc: &J, side: usize, lp2: V3, lk2: Q) {
                 s.frame.mag.palm.last_local = Some((p, q));
                 if !s.frame.mag.palm.logged {
                     s.frame.mag.palm.logged = true;
-                    log!("[MagPalm] companion mag riding in {} slot (lp2={:.3?})\n", if s.frame.mag.palm.companion_is_fresh { "outer/LEFT" } else { "inner/RIGHT" }, lp2);
+                    cvr_host::vlog!("[MagPalm] companion mag riding in {} slot (lp2={:.3?})\n", if s.frame.mag.palm.companion_is_fresh { "outer/LEFT" } else { "inner/RIGHT" }, lp2);
                 }
                 return;
             }
@@ -1395,7 +1395,7 @@ fn palm_tick(s: &mut State, c: &Ctx, mc: &J, side: usize, lp2: V3, lk2: Q) {
     s.frame.mag.palm.last_world = Some((p_led, target_q));
     if !s.frame.mag.palm.logged {
         s.frame.mag.palm.logged = true;
-        log!("[MagPalm] companion mag world-placed in {} slot (lp2={:.3?})\n", if s.frame.mag.palm.companion_is_fresh { "outer/LEFT" } else { "inner/RIGHT" }, lp2);
+        cvr_host::vlog!("[MagPalm] companion mag world-placed in {} slot (lp2={:.3?})\n", if s.frame.mag.palm.companion_is_fresh { "outer/LEFT" } else { "inner/RIGHT" }, lp2);
     }
 }
 fn mag_fade(s: &mut State, mc: &J, on: bool, side: usize, depth: Option<f64>) {
@@ -1530,6 +1530,37 @@ fn hand_target_slot(s: &mut State, c: &Ctx, mc: &J, side: usize, slot: PalmSlot)
     }
     Some((t, rq, l0, k))
 }
+/// r45: A WORLD POSE SAID IN A SLOT'S OWN FRAME, which is what a carrier is placed in (hold_place). The slot's world
+/// position and orientation as hold_slot_tr gives them, then the pose: world = slot * local, so local = conj(slot) *
+/// world.
+fn in_slot(sp: V3, sq: Q, p: V3, q: Q) -> (V3, Q) {
+    (qrot(neg(sq), sub(p, sp)), qmul(neg(sq), q))
+}
+/// r45: HOW LONG THE LAST STRETCH TAKES on a gun with no time of its own for it (mag.selfSeat.time): the way that is
+/// left at the pace a hand pushes a magazine home, never under three frames at 90 a second nor over 90 ms.
+fn glide_t(d: f64) -> f64 {
+    let t = d / 0.45;
+    if t < 0.035 {
+        0.035
+    } else if t > 0.09 {
+        0.09
+    } else {
+        t
+    }
+}
+/// r45: WHERE THE GUN'S OWN MAGAZINE IS DRAWN, for a weapon whose config seats the carried one somewhere else
+/// (`mag.seatDrawn`: from the seat the config aims at, in the magazine's own axes). The Omaha's own magazine is drawn
+/// 14.2 mm further out of the grip than its config pushes the carried one, the Ticon's 3 mm further forward -- read off
+/// the assets and seen on the meshes: the baseplate flush under the grip there, sunk into it at the config's seat.
+/// Everything up to the click is left as their author tuned it in the headset; the last stretch -- the glide, in the
+/// magazine's block -- ends here, on the magazine that is drawn the frame after.
+fn drawn(mc: &J, seat: Option<(V3, Q)>) -> Option<(V3, Q)> {
+    let (p, q) = seat?;
+    Some(match mc.v3("seatDrawn") {
+        Some(o) => (add(p, qrot(q, o)), q),
+        None => (p, q),
+    })
+}
 fn hand_target_raw(s: &mut State, c: &Ctx, mc: &J, side: usize, outer_tuck: f64) -> Option<(V3, Q, V3, Q)> {
     hand_target_slot(s, c, mc, side, PalmSlot::Outer(outer_tuck))
 }
@@ -1559,10 +1590,46 @@ fn pull_w(d: f64, r: f64, g: f64) -> f64 {
     }
     ((1.0 - d / r) * g).min(1.0)
 }
+/// r102: THE WRIST IS HANDED BACK AT THE CLICK, NOT DROPPED (our r45), BY THE PORT'S OWN EASE (0.2.8.5: UnpinEase).
+/// At the click of a magazine that travels its last stretch (the glide) the magnet has the wrist `w` of the way from
+/// the tracked one to `to`, turned to `aim`: that pose -- mag_magnet's own arithmetic -- is where the port's ease
+/// starts from, and it lets the wrist out to the tracked hand. A wrist the magnet does not hold is let go as before.
+fn hand_back(s: &mut State, c: &Ctx, x: &MagCtx, hh: usize, free: usize, to: Option<V3>, aim: Option<Q>) {
+    let held = s.frame.mag.magnet > 0 && s.frame.mag.mag_side == Some(hh) && hh == free && hh != c.holder;
+    let w = s.frame.mag.magnet_w;
+    let pose = if held { to.zip(x.hm).zip(native::<[f32; 4]>("VRHandRawRot", &[Value::Int32(hh as i32)]).map(f4)) } else { None }.and_then(|((to, hm), hq)| {
+        let q = aim.map_or(hq, |a| lerp_q(hq, a, w));
+        let l = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+        (l > 1e-6).then(|| (add(hm, scale(sub(to, hm), w)), q.map(|v| v / l)))
+    });
+    match pose {
+        Some((p, q)) => {
+            (s.frame.mag.magnet, s.frame.mag.mag_side) = (0, None);
+            start_unpin_ease(s, c, hh, p, q, 0.09);
+        }
+        None => mag_magnet(s, c, x, hh, 0.0, None, None),
+    }
+}
+/// r45, kept through the port's seat (r102): a magazine that came home by itself (the last stretch, travelled) was
+/// clicked in by a squeeze that was used up then, at the click; a hand that has let go since and squeezes again -- for
+/// the slide, say -- is not to be told that this one is spent as well. So the seat at the end of a glide leaves
+/// `grip_lock` as the glide left it.
+fn seat_glided(s: &mut State, c: &Ctx, x: &MagCtx, hh: Option<usize>) {
+    let spent = s.frame.mag.grip_lock;
+    seat_mag_eased(s, c, x, hh, false);
+    if s.frame.mag.state == "in" {
+        s.frame.mag.grip_lock = spent;
+    }
+}
 /// seatMag: the magazine home in the gun -- the rounds from the reserve (on the rack when the slide is on its stop).
 /// If the hand was palming an old magazine alongside the fresh one (tactical dual-mag reload), promotes the palmed
 /// old magazine cleanly into single-mag hand carry so the player can stow it to the belt or drop it.
 fn seat_mag(s: &mut State, c: &Ctx, x: &MagCtx, hh: Option<usize>) {
+    seat_mag_eased(s, c, x, hh, true);
+}
+/// r102: `ease_wrist` false at the end of a glide (seat_glided): the wrist was handed back at the click (hand_back),
+/// and is not taken again here to be eased out a second time.
+fn seat_mag_eased(s: &mut State, c: &Ctx, x: &MagCtx, hh: Option<usize>, ease_wrist: bool) {
     let mc = x.mc;
     let keep_palm = hh.filter(|_| s.frame.mag.palm.ent_id.is_some());
     // Capture the current pinned wrist pose before clearing the mag so the wrist eases smoothly back to the raw
@@ -1598,11 +1665,15 @@ fn seat_mag(s: &mut State, c: &Ctx, x: &MagCtx, hh: Option<usize>) {
     item_drop(s, 1, RIGHT_SLOT);
     s.frame.mag.in_well = false;
     if let Some(h) = hh {
-        (s.frame.mag.magnet, s.frame.mag.mag_side) = (0, None);
-        if let Some((tp, tq)) = unpin_pose {
-            start_unpin_ease(s, c, h, tp, tq, 0.09);
+        if !ease_wrist {
+            // r102: handed back since the click (hand_back): the wrist is the hand's own again, or on its way there
         } else {
-            mag_release(Some(h));
+            (s.frame.mag.magnet, s.frame.mag.mag_side) = (0, None);
+            if let Some((tp, tq)) = unpin_pose {
+                start_unpin_ease(s, c, h, tp, tq, 0.09);
+            } else {
+                mag_release(Some(h));
+            }
         }
         // Keep inserting-hand collision disabled for 220 ms after seating so pulling away from the grip never bounces!
         cvr_rig::vrik::physhands::body::suppress_hand_collision(h, 220);
@@ -1698,13 +1769,13 @@ fn seat_mag(s: &mut State, c: &Ctx, x: &MagCtx, hh: Option<usize>) {
             mg.armed = true;
             mg.palm.tuck = 1.0;
             mg.palm.dock_w = 0.0;
-            log!("[MagPalm] old mag re-seated -> keeping fresh mag in hand\n");
+            cvr_host::vlog!("[MagPalm] old mag re-seated -> keeping fresh mag in hand\n");
         } else {
             // Stage 5 complete: FRESH mag seated in pistol -> keep holding OLD mag in `slot_in` (0 mm jump)!
             let old_rds = palm.carried.unwrap_or(palm.rounds);
             mg.carried = Some(old_rds);
             mg.armed = false;
-            log!("[MagPalm] fresh mag seated -> holding old mag ({old_rds} rds) in hand\n");
+            cvr_host::vlog!("[MagPalm] fresh mag seated -> holding old mag ({old_rds} rds) in hand\n");
         }
         mag_fade(s, mc, true, h, Some(1.0));
     } else {
@@ -1856,7 +1927,7 @@ fn well_unlock(s: &mut State, c: &Ctx, mc: &J, by_hand: bool) -> bool {
     s.frame.mag.well = Some(Well { v: if by_hand { 0.0 } else { mc.g("well").f("push", 0.25) }, freed: true, ..Default::default() });
     let mg = &mut s.frame.mag;
     (mg.state, mg.hand, mg.armed, mg.in_well) = ("well", None, false, false);
-    log!("[MagWell] unlocked from the seat ({in_mag} rounds in mag, {} in chamber)\n", i32::from(chamber));
+    cvr_host::vlog!("[MagWell] unlocked from the seat ({in_mag} rounds in mag, {} in chamber)\n", i32::from(chamber));
     // B WITH THE FREE GRIP HELD: the magazine comes out into that hand, the hand at its base (the gesture; the frames
     // after the release had it fall out of the well before a grip held from before was seen)
     let free = c.free;
@@ -1878,7 +1949,7 @@ fn well_unlock(s: &mut State, c: &Ctx, mc: &J, by_hand: bool) -> bool {
                         (Some(free), Some(Grab { k: proj, lat }), off.or(Some(([0.0; 3], [0.0, 0.0, 0.0, 1.0]))), super::belt::now());
                 }
                 play_snd(&c.weapon, c.snd.s("magGrab"));
-                log!("[MagWell] B with the grip held: taken by the hand {:.0} mm from its base, the hand to it\n", 1000.0 * near);
+                cvr_host::vlog!("[MagWell] B with the grip held: taken by the hand {:.0} mm from its base, the hand to it\n", 1000.0 * near);
             }
         }
     }
@@ -1948,7 +2019,7 @@ fn well_from_hand(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, hh: usize, d: f64,
     let mg = &mut s.frame.mag;
     (mg.state, mg.hand, mg.armed, mg.in_well) = ("well", None, false, false);
     if !kept {
-        log!("[MagWell] let go {:.0} mm out of the seat ({:+.2} m/s)\n", 1000.0 * d, wl.v);
+        cvr_host::vlog!("[MagWell] let go {:.0} mm out of the seat ({:+.2} m/s)\n", 1000.0 * d, wl.v);
     }
     true
 }
@@ -1980,7 +2051,7 @@ fn well_take_in(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, hh: usize, d: f64, p
     s.frame.mag.depth = Some(d);
     well_pin_in_holder(s, c, hh, on_line.0, on_line.1, 0.0);
     mag_fade(s, mc, true, hh, Some(d));
-    log!("[MagWell] in the mouth {:.0} mm out of the seat: the well holds it, the hand runs it along the axis\n", 1000.0 * d);
+    cvr_host::vlog!("[MagWell] in the mouth {:.0} mm out of the seat: the well holds it, the hand runs it along the axis\n", 1000.0 * d);
     true
 }
 /// The gun let go of with its magazine part way down the well (gun_flight.rs; the reload waits while the gun is loose):
@@ -2002,7 +2073,7 @@ pub(super) fn well_ride(s: &mut State, slot_comp: &Handle, mc: &J) {
     if let Some(w) = s.frame.mag.well.as_mut() {
         w.riding = ok;
     }
-    log!("[MagWell] the gun let go of: the magazine rides in its well {:.0} mm out ({})\n", 1000.0 * wl.d, if ok { "attached" } else { "attach refused" });
+    cvr_host::vlog!("[MagWell] the gun let go of: the magazine rides in its well {:.0} mm out ({})\n", 1000.0 * wl.d, if ok { "attached" } else { "attach refused" });
 }
 /// The well lost (no seat, no gun's orientation): the magazine and any carrier's look gone.
 fn well_lost(s: &mut State) {
@@ -2038,7 +2109,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
     if wl.flew {
         // the gun in the hand again: its motion read afresh (the flight's is not the hand's)
         (wl.flew, wl.gp, wl.gpm, wl.n, wl.hp) = (false, None, None, 0, None);
-        log!("[MagWell] the gun in the hand again, the magazine {:.0} mm out in its well\n", 1000.0 * wl.d);
+        cvr_host::vlog!("[MagWell] the gun in the hand again, the magazine {:.0} mm out in its well\n", 1000.0 * wl.d);
     }
     if wl.ready < WELL_SHOWN {
         if let (Some(hs), true) = (wl.held_by, s.frame.mag.palm.ent_id.is_some()) {
@@ -2154,7 +2225,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
         }
         if u_g >= 1.0 {
             s.frame.mag.well = None;
-            log!("[MagWell] locked{}\n", if lock_held.is_some() { " by the hand" } else { "" });
+            cvr_host::vlog!("[MagWell] locked{}\n", if lock_held.is_some() { " by the hand" } else { "" });
             seat_mag(s, c, x, lock_held);
             return;
         }
@@ -2257,7 +2328,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
             wl.hand_off = hand_to_base(c, free, base_pt, u, wc.f("baseGrip", 0.025), &pts).or(Some(([0.0; 3], [0.0, 0.0, 0.0, 1.0])));
             wl.hand_off_at = super::belt::now();
             play_snd(&c.weapon, c.snd.s("magGrab"));
-            log!("[MagWell] taken hold of by the hand {:.0} mm out of the seat\n", 1000.0 * wl.d);
+            cvr_host::vlog!("[MagWell] taken hold of by the hand {:.0} mm out of the seat\n", 1000.0 * wl.d);
         }
         if wl.held_by == Some(free) {
             let proj = dot(sub(hw, sx), u);
@@ -2291,7 +2362,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
                     mag_magnet(s, c, x, free, 0.0, None, None);
                     mag_fade(s, mc, false, free, None);
                     palm_despawn(s);
-                    log!("[MagWell] let go of by the hand {:.0} mm out ({:+.2} m/s)\n", 1000.0 * wl.d, v);
+                    cvr_host::vlog!("[MagWell] let go of by the hand {:.0} mm out ({:+.2} m/s)\n", 1000.0 * wl.d, v);
                 }
             }
         } else {
@@ -2309,7 +2380,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
                 if push > wc.f("slap", 0.4) && -v < push {
                     v = -push;
                     if !wl.palm {
-                        log!("[MagWell] the palm drives it in at {push:.2} m/s\n");
+                        cvr_host::vlog!("[MagWell] the palm drives it in at {push:.2} m/s\n");
                     }
                 }
             }
@@ -2383,7 +2454,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
             return;
         }
         s.frame.mag.well = None;
-        log!("[MagWell] locked{}\n", if wl.held_by.is_some() { " by the hand" } else { "" });
+        cvr_host::vlog!("[MagWell] locked{}\n", if wl.held_by.is_some() { " by the hand" } else { "" });
         seat_mag(s, c, x, wl.held_by);
         return;
     }
@@ -2448,7 +2519,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
                 palm_tick(s, c, mc, hs, l_in, k_in);
             }
             native::<()>("VRHapticEvent", &[Value::Int32(1), Value::Int32(if hs == 0 { 1 } else { 2 })]);
-            log!("[MagPalm] pulled old mag ({old_rounds} rds) out of well -> V-cradle (fresh=LEFT, old=RIGHT)\n");
+            cvr_host::vlog!("[MagPalm] pulled old mag ({old_rounds} rds) out of well -> V-cradle (fresh=LEFT, old=RIGHT)\n");
             return;
         }
         s.frame.mag.route = Some("entity".into());
@@ -2465,7 +2536,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
         if let Some((_, _, l, k)) = hand_target(s, c, mc, hs) {
             hand_ride(s, c, &e, hs, l, k);
         }
-        log!("[MagWell] pulled out of the well by the hand\n");
+        cvr_host::vlog!("[MagWell] pulled out of the well by the hand\n");
         return;
     }
     // PAST THE MOUTH: it falls free with what it had (the gun's own motion with it)
@@ -2478,7 +2549,7 @@ fn well_frame(s: &mut State, c: &Ctx, x: &MagCtx, mc: &J, grip_take: bool, btn: 
         mg.drop_rounds = mg.carried.take();
         (mg.state, mg.hand, mg.carried) = ("gone", None, None);
         mg.depth = Some(0.0);
-        log!("[MagWell] out of the well at {v:.2} m/s\n");
+        cvr_host::vlog!("[MagWell] out of the well at {v:.2} m/s\n");
         return;
     }
     let (p, q) = well_pose(&wl, sx, sq, u, well_turn(c, mc, wl.d).0);
@@ -2546,7 +2617,7 @@ fn base_out(s: &State, mc: &J, sq: Q, u: V3) -> f64 {
     // its footprint at the base: the points near it, across the axis (the magazine's own frame)
     let foot: Vec<V3> = pts.iter().filter(|p| dot(**p, ul) >= out - FOOT_NEAR).map(|p| sub(*p, scale(ul, dot(*p, ul)))).collect();
     let ext = |d: V3| foot.iter().map(|p| dot(*p, d)).fold(0.0f64, f64::max);
-    log!(
+    cvr_host::vlog!(
         "[MagWell] the magazine's base {:.0} mm out along its well (its mesh; the config's {:.0} mm), its footprint there {:.0} x {:.0} mm\n",
         1000.0 * out,
         1000.0 * fallback,
@@ -2887,7 +2958,7 @@ fn hand_ride(s: &mut State, c: &Ctx, e: &Handle, side: usize, lp: V3, lk: Q) -> 
             let fq = m::<[f32; 4]>(&root, "GetLocalOrientation", &[]).ok().map(f4).unwrap_or(lk);
             let r = (side, fp, fq, now);
             s.frame.mag.hand_ride = Some(r);
-            log!("[MagHand] the magazine rides on the {} hand's slot\n", if side == 0 { "left" } else { "right" });
+            cvr_host::vlog!("[MagHand] the magazine rides on the {} hand's slot\n", if side == 0 { "left" } else { "right" });
             r
         }
     };
@@ -3418,6 +3489,25 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                         (s.frame.mag.state, s.frame.mag.hand) = ("hand", Some(free));
                         s.frame.mag.armed = false;
                         mag_fade(s, mc, true, free, None);
+                        // r45 (2026-11-24): PLACED ON THE FRAME IT IS TAKEN. The carrier was switched on above, and it
+                        // was last placed by the magazine BEFORE this one, at the relation that one had as it went into
+                        // the gun; this one's first placement used to be next frame's. On a gun whose hand slides down
+                        // the magazine on the way in (the Kenshin: 12 cm and 130 degrees between its carry and its seat)
+                        // that was a frame of the new magazine drawn where the old one left. So: the carry relation now,
+                        // with the variant and the roll chosen just above.
+                        if s.frame.mag.route.as_deref() == Some("carrier") {
+                            if let Some((_, _, l, k)) = hand_target(s, c, mc, free) {
+                                hold_place(s, free, l, k);
+                            }
+                            // ...and the gun hand's carrier is given this magazine's mesh and skin while it is still
+                            // off (hold_ready): the last stretch into the gun is drawn by that one
+                            if s.tune.glide && mc.g("glide") != &J::Bool(false) && !mc.b("eject") && !well_physics(c, mc) {
+                                if let Some(mesh) = mc.s("mesh") {
+                                    let skin = s.hold.skin[free].clone();
+                                    hold_ready(s, c.holder, mesh, skin.as_deref());
+                                }
+                            }
+                        }
                     }
                 }
             } else if s.frame.mag.state == "in"
@@ -3476,7 +3566,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                             mg.armed = true;
                             s.frame.mag.roll = pick_roll(s, c, mc, w, free);
                             mag_fade(s, mc, true, free, Some(1.0));
-                            log!("[MagBelt] drew fresh mag from belt while current mag is still seated (belt_d={belt_d:?})\n");
+                            cvr_host::vlog!("[MagBelt] drew fresh mag from belt while current mag is still seated (belt_d={belt_d:?})\n");
                         }
                     }
                 }
@@ -3603,7 +3693,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                             if let Some((_, _, l_in, k_in)) = hand_target_companion(s, c, mc, hh) {
                                 palm_tick(s, c, mc, hh, l_in, k_in);
                             }
-                            log!(
+                            cvr_host::vlog!(
                                 "[MagPalm] B-pressed near well: unlocked old mag ({old_rounds} rds) into physical pull-out (fresh=LEFT, old=RIGHT, d_catch={:.0} mm)\n",
                                 1000.0 * d_catch
                             );
@@ -3647,7 +3737,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                                 inner_splay: 0.0,
                                 pull_exit_at: None,
                             };
-                            log!(
+                            cvr_host::vlog!(
                                 "[MagPalm] B-pressed below well: catching old mag ({old_rounds} rds) straight into RIGHT palm (`slot_in`, {:.0} mm from well)\n",
                                 1000.0 * d_catch
                             );
@@ -3665,7 +3755,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                         drop_release(s, c, mc, sx, sq, k, [0.0; 3], None);
                         s.frame.mag.ent_id = keep_ent;
                         s.frame.mag.drop_rounds = Some(old_rounds);
-                        log!(
+                        cvr_host::vlog!(
                             "[MagBelt] dropped old mag ({old_rounds} rds) while holding fresh mag ({:.0} mm from well)\n",
                             1000.0 * d_catch
                         );
@@ -3899,27 +3989,85 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
             } else {
                 seen_d >= 0.0 && seen_d <= mc.f("seatRadius", 0.03)
             };
+            // r45 (2026-11-24): THE LAST STRETCH IS TRAVELLED, NOT JUMPED (Tune::glide; a weapon says `mag.glide = false`
+            // to keep the jump). The magazine clicks at `seatAt` of the way in, and the rest of the way -- 1 to 9 cm, by
+            // the weapon -- used to be one frame: the carried magazine gone from the hand and the gun's own drawn at the
+            // seat. Now it covers that way in the gun's frame, as the `selfSeat` guns' already did when they were
+            // carried as spawned entities.
+            //
+            // r102: ON THE GUNS THE PORT'S OWN MAGAZINE WELL DOES NOT TAKE IN (0.2.8.5: well_physics). A magazine in
+            // the well runs down it and is locked there by the port, which is the port's way of the same thing; ours is
+            // left for the rest (`well.off`, no well axis).
+            //
+            // ON THE GUN HAND'S CARRIER (MagS::on_gun) when the magazine is on a carrier at all: a component bound to
+            // the slot the weapon hangs on is carried with the weapon in the pass that draws it, which is the whole
+            // reason the carriers exist. The hand cannot take the magazine there itself -- on the Chao it ends up inside
+            // the gun -- and is not asked to. While the well has the magazine, that carrier (still off) is kept where
+            // the magazine is, said in its own slot's frame, so that on the frame it is switched on it is already there.
+            s.frame.mag.glide_on = s.tune.glide && mc.g("glide") != &J::Bool(false) && !mc.b("eject") && !well_physics(c, mc);
+            s.frame.mag.on_gun = s.frame.mag.glide_on && ht.is_some() && s.frame.mag.route.as_deref() == Some("carrier") && c.holder != hh;
+            if s.frame.mag.on_gun && ins_w > 0.0 {
+                if let (Some((sp5, sq5)), Some((t, q, ..))) = (hold_slot_tr(s, mc, c.holder), ht) {
+                    let (l, k) = in_slot(sp5, sq5, t, q);
+                    hold_place(s, c.holder, l, k);
+                }
+            }
             if s.frame.mag.armed && (grip || (s.frame.mag.in_well && ins_w > 0.25)) && seat_now {
-                let gs = if mc.g("selfSeat").present() { seated_world(c, mc) } else { None };
+                // r45: ...and every other gun takes it the short way that is left (MagS::glide_on, above) -- to where the
+                // gun's own magazine is drawn (drawn: `mag.seatDrawn`, on the two guns that say one)
+                let gs = if mc.g("selfSeat").present() || s.frame.mag.glide_on { drawn(mc, seated_world(c, mc)) } else { None };
+                // r45: THE WRIST IS HANDED BACK AT THE CLICK, NOT DROPPED -- r102: by the port's own ease (hand_back)
+                let back_to = g2.or(x.tw.map(|t| t.0));
+                let back_aim = match (s.frame.mag.turn_q, s.frame.mag.turn_on, mc.g("wellTurn").present()) {
+                    (Some(tq), true, true) => Some(tq),
+                    _ => x.tw.map(|t| t.1),
+                };
                 let e0 = if gs.is_some() { mag_ent(s) } else { Handle::null() };
                 if let (Some((gp, gq)), false) = (gs, e0.is_null()) {
                     mag_fade(s, mc, false, hh, None);
-                    mag_magnet(s, c, &x, hh, 0.0, None, None);
+                    hand_back(s, c, &x, hh, free, back_to, back_aim);
                     let (t0, q0) = ht.map(|h| (h.0, h.1)).unwrap_or(([0.0; 3], [0.0, 0.0, 0.0, 1.0]));
                     let p5 = m::<[f32; 4]>(&e0, "GetWorldPosition", &[]).ok().map(f3).unwrap_or(t0);
                     let q5 = m::<[f32; 4]>(&e0, "GetWorldOrientation", &[]).ok().map(f4).unwrap_or(q0);
                     let d5 = qrot(neg(gq), sub(p5, gp));
                     let r5 = qmul(neg(gq), q5);
-                    s.frame.mag.glide = Some(Glide { t: 0.0, from: d5, from_q: r5, dur: 0.0, hand: Some(hh) });
+                    // r45: a gun with no time of its own for this takes the way that is left at a hand's pace
+                    let time = (!mc.g("selfSeat").present()).then(|| glide_t(len3(d5)));
+                    s.frame.mag.glide = Some(Glide { t: 0.0, from: d5, from_q: r5, dur: 0.0, time, side: None, hand: Some(hh) });
                     lead_reset(s, "glide");
                     let mg = &mut s.frame.mag;
                     (mg.state, mg.hand, mg.armed) = ("glide", None, false);
                     mg.grip_lock = true;
                 } else {
-                    if well_physics(c, mc) {
-                        log!("[MagWell] seated by the hand ({:.0} mm out)\n", 1000.0 * depth);
+                    // r45: THE CARRIED MAGAZINE CHANGES HANDS (MagS::on_gun, above). The gun hand's carrier is switched
+                    // on where the magazine is this frame, the free hand's is switched off, and the glide below takes it
+                    // home in the gun's frame; the hand is let go as it is on a `selfSeat` gun. Anything missing -- no
+                    // seat, no slot, no carrier on that hand -- and it seats on the spot, as it did.
+                    let slot = if gs.is_some() && s.frame.mag.on_gun { hold_slot_tr(s, mc, c.holder) } else { None };
+                    let mut glided = false;
+                    if let (Some((sp5, sq5)), Some((gp, gq)), Some((t, q, ..))) = (slot, gs, ht) {
+                        let skin = s.hold.skin[hh].clone();
+                        if mc.s("mesh").is_some_and(|mesh| hold_show(s, c.holder, mesh, skin.as_deref())) {
+                            let (l, k) = in_slot(sp5, sq5, t, q);
+                            hold_place(s, c.holder, l, k);
+                            hold_hide(s, Some(hh));
+                            mag_fade(s, mc, false, hh, None);
+                            hand_back(s, c, &x, hh, free, back_to, back_aim);
+                            let d5 = qrot(neg(gq), sub(t, gp));
+                            let time = (!mc.g("selfSeat").present()).then(|| glide_t(len3(d5)));
+                            s.frame.mag.glide = Some(Glide { t: 0.0, from: d5, from_q: qmul(neg(gq), q), dur: 0.0, time, side: Some(c.holder), hand: Some(hh) });
+                            let mg = &mut s.frame.mag;
+                            (mg.state, mg.hand, mg.armed) = ("glide", None, false);
+                            mg.grip_lock = true; // this squeeze is used up; let go to take another
+                            glided = true;
+                        }
                     }
-                    seat_mag(s, c, &x, Some(hh));
+                    if !glided {
+                        if well_physics(c, mc) {
+                            log!("[MagWell] seated by the hand ({:.0} mm out)\n", 1000.0 * depth);
+                        }
+                        seat_mag(s, c, &x, Some(hh));
+                    }
                 }
             } else if grip
                 && !s.tune.hold
@@ -3999,10 +4147,10 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                     let mg = &mut s.frame.mag;
                     (mg.state, mg.hand, mg.armed, mg.from_belt) = ("in", None, false, false);
                     mg.depth = Some(0.0);
-                    log!("[MagBelt] stowed magazine back to belt ({saved} rds returned to reserve)\n");
+                    cvr_host::vlog!("[MagBelt] stowed magazine back to belt ({saved} rds returned to reserve)\n");
                 } else {
                     if well_physics(c, mc) {
-                        log!(
+                        cvr_host::vlog!(
                             "[MagWell] let go out of the well: in it {}, magnet {:.2}, {:.0} mm out (seat {:.0}, mouth {:.0}), off the line {:.0} mm\n",
                             s.frame.mag.in_well,
                             ins_w,
@@ -4047,7 +4195,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
             well_frame(s, c, &x, mc, grip_take, release);
         }
         "glide" => {
-            let seat = seated_world(c, mc);
+            let seat = drawn(mc, seated_world(c, mc)); // r45: where the gun's own is drawn
             let glide_hand = s.frame.mag.glide.as_ref().and_then(|g| g.hand);
             if let (Some(gh), true) = (glide_hand, s.frame.mag.palm.ent_id.is_some()) {
                 if let Some((_, _, l, k)) = hand_target_companion(s, c, mc, gh) {
@@ -4056,9 +4204,9 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
             }
             match (&s.frame.mag.glide, seat) {
                 (Some(g), Some((sp5, sq5))) => {
-                    let tt = mc.g("selfSeat").f("time", 0.11);
+                    let tt = g.time.unwrap_or_else(|| mc.g("selfSeat").f("time", 0.11)); // r45: Glide::time
                     let gt = g.t + c.dt;
-                    let (d0, q0) = (g.from, g.from_q);
+                    let (d0, q0, g_side) = (g.from, g.from_q, g.side);
                     let f = (gt / tt.max(1e-3)).min(1.0);
                     let e5 = 1.0 - (1.0 - f) * (1.0 - f);
                     let k5 = 1.0 - e5;
@@ -4073,13 +4221,20 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                         let (gd, _) = fresh_delta(c.b);
                         let (gp, _) = lead_world(s, "glide", add(add(sp5, o5), gd));
                         place_ent(&e5e, gp, wq);
+                    } else if let Some(gs) = g_side {
+                        // r45: on the gun hand's carrier (the click, above): the same pose, said in that slot's own
+                        // frame. No lead and no anchor on it -- the engine carries it with the gun.
+                        if let Some((sp6, sq6)) = hold_slot_tr(s, mc, gs) {
+                            let (l, k) = in_slot(sp6, sq6, add(sp5, o5), wq);
+                            hold_place(s, gs, l, k);
+                        }
                     }
                     s.frame.mag.depth = Some(len3(scale(d0, k5)));
                     if f >= 1.0 {
-                        seat_mag(s, c, &x, glide_hand);
+                        seat_glided(s, c, &x, glide_hand);
                     }
                 }
-                _ => seat_mag(s, c, &x, glide_hand),
+                _ => seat_glided(s, c, &x, glide_hand),
             }
         }
         _ => {}
@@ -4203,8 +4358,12 @@ mod tests {
         assert!(is_mag_mesh_comp("mag_mesh"));
         assert!(is_mag_mesh_comp("mag_mesh_01"));
         assert!(is_mag_mesh_comp("mag_mesh_16"));
+        assert!(is_mag_mesh_comp("drum_box_00"));
+        assert!(is_mag_mesh_comp("drum_box_01"));
+        assert!(is_mag_mesh_comp("drum_box_02"));
         assert!(!is_mag_mesh_comp("vrp_mag_empty"));
         assert!(!is_mag_mesh_comp("shadow_mesh"));
+        assert!(!is_mag_mesh_comp("Mesh8404"));
 
         let root = data::data();
         let ws = root.g("weapons");

@@ -324,6 +324,9 @@ pub mod grading_lut;
 pub mod afw;
 #[cfg(feature = "rust-build")]
 pub mod foveated_dlss;
+// FOV-01 on 0.2.7: the zones' focus, the eye-tracking offset and its calibration (0.2.7 moves the centre).
+#[cfg(feature = "rust-build")]
+pub mod foveated_gaze;
 #[cfg(feature = "rust-build")]
 pub mod foveated_fsr;
 #[cfg(feature = "rust-build")]
@@ -368,6 +371,9 @@ pub mod eye_windows;
 pub mod cpp_services;
 #[cfg(feature = "rust-build")]
 pub mod overlay_barrel;
+/// MEL-36 (r110): the faint white dot where bullets deflected by V's blade go.
+#[cfg(feature = "rust-build")]
+pub mod overlay_deflect;
 #[cfg(feature = "rust-build")]
 pub mod overlay_debug_view;
 #[cfg(feature = "rust-build")]

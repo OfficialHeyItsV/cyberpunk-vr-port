@@ -47,6 +47,9 @@ struct Widgets {
     ticks: Vec<Handle>,
     icons: Vec<Handle>,
     stars: Vec<Handle>,
+    // HUD-04: the stamina bar under the health bar (our WristHud init.lua's S.stamTrack and S.stamFill).
+    stam_track: Handle,
+    stam_fill: Handle,
 }
 struct State {
     cfg: HashMap<&'static str, f64>,
@@ -285,7 +288,16 @@ fn build(s: &mut State) -> bool {
     }
     let dropped = sweep(&root);
     hide_authored(&root, 0);
-    let mut w = Widgets { track: mk_rect(&root), fill: mk_rect(&root), over: mk_rect(&root), ..Default::default() };
+    // HUD-04: the stamina bar's track and fill are made after the health fill and before the overshield, as in our
+    // WristHud init.lua, so the gold still draws over them (a struct literal's fields run in the order written).
+    let mut w = Widgets {
+        track: mk_rect(&root),
+        fill: mk_rect(&root),
+        stam_track: mk_rect(&root),
+        stam_fill: mk_rect(&root),
+        over: mk_rect(&root),
+        ..Default::default()
+    };
     w.hp = mk_text(s, &root, "Right");
     w.lbl = mk_text(s, &root, "Left");
     w.ram = mk_text(s, &root, "Right");
@@ -355,6 +367,17 @@ fn layout(s: &mut State) {
     set_tint(&w.fill, tint_of(s, "bar"));
     opacity(&w.fill, cfg(s, "bar_alpha"));
     visible(&w.fill, true);
+    // HUD-04: the stamina bar, as long as the health bar: its track in the spent part's colour and opacity, its fill
+    // in the bar's colour at its own opacity (our WristHud init.lua layout()).
+    let (sh, sy) = (cfg(s, "stam_h"), cfg(s, "stam_y"));
+    place(&w.stam_track, bw, sh, ox, oy + sy, 0.0, 0.5);
+    set_tint(&w.stam_track, tint_of(s, "track"));
+    opacity(&w.stam_track, cfg(s, "track_alpha"));
+    visible(&w.stam_track, cfg(s, "track_alpha") > 0.01);
+    place(&w.stam_fill, bw, sh, ox, oy + sy, 0.0, 0.5);
+    set_tint(&w.stam_fill, tint_of(s, "bar"));
+    opacity(&w.stam_fill, cfg(s, "stam_alpha"));
+    visible(&w.stam_fill, true);
     let oh = if cfg(s, "over_h") < 0.5 { bh } else { cfg(s, "over_h") };
     place(&w.over, bw, oh, ox, oy + by, 0.0, 0.5);
     set_tint(&w.over, tint_of(s, "over"));
@@ -413,6 +436,11 @@ fn pool(pools: &Handle, id: [u64; 2], ty: &str) -> Option<f64> {
     let v = enum_value("gamedataStatPoolType", ty)?;
     m::<f32>(pools, "GetStatPoolValue", &[Value::Ptr(id.as_ptr().cast()), Value::U64(v as u64), Value::Bool(false)]).map(f64::from)
 }
+/// HUD-04: a pool as a percentage of its maximum (GetStatPoolValue's perc = true), as our stamina bar reads it.
+fn pool_perc(pools: &Handle, id: [u64; 2], ty: &str) -> Option<f64> {
+    let v = enum_value("gamedataStatPoolType", ty)?;
+    m::<f32>(pools, "GetStatPoolValue", &[Value::Ptr(id.as_ptr().cast()), Value::U64(v as u64), Value::Bool(true)]).map(f64::from)
+}
 fn values(s: &mut State) {
     let p = player();
     if p.is_null() || !s.built {
@@ -431,6 +459,9 @@ fn values(s: &mut State) {
     set_text(&s.w.hp, &format!("{}", (hp + over + 0.5).floor() as i64));
     let (bw, bh) = (cfg(s, "bar_w"), cfg(s, "bar_h"));
     v2(&s.w.fill, "SetSize", (bw * frac).max(0.0), bh);
+    // HUD-04: the stamina pool, read as a percentage; a full bar when it cannot be read (our WristHud init.lua).
+    let sfrac = (pool_perc(&pools, id, "Stamina").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
+    v2(&s.w.stam_fill, "SetSize", (bw * sfrac).max(0.0), cfg(s, "stam_h"));
     let oh = if cfg(s, "over_h") < 0.5 { bh } else { cfg(s, "over_h") };
     v2(&s.w.over, "SetSize", (bw * ofrac).max(0.0), oh);
     visible(&s.w.over, ofrac > 0.001);

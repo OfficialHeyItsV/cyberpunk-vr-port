@@ -53,6 +53,9 @@ extern "C" {
     static g_VRWristL_J: f32;
     static g_VRWristL_K: f32;
     static g_VRWristL_R: f32;
+    /// The hands' reach scale (the calibration's scaleR and scaleL), as the arms apply it to the grip's place.
+    static g_VRScaleR: f32;
+    static g_VRScaleL: f32;
     /// The right hand's blend onto the steering wheel (a float's bits).
     static g_wheelBlendRight: AtomicU32;
     fn cvr_cpp_xr_raw_controller_state(out: *mut VrController) -> bool;
@@ -629,6 +632,62 @@ unsafe fn scene_ray(camera: &([f32; 3], [f32; 4]), side: usize, along: &[f32; 3]
     }
     let d = rotate(&hand, along);
     Some(([cp[0] + o[0], cp[1] + o[1], cp[2] + o[2]], d))
+}
+/// CMP-05 (r106): a hand's pointing ray on `camera`, for a pointer outside the menu (the computer pointer) while the
+/// body's pose is not written -- a scene, where the rig's hands and their aim stay where the scene began. It is
+/// `scene_ray`'s hand (the camera * grip * wrist, pointing along the hand bone's X as the arms' ray does), with the
+/// grip's place by the hand's reach scale as the arms put it, and the ray begun where the arms' ray begins: at the
+/// index knuckle -- the snapshot's knuckle against its hand in the hand's own axes, as `aim_world` reads them (the
+/// grip itself when the snapshot does not hold the two bones). So the line out of the controller is the one the
+/// arms' ray has in play. `side`: 0 left, 1 right. The origin and the unit direction in the world. It only reads:
+/// the menu's own scene camera, its pointers and `scene_ray` are not touched.
+///
+/// # Safety
+/// The controllers' shared poses and the skeleton's snapshot, read on the game's main thread.
+pub unsafe fn scene_pointer_ray(camera: &([f32; 3], [f32; 4]), side: usize) -> Option<([f32; 3], [f32; 3])> {
+    if side > 1 {
+        return None;
+    }
+    let base = if side != 0 { 8 } else { 0 };
+    if super::snapshot::SharedPose(base) <= 0.0 {
+        return None;
+    }
+    let s = |i: i32| super::snapshot::SharedPose(base + i);
+    let (p, q) = ([s(1), s(2), s(3)], [s(4), s(5), s(6), s(7)]);
+    let scale = if side != 0 { g_VRScaleR } else { g_VRScaleL };
+    let (pg, qg) = ([p[0] * scale, -p[2] * scale, p[1] * scale], [q[0], -q[2], q[1], q[3]]);
+    let wrist = if side != 0 { [g_VRWristR_I, g_VRWristR_J, g_VRWristR_K, g_VRWristR_R] } else { [g_VRWristL_I, g_VRWristL_J, g_VRWristL_K, g_VRWristL_R] };
+    let (cp, cq) = camera;
+    let o = rotate(cq, &pg);
+    let mut hand = qmul(&qmul(cq, &qg), &wrist);
+    let n = (hand.iter().map(|v| v * v).sum::<f32>()).sqrt();
+    if !(n > 1e-6) {
+        return None;
+    }
+    hand = hand.map(|v| v / n);
+    let mut origin = [cp[0] + o[0], cp[1] + o[1], cp[2] + o[2]];
+    let (hand_bone, knuckle_bone) = (HAND[side], INDEX1[side]);
+    if hand_bone < g_VRFKSnapCount && knuckle_bone < g_VRFKSnapCount {
+        let (pos, rot) = (&*(&raw const g_VRFKSnapPos), &*(&raw const g_VRFKSnapRot));
+        let hand_q = rot[hand_bone as usize];
+        let (ip, hp) = (pos[knuckle_bone as usize], pos[hand_bone as usize]);
+        let mut hand_inv = [0.0f32; 4];
+        VRIK_QuatConj(hand_q.as_ptr(), hand_inv.as_mut_ptr());
+        let local = rotate(&hand_inv, &[ip[0] - hp[0], ip[1] - hp[1], ip[2] - hp[2]]);
+        let reach = dot(&local, &local);
+        // a knuckle is under 20 cm from its wrist: anything else is no snapshot of V's hand
+        if reach.is_finite() && reach > 0.0 && reach < 0.04 {
+            let k = rotate(&hand, &local);
+            origin = [origin[0] + k[0], origin[1] + k[1], origin[2] + k[2]];
+        }
+    }
+    let along = [if side != 0 { -1.0f32 } else { 1.0 }, 0.0, 0.0];
+    let d = rotate(&hand, &along);
+    let l = dot(&d, &d).sqrt();
+    if !(l > 1e-3) || !(origin[0] + origin[1] + origin[2] + l).is_finite() {
+        return None;
+    }
+    Some((origin, [d[0] / l, d[1] / l, d[2] / l]))
 }
 unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4) -> Vec<Vector4> {
     let mut out = Vec::with_capacity(8);

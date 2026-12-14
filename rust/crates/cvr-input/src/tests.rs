@@ -692,3 +692,369 @@ fn every_part_a_chord_shows_for_a_stick_has_a_joystick() {
         }
     }
 }
+
+// ---- CMP-01 / CMP-03 (r105): the computer pointer's freshness and the click's latch (pointer::fresh, pointer::Latch)
+/// The polls of a merge at 90 Hz from `t0`: (pointing, on_screen, trigger) per poll, the answers in order.
+fn pointer_run(latch: &mut crate::pointer::Latch, t0: u64, polls: &[(bool, bool, f32)]) -> std::vec::Vec<crate::pointer::Click> {
+    polls.iter().enumerate().map(|(i, &(pointing, on_screen, trigger))| latch.step(pointing, on_screen, trigger, t0 + 11 * i as u64)).collect()
+}
+/// A latch that has seen one idle poll at `t0 - 11` (the merge was running, the trigger up).
+fn pointer_idle(t0: u64) -> crate::pointer::Latch {
+    let mut latch = crate::pointer::Latch::default();
+    latch.step(false, false, 0.0, t0 - 11);
+    latch
+}
+#[test]
+fn pointer_is_fresh_for_150_ms_and_never_without_a_report() {
+    use crate::pointer::{fresh, STALE_MS};
+    assert_eq!(STALE_MS, 150);
+    assert!(!fresh(0, 0) && !fresh(0, 1000), "no report counts as a pointer");
+    assert!(fresh(1000, 1000) && fresh(1000, 1150), "a report does not count for 150 ms");
+    assert!(!fresh(1000, 1151), "a report counts after 150 ms");
+    assert!(!fresh(1000, 999), "a clock that went back keeps the pointer");
+}
+#[test]
+fn pointer_click_begins_on_the_screen_and_ends_with_the_trigger() {
+    use crate::pointer::Click;
+    let mut latch = pointer_idle(5000);
+    let got = pointer_run(&mut latch, 5000, &[(true, true, 0.0), (true, true, 0.5), (true, true, 0.66), (true, true, 1.0), (true, true, 0.36), (true, true, 0.35), (true, true, 0.0)]);
+    let x: std::vec::Vec<bool> = got.iter().map(|c| c.x).collect();
+    assert_eq!(x, [false, false, true, true, true, false, false], "press past 0.65, held past 0.35, released at 0.35");
+    assert!(got.iter().all(|c| c.takes_trigger), "on the screen the trigger is the pointer's on every poll");
+    assert_eq!(got[2], Click { x: true, takes_trigger: true });
+}
+#[test]
+fn pointer_pull_that_begins_off_the_screen_never_clicks() {
+    let mut latch = pointer_idle(5000);
+    // pulled beside the screen, then the ray is moved onto it with the trigger still held, then held for a long time
+    let mut polls = std::vec![(true, false, 0.0), (true, false, 1.0), (true, false, 1.0), (true, true, 1.0), (true, true, 0.8)];
+    polls.extend(std::iter::repeat((true, true, 1.0)).take(200));
+    let got = pointer_run(&mut latch, 5000, &polls);
+    assert!(got.iter().all(|c| !c.x), "a pull that began off the screen clicked");
+    assert!(!got[1].takes_trigger && !got[2].takes_trigger, "off the screen with no click held the trigger is the game's");
+    assert!(got[3].takes_trigger, "on the screen the trigger is the pointer's even when this pull cannot click");
+    // let go and pulled again on the screen: that one clicks
+    let again = pointer_run(&mut latch, 5000 + 11 * polls.len() as u64, &[(true, true, 0.2), (true, true, 0.9)]);
+    assert!(!again[0].x && again[1].x, "a new pull on the screen does not click");
+}
+#[test]
+fn pointer_pull_held_from_before_the_computer_never_clicks() {
+    let mut latch = pointer_idle(5000);
+    // the trigger is held while no computer is in use (a shot), then the use begins with the ray on the screen
+    let got = pointer_run(&mut latch, 5000, &[(false, false, 1.0), (false, false, 1.0), (true, true, 1.0), (true, true, 1.0), (true, true, 0.5)]);
+    assert!(got.iter().all(|c| !c.x), "a pull from before the use clicked");
+    assert!(!got[0].takes_trigger && !got[1].takes_trigger, "with no computer in use the trigger was taken");
+}
+#[test]
+fn pointer_click_holds_when_the_ray_leaves_the_screen_and_ends_where_the_trigger_is_let_go() {
+    let mut latch = pointer_idle(5000);
+    let got = pointer_run(&mut latch, 5000, &[(true, true, 1.0), (true, false, 1.0), (true, false, 0.5), (true, false, 0.2), (true, false, 0.0)]);
+    let x: std::vec::Vec<bool> = got.iter().map(|c| c.x).collect();
+    assert_eq!(x, [true, true, true, false, false], "a drag did not hold off the screen, or did not end with the trigger");
+    let takes: std::vec::Vec<bool> = got.iter().map(|c| c.takes_trigger).collect();
+    assert_eq!(takes, [true, true, true, false, false], "the trigger is the pointer's while the click is held, the game's after");
+}
+#[test]
+fn pointer_leaving_the_computer_with_the_trigger_held_releases_x_at_once() {
+    let mut latch = pointer_idle(5000);
+    let got = pointer_run(&mut latch, 5000, &[(true, true, 1.0), (true, true, 1.0), (false, false, 1.0), (false, false, 1.0), (false, false, 0.0), (true, true, 0.0)]);
+    assert!(got[0].x && got[1].x, "the click was not held");
+    assert_eq!(got[2], crate::pointer::Click { x: false, takes_trigger: false }, "the first poll after the computer is left still holds X or the trigger");
+    assert!(!got[3].x && !got[3].takes_trigger && !got[4].x);
+    // the same pull does not click on the next computer either
+    let mut latch = pointer_idle(9000);
+    let got = pointer_run(&mut latch, 9000, &[(true, true, 1.0), (false, false, 1.0), (true, true, 1.0), (true, true, 1.0)]);
+    assert!(got[0].x && !got[1].x && !got[2].x && !got[3].x, "a pull that outlived its computer clicked on the next");
+}
+#[test]
+fn pointer_gone_stale_gives_the_trigger_back_within_the_staleness_time() {
+    use crate::pointer::{fresh, Latch, STALE_MS};
+    // the mechanic's last report at 1000 with the ray on the screen; the merge polls every 11 ms with the trigger held
+    let (stamp, mut latch) = (1000u64, Latch::default());
+    latch.step(false, false, 0.0, 989);
+    let mut last_taken = 0;
+    let mut last_x = 0;
+    for now in (1000..1400).step_by(11) {
+        let click = latch.step(fresh(stamp, now), true, 1.0, now);
+        if click.takes_trigger {
+            last_taken = now;
+        }
+        if click.x {
+            last_x = now;
+        }
+    }
+    assert!(last_x >= 1000 && last_x <= stamp + STALE_MS, "X outlived the pointer: {last_x}");
+    assert!(last_taken >= 1000 && last_taken <= stamp + STALE_MS, "the trigger was not the game's again within 150 ms: {last_taken}");
+    // and a report taken away (the computer left: the stamp cleared) ends it on the very next poll
+    let mut latch = Latch::default();
+    latch.step(false, false, 0.0, 989);
+    assert!(latch.step(fresh(1000, 1000), true, 1.0, 1000).x);
+    assert_eq!(latch.step(fresh(0, 1011), true, 1.0, 1011), crate::pointer::Click::default());
+}
+#[test]
+fn pointer_merge_that_was_away_does_not_click_with_a_trigger_found_held() {
+    use crate::pointer::{Latch, AWAY_MS};
+    // never polled before: a trigger found held on the screen is no pull
+    let mut latch = Latch::default();
+    assert!(!latch.step(true, true, 1.0, 7000).x && !latch.step(true, true, 1.0, 7011).x);
+    // a click held, then the merge is away (a menu) for longer than AWAY_MS and comes back with the trigger still held
+    let mut latch = pointer_idle(5000);
+    assert!(latch.step(true, true, 1.0, 5000).x);
+    let back = 5000 + AWAY_MS + 1;
+    assert!(!latch.step(true, true, 1.0, back).x && !latch.step(true, true, 1.0, back + 11).x, "a trigger found held after a menu clicked");
+    assert!(!latch.step(true, true, 0.0, back + 22).x && latch.step(true, true, 1.0, back + 33).x, "the next real pull does not click");
+    // a short gap (a hitch) keeps a held click
+    let mut latch = pointer_idle(5000);
+    assert!(latch.step(true, true, 1.0, 5000).x && latch.step(true, true, 1.0, 5000 + AWAY_MS).x, "a hitch dropped the click");
+}
+#[test]
+fn pointer_bad_trigger_values_are_no_pull() {
+    let mut latch = pointer_idle(5000);
+    let got = pointer_run(&mut latch, 5000, &[(true, true, NAN), (true, true, -1.0), (true, true, 0.65), (true, true, INF)]);
+    assert_eq!(got.iter().map(|c| c.x).collect::<std::vec::Vec<_>>(), [false, false, false, true], "NaN, a negative travel or exactly 0.65 pressed, or a full pull did not");
+    let mut latch = pointer_idle(5000);
+    let got = pointer_run(&mut latch, 5000, &[(true, true, 1.0), (true, true, NAN), (true, true, 1.0)]);
+    assert_eq!(got.iter().map(|c| c.x).collect::<std::vec::Vec<_>>(), [true, false, true], "NaN did not end the click");
+}
+#[test]
+fn pointer_takes_the_trigger_and_adds_x_only_inside_its_state() {
+    use crate::pointer::Latch;
+    // every poll of a long pseudo-random play: X only while pointing; the trigger taken exactly while pointing and
+    // (on the screen or the click held); a click only from a pull that rose on the screen while pointing
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut latch = Latch::default();
+    let (mut pointing, mut on_screen, mut trigger) = (false, false, 0.0f32);
+    let mut now = 10_000u64;
+    let mut was_x = false;
+    let mut prev: Option<(bool, f32)> = None;
+    let mut clicks = 0;
+    for _ in 0..200_000 {
+        let r = next();
+        if r % 97 == 0 {
+            pointing = !pointing;
+        }
+        if r % 53 == 1 {
+            on_screen = !on_screen;
+        }
+        if r % 11 == 2 {
+            trigger = ((r >> 20) % 101) as f32 / 100.0;
+        }
+        // mostly 11 ms polls, now and then a gap longer than the away time
+        let step = if r % 4099 == 3 { 1000 } else { 11 };
+        now += step;
+        let click = latch.step(pointing, on_screen, trigger, now);
+        assert!(!click.x || pointing, "X without a computer pointed at");
+        assert_eq!(click.takes_trigger, pointing && (on_screen || click.x), "the trigger's owner");
+        if click.x && !was_x {
+            clicks += 1;
+            let (was_down, _) = prev.expect("a click on the first poll");
+            assert!(step == 11 && !was_down && trigger > 0.65 && on_screen && pointing, "a click that did not begin as a pull on the screen");
+        }
+        if click.x {
+            assert!(trigger > 0.35, "X held with the trigger let go");
+        }
+        was_x = click.x;
+        prev = Some((latch.down, trigger));
+    }
+    assert!(clicks > 100, "the play made too few clicks to prove anything: {clicks}");
+}
+// ---- CMP-06 (r106): the cursor at the drawn picture's place (pointer::picture_cursor, window_size, screen_map and
+// the generated table screen_maps::SCREEN_MAPS)
+const MONITOR_D: u64 = 0x0F5B_9341_0EF7_E3F8;
+fn pointer_row(path: u64, vertices: u32) -> &'static crate::pointer::ScreenMap {
+    crate::pointer::screen_map(&crate::screen_maps::SCREEN_MAPS, path, vertices).expect("the row is in the table")
+}
+/// The picker's own record for hit uv (u, v) on a W x H window with the render scale: cursor, local.
+fn pointer_picked(u: f32, v: f32, size: [f32; 2], scale: [f32; 2], mirrored: bool) -> ([f32; 2], [f32; 2]) {
+    let cursor = [if mirrored { 1.0 - u } else { u } * size[0], (1.0 - v) * size[1]];
+    (cursor, [cursor[0] * scale[0], cursor[1] * scale[1]])
+}
+#[test]
+fn pointer_picture_cursor_is_the_pickers_without_a_row_and_with_an_identity_row() {
+    use crate::pointer::picture_cursor;
+    let (size, scale) = ([1920.0f32, 1080.0], [0.5f32, 0.5]);
+    let tablet = pointer_row(0x7696_C9FE_AAB8_D54B, 4);
+    assert!(tablet.same() && tablet.name == "tablet_c_neo_military", "Computer Anywhere's tablet is an identity row");
+    for (u, v) in [(0.0f32, 0.0f32), (0.1234, 0.9876), (0.5, 0.5), (1.0, 1.0), (0.999_999, 0.000_001)] {
+        for mirrored in [false, true] {
+            let (cursor, local) = pointer_picked(u, v, size, scale, mirrored);
+            for map in [None, Some(tablet)] {
+                let got = picture_cursor(map, cursor, local, size, scale, mirrored);
+                assert!(!got.moved, "a pick with no row, or the identity, was moved");
+                assert_eq!((got.cursor[0].to_bits(), got.cursor[1].to_bits()), (cursor[0].to_bits(), cursor[1].to_bits()), "the cursor is not the picker's bit for bit");
+                assert_eq!((got.local[0].to_bits(), got.local[1].to_bits()), (local[0].to_bits(), local[1].to_bits()), "the local is not the picker's bit for bit");
+                assert!((got.uv[0] - u).abs() < 1e-5 && (got.uv[1] - v).abs() < 1e-5, "the hit uv read back from the cursor: {:?} for {u}, {v}", got.uv);
+            }
+        }
+    }
+}
+#[test]
+fn pointer_picture_cursor_is_the_drawn_pictures_place_at_the_contact() {
+    use crate::pointer::picture_cursor;
+    let d = pointer_row(MONITOR_D, 364);
+    assert!(!d.same() && d.name == "monitor_device_d_screen_a");
+    let (size, scale) = ([2560.0f32, 1080.0], [0.75f32, 0.75]);
+    // a contact at the picture's place (U, V): the picker's hit uv there is ((U - a) / b), and the cursor written
+    // must be (U x W, (1 - V) x H) -- the glyph under the laser's end
+    for (pu, pv) in [(0.0f32, 0.0f32), (0.1, 0.9), (0.25, 0.25), (0.5, 0.5), (0.9, 0.1), (1.0, 1.0)] {
+        let (u, v) = ((pu - d.u[0]) / d.u[1], (pv - d.v[0]) / d.v[1]);
+        assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v), "the picture is not inside the hit shape at {pu}, {pv}");
+        let (cursor, local) = pointer_picked(u, v, size, scale, false);
+        let got = picture_cursor(Some(d), cursor, local, size, scale, false);
+        assert!(got.moved, "the row was not applied");
+        assert!((got.cursor[0] - pu * size[0]).abs() < 0.05 && (got.cursor[1] - (1.0 - pv) * size[1]).abs() < 0.05, "the cursor {:?} is not the picture's place {pu}, {pv}", got.cursor);
+        assert_eq!(got.local, [got.cursor[0] * scale[0], got.cursor[1] * scale[1]], "local is not the cursor x the render scale");
+    }
+    // the r105 cursor stood nearer the middle than the contact: 10 % from the picture's left edge the picker's
+    // cursor is right of the picture's place, 10 % from its right edge left of it; the same up and down
+    let (cursor, local) = pointer_picked((0.1 - d.u[0]) / d.u[1], (0.1 - d.v[0]) / d.v[1], size, scale, false);
+    let got = picture_cursor(Some(d), cursor, local, size, scale, false);
+    assert!(cursor[0] > got.cursor[0] + 5.0 && cursor[1] < got.cursor[1] - 5.0, "near the left and the bottom the picker's cursor was not toward the middle");
+    let (cursor, local) = pointer_picked((0.9 - d.u[0]) / d.u[1], (0.9 - d.v[0]) / d.v[1], size, scale, false);
+    let got = picture_cursor(Some(d), cursor, local, size, scale, false);
+    assert!(cursor[0] < got.cursor[0] - 5.0 && cursor[1] > got.cursor[1] + 5.0, "near the right and the top the picker's cursor was not toward the middle");
+}
+#[test]
+fn pointer_picture_cursor_rests_at_the_pictures_edge_for_a_contact_beside_the_picture() {
+    use crate::pointer::picture_cursor;
+    let (size, scale) = ([1920.0f32, 1080.0], [1.0f32, 1.0]);
+    for row in crate::screen_maps::SCREEN_MAPS.iter().filter(|m| !m.same()) {
+        // the hit shape's own edges lie beside the picture: the cursor is kept at the picture's edge, inside the window
+        for (u, v, want) in [(0.0f32, 0.5f32, [Some(0.0f32), None]), (1.0, 0.5, [Some(size[0]), None]), (0.5, 0.0, [None, Some(size[1])]), (0.5, 1.0, [None, Some(0.0)])] {
+            let (cursor, local) = pointer_picked(u, v, size, scale, false);
+            let got = picture_cursor(Some(row), cursor, local, size, scale, false);
+            assert!(got.moved);
+            for k in 0..2 {
+                if let Some(edge) = want[k] {
+                    assert_eq!(got.cursor[k], edge, "{}: the hit shape's edge ({u}, {v}) is not written at the picture's edge", row.name);
+                }
+                assert!(got.cursor[k] >= 0.0 && got.cursor[k] <= size[k], "{}: the cursor left the window", row.name);
+            }
+        }
+    }
+}
+#[test]
+fn pointer_picture_cursor_for_a_ray_from_behind_maps_the_unmirrored_u() {
+    use crate::pointer::picture_cursor;
+    let d = pointer_row(MONITOR_D, 364);
+    let (size, scale) = ([2000.0f32, 1000.0], [1.0f32, 1.0]);
+    for (u, v) in [(0.1f32, 0.2f32), (0.5, 0.5), (0.8, 0.9)] {
+        let (front, front_local) = pointer_picked(u, v, size, scale, false);
+        let (back, back_local) = pointer_picked(u, v, size, scale, true);
+        let a = picture_cursor(Some(d), front, front_local, size, scale, false);
+        let b = picture_cursor(Some(d), back, back_local, size, scale, true);
+        assert!(a.moved && b.moved);
+        assert!((a.uv[0] - b.uv[0]).abs() < 1e-5 && (a.uv[0] - u).abs() < 1e-5, "the hit u read from a mirrored cursor is not the unmirrored one");
+        assert!((b.cursor[0] - (size[0] - a.cursor[0])).abs() < 0.01, "the mirrored cursor is not the mirror of the picture's place: {} against {}", b.cursor[0], a.cursor[0]);
+        assert!((b.cursor[1] - a.cursor[1]).abs() < 1e-3, "the mirror changed the cursor's Y");
+    }
+}
+#[test]
+fn pointer_picture_cursor_leaves_a_pick_alone_when_its_numbers_do_not_hold_together() {
+    use crate::pointer::{picture_cursor, ScreenMap};
+    let d = pointer_row(MONITOR_D, 364);
+    let (size, scale) = ([1920.0f32, 1080.0], [0.5f32, 0.5]);
+    let (cursor, local) = pointer_picked(0.3, 0.6, size, scale, false);
+    let bad_row = ScreenMap { u: [NAN, 1.0], ..*d };
+    let cases: [(Option<&ScreenMap>, [f32; 2], [f32; 2], [f32; 2], [f32; 2], &str); 10] = [
+        (Some(d), cursor, local, [0.0, 0.0], scale, "no window size"),
+        (Some(d), cursor, local, [NAN, 1080.0], scale, "a NaN size"),
+        (Some(d), cursor, local, [1920.0, -5.0], scale, "a negative size"),
+        (Some(d), [NAN, cursor[1]], local, size, scale, "a NaN cursor"),
+        (Some(d), [size[0] + 40.0, cursor[1]], local, size, scale, "a cursor right of the window"),
+        (Some(d), [cursor[0], -3.0], local, size, scale, "a cursor above the window"),
+        (Some(d), cursor, [local[0] + 1.0, local[1]], size, scale, "a local that is not cursor x scale"),
+        (Some(d), cursor, local, size, [0.0, 0.5], "a zero render scale"),
+        (Some(d), cursor, local, size, [NAN, 0.5], "a NaN render scale"),
+        (Some(&bad_row), cursor, local, size, scale, "a NaN in the row"),
+    ];
+    for (map, c, l, sz, sc, what) in cases {
+        let got = picture_cursor(map, c, l, sz, sc, false);
+        assert!(!got.moved, "{what}: the cursor was moved");
+        assert_eq!((got.cursor[0].to_bits(), got.cursor[1].to_bits(), got.local[0].to_bits(), got.local[1].to_bits()), (c[0].to_bits(), c[1].to_bits(), l[0].to_bits(), l[1].to_bits()), "{what}: the pick was changed");
+    }
+    assert!(picture_cursor(Some(d), cursor, local, size, scale, false).moved, "the sound pick itself was not moved");
+}
+#[test]
+fn pointer_window_size_is_the_pickers_whole_numbers_and_its_4k_cap() {
+    use crate::pointer::window_size;
+    assert_eq!(window_size(1920.0, 1080.0), [1920.0, 1080.0]);
+    assert_eq!(window_size(1920.9, 1080.2), [1920.0, 1080.0], "the sides are truncated");
+    assert_eq!(window_size(3840.0, 2160.0), [3840.0, 2160.0], "exactly 4K is not brought down");
+    assert_eq!(window_size(7680.0, 4320.0), [3840.0, 2160.0]);
+    assert_eq!(window_size(5000.0, 1000.0), [3840.0, 768.0], "too wide: both sides by 3840 / W");
+    assert_eq!(window_size(1000.0, 4000.0), [540.0, 2160.0], "too high: both sides by 2160 / H");
+    for (w, h) in [(0.0f32, 1080.0f32), (1920.0, 0.0), (-1920.0, 1080.0), (NAN, 1080.0), (1920.0, INF), (0.5, 0.5)] {
+        assert_eq!(window_size(w, h), [0.0, 0.0], "{w} x {h} is no window");
+    }
+}
+#[test]
+fn pointer_screen_map_needs_the_path_and_the_hit_shapes_vertex_count() {
+    use crate::pointer::screen_map;
+    let table = &crate::screen_maps::SCREEN_MAPS;
+    assert_eq!(screen_map(table, MONITOR_D, 364).map(|m| m.name), Some("monitor_device_d_screen_a"));
+    assert!(screen_map(table, MONITOR_D, 363).is_none() && screen_map(table, MONITOR_D, 4).is_none(), "another hit shape under the same path got the row");
+    assert!(screen_map(table, MONITOR_D + 1, 364).is_none(), "another mesh with the same vertex count got the row");
+    assert!(screen_map(table, 0, 364).is_none() && screen_map(table, MONITOR_D, 0).is_none() && screen_map(table, 0, 0).is_none(), "no path or no hit shape got a row");
+    // the path is the game's hash of the mesh's depot path: FNV-1a 64
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in "base\\environment\\decoration\\electronics\\devices\\monitor_device\\monitor_device_d_screen_a.mesh".bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    assert_eq!(h, MONITOR_D, "the row's path is not the hash of the mesh's path");
+}
+#[test]
+fn pointer_screen_maps_table_is_sound() {
+    let table = &crate::screen_maps::SCREEN_MAPS;
+    let mut moving = std::vec::Vec::new();
+    for (i, m) in table.iter().enumerate() {
+        assert!(m.path != 0 && m.vertices > 0 && !m.name.is_empty(), "row {i} has no path, hit shape or name");
+        assert!(table.iter().filter(|o| o.path == m.path).count() == 1, "{}: its path is in two rows", m.name);
+        assert!(m.u.iter().chain(m.v.iter()).all(|k| k.is_finite()) && m.corners.iter().flatten().all(|k| k.is_finite()), "{}: a number is not finite", m.name);
+        if !m.same() {
+            moving.push(m.name);
+            // the picture inside the hit shape: both edges of the picture are met inside the hit uv's 0..1, and the
+            // line is within a tenth of the identity (what was measured: 3 to 10 %)
+            for (a, b) in [(m.u[0], m.u[1]), (m.v[0], m.v[1])] {
+                assert!(b > 1.0 && b < 1.2 && a < 0.0 && a > -0.1, "{}: the line {a} + {b} x is not a picture inside its hit shape", m.name);
+                assert!((0.0 - a) / b >= 0.0 && (1.0 - a) / b <= 1.0, "{}: the picture's edge is outside the hit shape", m.name);
+            }
+        }
+    }
+    moving.sort_unstable();
+    assert_eq!(moving, ["monitor_device_c_screen_a", "monitor_device_d_screen_a", "monitor_device_e_screen_a"], "the rows that move the cursor are not the three monitors measured");
+}
+#[test]
+fn pointer_picture_cursor_stays_in_the_window_and_in_order_on_every_row() {
+    use crate::pointer::picture_cursor;
+    let (size, scale) = ([1920.0f32, 1080.0], [0.5f32, 0.5]);
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f32 / (1u64 << 53) as f32
+    };
+    for row in crate::screen_maps::SCREEN_MAPS.iter() {
+        let mut last: Option<([f32; 2], [f32; 2])> = None;
+        for _ in 0..400 {
+            let (u, v) = (next(), next());
+            let (cursor, local) = pointer_picked(u, v, size, scale, false);
+            let got = picture_cursor(Some(row), cursor, local, size, scale, false);
+            assert_eq!(got.moved, !row.same(), "{}", row.name);
+            assert!(got.cursor[0] >= 0.0 && got.cursor[0] <= size[0] && got.cursor[1] >= 0.0 && got.cursor[1] <= size[1], "{}: the cursor left the window", row.name);
+            // further right on the hit shape is never further left on the picture, further up never further down
+            if let Some((was_uv, was)) = last {
+                assert!((u >= was_uv[0]) == (got.cursor[0] >= was[0]) || got.cursor[0] == was[0], "{}: the order across is lost", row.name);
+                assert!((v >= was_uv[1]) == (got.cursor[1] <= was[1]) || got.cursor[1] == was[1], "{}: the order up and down is lost", row.name);
+            }
+            last = Some(([u, v], got.cursor));
+        }
+    }
+}

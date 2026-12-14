@@ -21,6 +21,14 @@ use cvr_physhands::handspace::{self, Motion, Reference, Rotation, Vector};
 use cvr_physhands::person::PersonContact;
 use cvr_settings::lc;
 
+/// MEL-27 (r84): a weapon on a dead body within this many ms holds back the hand's push on V, and the line told (each
+/// hand at most every 2 s, 12 a session).
+const CORPSE_PUSH_MS: u64 = 150;
+static mut CORPSE_PUSH_TOLD: [u64; 2] = [0; 2];
+static CORPSE_PUSH_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static mut WEAPON_PUSH_TOLD: [u64; 2] = [0; 2];
+static WEAPON_PUSH_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 extern "C" {
     static g_isInVehicle: bool;
 }
@@ -269,7 +277,9 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
         }
         HANDS_MEET_SHOWN.store(hands_meet_on, Relaxed);
         for side in 0..2 {
-            let want_gun = self_bits_ready && s.weapon != 0 && armed && holding == 0 && !actor[0].is_null() && !actor[1].is_null() && simulating[0] && simulating[1] && weapon_on[side] > 0 && !scripted_on[1 - side];
+            let want_gun = self_bits_ready && s.weapon != 0 && armed && holding == 0 && !actor[0].is_null() && !actor[1].is_null() && simulating[0] && simulating[1] && weapon_on[side] > 0 && !scripted_on[1 - side]
+                // MEL-18 (r80): an arm implant's blade meets the people only, never the other hand
+                && !super::melee::implant(side);
             let was = gun_meet_on[side];
             if !want_gun {
                 gun_meet_on[side] = false;
@@ -280,6 +290,8 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
                 cvr_host::vlog!("[physhands] the gun in the {} hand {} the other hand\n", if side == 1 { "right" } else { "left" }, if gun_meet_on[side] { "meets" } else { "no longer meets" });
             }
         }
+        // MEL-02 (r71): a melee weapon's boxes meet the people while the script asks (melee.rs)
+        super::melee::melee_step(armed, core::ptr::read_volatile(&raw const g_isInVehicle), holding, s.people != 0);
         for side in 0..2 {
             let want = self_bits_ready && s.self_ != 0 && !armed_or_carried && !actor[side].is_null() && simulating[side];
             let was = self_on[side];
@@ -366,31 +378,35 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
             set_mass_at(actor[side], s.mass, &made_half[side], &made_centre[side]);
             applied_mass[side] = s.mass;
         }
-        if applied_ccd[side] != s.ccd {
+        // MEL-23 (r82): a hand with a Mantis blade on it is swept with speculative contacts, which follow the blade as it
+        // turns (the swept kind follows only the body's straight motion, and a sideways swipe's blade passed through)
+        let ccd = if s.ccd != 0 && super::melee::implant(side) && cvr_settings::melee_force::mantis_hold_on() { 2 } else { s.ccd };
+        if applied_ccd[side] != ccd {
             // swept and speculative are not both taken (PhysX 3.4 drops the speculative one): the one off first
             let a = actor[side];
             let flag = |f: i32, on: bool| at::<unsafe extern "C" fn(P, i32, bool)>(a, px::SET_RIGID_BODY_FLAG)(a, f, on);
-            if s.ccd != 1 {
+            if ccd != 1 {
                 flag(px::ENABLE_CCD, false);
             }
-            if s.ccd != 2 {
+            if ccd != 2 {
                 flag(px::ENABLE_SPECULATIVE_CCD, false);
             }
-            if s.ccd == 1 {
+            if ccd == 1 {
                 flag(px::ENABLE_CCD, true);
             }
-            if s.ccd == 2 {
+            if ccd == 2 {
                 flag(px::ENABLE_SPECULATIVE_CCD, true);
             }
-            applied_ccd[side] = s.ccd;
+            applied_ccd[side] = ccd;
             cvr_host::vlog!(
-                "[physhands] {} hand: continuous collision {}\n",
+                "[physhands] {} hand: continuous collision {}{}\n",
                 if side == 1 { "right" } else { "left" },
-                match s.ccd {
+                match ccd {
                     1 => "swept",
                     2 => "speculative",
                     _ => "off",
-                }
+                },
+                if ccd != s.ccd { " (a Mantis blade on it, MEL-23)" } else { "" }
             );
         }
         if applied_contact_offset[side] != s.contact_offset && !shape[side].is_null() {
@@ -421,7 +437,7 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
         // THE PALM AND WHAT IT CLOSES ON. A hand closing on a thing (the grip past half), or holding one by its body, does
         // not meet the loose things: the one taken would fight it and its neighbours would be shoved. It meets them again
         // a moment after it opens, and only once it is in none of them: given them back inside a thing, PhysX threw it.
-        let vehicle_grip = super::vehicle_hands::busy(side);
+        let vehicle_grip = super::vehicle_hands::busy(side) || crate::vrik::hand_claim::claimed(side);
         let grip = !vehicle_grip && grip_pressed(side);
         set_materials(side, grip);
         if grip || holding & (1 << side) != 0 {
@@ -778,9 +794,16 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
                 HELD_ON[side] = false;
             }
         }
-        // THE HAND'S PUSH ON THE BODY: how far tracking is held into the world, along the way out of it, on the floor --
-        // only along the floor, the way out of the surface laid flat, scaled by how upright the surface is
-        if s.body_push != 0 && on_pushable[side] && !put && holding & (1 << side) == 0 && !climb_on[side] && !grab_on[side] {
+        let on_corpse = cvr_settings::melee_force::corpse_steady_on() && super::melee::touched_dead(side, CORPSE_PUSH_MS) == Some(true);
+        if on_corpse && s.body_push != 0 && on_pushable[side] && tick.wrapping_sub(CORPSE_PUSH_TOLD[side]) >= 2000 && CORPSE_PUSH_SAID.load(Relaxed) < 12 {
+            CORPSE_PUSH_TOLD[side] = tick;
+            CORPSE_PUSH_SAID.fetch_add(1, Relaxed);
+            cvr_host::log!(
+                "[physhands] the {} hand's weapon is on a dead body: V is not pushed off it (the hand also touches the world) (MEL-27)\n",
+                if side == 1 { "right" } else { "left" }
+            );
+        }
+        if s.body_push != 0 && on_pushable[side] && !on_corpse && !put && holding & (1 << side) == 0 && !climb_on[side] && !grab_on[side] {
             let now = global_pose(actor[side]);
             let n = pushed_out[side];
             let nh = (n[0] * n[0] + n[1] * n[1]).sqrt();
@@ -788,8 +811,30 @@ pub unsafe fn before_simulate(sc: P, dt: f32) {
                 let into = -((to.p[0] - now.p[0]) * n[0] + (to.p[1] - now.p[1]) * n[1]) / nh;
                 let past = into - s.body_push_dead;
                 if past > 0.0 && past.is_finite() {
+                    let amount = (s.body_push_gain * past).min(s.body_push_most);
                     for k in 0..2 {
-                        push_want[k] += n[k] * (s.body_push_gain * past).min(s.body_push_most);
+                        push_want[k] += n[k] * amount;
+                    }
+                    // MEL-27 (r84): a push on V of half a metre a second or more while the hand's weapon touches someone,
+                    // told (each hand at most every 2 s, 12 a session): what the hand presses and whom its weapon touches
+                    let weapon = super::melee::touched_dead(side, CORPSE_PUSH_MS);
+                    if amount >= 0.5 && weapon.is_some() && tick.wrapping_sub(WEAPON_PUSH_TOLD[side]) >= 2000 && WEAPON_PUSH_SAID.load(Relaxed) < 12 {
+                        WEAPON_PUSH_TOLD[side] = tick;
+                        WEAPON_PUSH_SAID.fetch_add(1, Relaxed);
+                        let what = match motor_probes[side].touch.kind {
+                            1 => "the world",
+                            2 => "a person",
+                            3 => "the other hand",
+                            4 => "the world (by its fingers or forearm)",
+                            5 => "the car's cabin",
+                            _ => "something",
+                        };
+                        cvr_host::log!(
+                            "[physhands] V pushed at {amount:.1} m/s by the {} hand held {:.0} mm into {what}, its weapon on {} (MEL-27)\n",
+                            if side == 1 { "right" } else { "left" },
+                            1000.0 * into,
+                            if weapon == Some(true) { "a dead body (the switch is off)" } else { "a living person" }
+                        );
                     }
                 }
             }

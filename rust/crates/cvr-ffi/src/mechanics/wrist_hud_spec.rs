@@ -1,7 +1,7 @@
 //! The WristHud mod's settings (mods/cet/CyberpunkVRPort_WristHud/init.lua SPEC: wrist.cfg's keys and their
 //! defaults, in the file's order), transcribed by the scratch generator: regenerate when SPEC changes.
 
-pub(super) static SPEC: [(&str, f64); 94] = [
+pub(super) static SPEC: [(&str, f64); 97] = [
     ("glitch_hook", 1.0),
     ("fix_window", 1.5),
     ("spin", 0.0),
@@ -64,6 +64,10 @@ pub(super) static SPEC: [(&str, f64); 94] = [
     ("track_cr", 0.62),
     ("track_cg", 1.30),
     ("track_cb", 1.00),
+    // HUD-04: the stamina bar (our WristHud init.lua SPEC, where it sits there: after the health bar).
+    ("stam_h", 4.0),
+    ("stam_y", 40.0),
+    ("stam_alpha", 0.85),
     ("over_alpha", 0.95),
     ("over_h", 0.0),
     ("over_cr", 1.60),

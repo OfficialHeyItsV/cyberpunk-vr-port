@@ -1,0 +1,6 @@
+core/** -text
+optional/** -text
+models/** binary
+patches/** -text
+*.json text eol=lf
+*.py text eol=lf

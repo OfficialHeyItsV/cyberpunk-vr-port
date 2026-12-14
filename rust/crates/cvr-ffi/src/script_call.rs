@@ -1392,6 +1392,12 @@ impl Owned {
 }
 impl Drop for Owned {
     fn drop(&mut self) {
+        // MEL-33 (r94): inside keep_last_references (the player gone, a load) the value is kept as it is: its type's
+        // destructor would let go of the handles in it (an item's data) through the game's own code, deleting an object
+        // the new world's systems no longer know
+        if red4ext_abi::handle::keeping_last() {
+            return;
+        }
         // SAFETY: the value constructed in this storage by its own type.
         unsafe { self.ty.destruct(self.storage.as_mut_ptr().cast()) }
     }

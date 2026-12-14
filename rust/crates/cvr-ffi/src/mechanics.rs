@@ -104,16 +104,41 @@ mod gun_sounds;
 mod hands_only;
 mod hands_only_data;
 mod hud_clearance;
+// HUD-01: the clean HUD's rules and its measure of what matters (formerly hud_clean.lua).
+pub(crate) mod hud_clean;
 mod hud_panel;
+// SHD-03 (our r29-r32): a data shard goes in at the neck before it is read (SHD-06: crate-wide for its listener class)
+pub(crate) mod data_shard;
 mod hud_hints;
 mod interaction_depth;
 mod keypad_input;
+// CMP-01..04 (r105): the hand's laser on a computer's screen.
+mod computer_pointer;
+mod consume;
+mod consume_data;
 mod optics;
 mod cyberware;
 mod left_handed;
 mod held_hand;
 mod melee;
 mod melee_throw;
+// MEL-01 (r71): physical melee force (damage by swing speed, reactions by force, bodies pushed, force haptics).
+mod melee_force;
+// MEL-02 (r71): a melee weapon stops on people, and strikes where the hand is.
+mod melee_collide;
+// MEL-03 (r71): the part a stroke struck pushed along it.
+mod melee_flinch;
+// MEL-25 (r82): the part a weapon is pressed on moves with it.
+mod melee_nudge;
+// MEL-07 (r72): a melee hit's own sound (blade or blunt, on flesh or metal).
+mod melee_sound;
+// SLO-01 (r103): the VR stroke in slow motion (the Sandevistan): real-time strike effects, hits matched to their own
+// person's stroke, the view held through every melee hit, and the slow-motion melee lines.
+mod melee_slow;
+// MEL-36 (r110): while blocking with Bullet Deflect, a faint white dot where deflected bullets go.
+mod deflect_aim;
+// SHOT-01 (r112): the shots at V counted and told (to hit or to miss, hurt, deflected, blocked, no damage).
+mod shots_at_v;
 mod world_markers;
 mod lobby;
 mod no_anims;
@@ -245,7 +270,11 @@ mod reload_parts;
 mod reload_revolver;
 mod reload_shotgun;
 mod scanner_hud;
+// SCN-01: the scanner's target feed and the held object's outline.
+mod scanner_gaze;
 mod smoke;
+// SMK-01 (ours, r36 toss.lua): throwing the cigarette and the lighter away
+mod smoke_toss;
 mod story_attention;
 mod view;
 mod vr_overlay;
@@ -258,6 +287,7 @@ mod game_hooks;
 pub(crate) mod reds_hooks;
 mod weapon;
 mod weapon_combat;
+mod weapon_grip;
 mod weapon_wrist;
 mod world_touch;
 mod wrist_hud;
@@ -557,6 +587,7 @@ fn update_frame() -> bool {
         force_fpp::tick(dt);
         weapon::tick(dt);
         weapon_combat::tick(dt);
+        weapon_grip::tick(dt);
         gun_flight::tick(dt);
         holster::tick(dt);
         belt::tick(dt);
@@ -564,6 +595,8 @@ fn update_frame() -> bool {
         smoking::tick(dt);
         basketball::tick(dt);
         scanner_hud::tick(f64::from(dt));
+        // SCN-01: the scanner's target feed and the held object's outline.
+        scanner_gaze::tick(f64::from(dt));
         no_anims::self_test(f64::from(dt));
         fight_test::tick(f64::from(dt));
         reload_probe::drive(f64::from(dt));
@@ -571,6 +604,14 @@ fn update_frame() -> bool {
         left_handed::self_test(f64::from(dt));
         hold::self_test(f64::from(dt));
         melee::self_test(f64::from(dt));
+        // MEL-30 (r87): the deflect's slow motion, without the counter attack it came with.
+        melee::deflect_slow_tick();
+        // MEL-01 (r71): the pushes waiting for a body the blow took down to fall into ragdoll.
+        melee_force::tick();
+        // MEL-03 (r71): the struck parts' pushes moved on.
+        melee_flinch::tick();
+        // MEL-25 (r82): the parts a weapon is pressed on moved with it.
+        melee_nudge::tick(f64::from(dt));
         quickboot::tick(f64::from(dt));
         launcher_ready::self_test(f64::from(dt));
         hotkeys::tick();
@@ -591,9 +632,13 @@ fn update_frame() -> bool {
         shooting_range::tick(dt);
         vrcam_select::tick();
         hud_panel::tick();
+        // SHD-03: before reach (its hand claims and its word on the weapon hand are this frame's)
+        data_shard::tick(dt);
         hud_hints::tick(dt);
         vr_overlay::tick();
         keypad_input::tick(dt);
+        // CMP-01..04 (r105): after the keypad's panel is known, before reach (the pointing hand's trigger is this frame's)
+        computer_pointer::tick(dt);
         world_touch::tick(dt);
         reach::tick(dt);
         optics::tick(dt);
@@ -607,6 +652,7 @@ fn update_frame() -> bool {
         wrist_hud::tick(dt);
         braindance_hud::tick(dt);
         hud_clearance::tick(dt);
+        hud_clean::tick(dt); // HUD-01
         story_attention::tick(dt);
         interaction_depth::tick(dt);
         menu_wardrobe::watch();
@@ -634,6 +680,8 @@ pub(in crate::mechanics) fn detach_session_handles() {
     reach::detach_session();
     ball::detach();
     world_touch::detach();
+    // CMP-02 (r105): the laser's handles
+    computer_pointer::detach();
     wrist_hud::detach();
     hud_hints::detach();
     hud_panel::detach();
@@ -736,7 +784,10 @@ pub unsafe extern "C" fn exit(_app: *mut GameApplication) -> bool {
         shooting_range::shutdown();
         story_attention::shutdown();
         keypad_input::shutdown();
+        computer_pointer::shutdown();
         hud_panel::shutdown();
+        // SHD-06: the data shard's scroll listener let go (hud_panel.lua M.shutdown)
+        data_shard::shutdown();
         vr_overlay::shutdown();
         world_touch::shutdown();
         reach::shutdown();
@@ -1361,6 +1412,47 @@ pub unsafe extern "C" fn VRMenuModOpen(_this: *mut c_void, frame: *mut StackFram
         }
     }
     world_touch::MENU_MOD_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+/// VRComputerPointer(on) -> Bool (CMP-01..03, r105): the switch of the hand's pointer on computer screens ("Point
+/// with the hand"; on until a script says otherwise). True when it is on and the hooks it stands on are in.
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+pub unsafe extern "C" fn VRComputerPointer(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    let mut on = false;
+    // SAFETY: the engine's frame and result slot.
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.get_parameter(&mut on as *mut bool);
+            frame.finish_params();
+        }
+        let r = computer_pointer::switch(on);
+        if !out.is_null() {
+            *out.cast::<bool>() = r;
+        }
+    }
+}
+/// VRComputerScreenKeep(on) -> Bool (CMP-04, r105): a script asks for the screen of the computer in use to be kept
+/// painted at its finest level for the next second (asked again at each look), or takes the asking back. True when
+/// it asks and the menu surface's hooks are in.
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+pub unsafe extern "C" fn VRComputerScreenKeep(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    let mut on = false;
+    // SAFETY: the engine's frame and result slot.
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.get_parameter(&mut on as *mut bool);
+            frame.finish_params();
+        }
+        let r = computer_pointer::ask_keep(on);
+        if !out.is_null() {
+            *out.cast::<bool>() = r;
+        }
+    }
 }
 /// VRStereoOverlayOpen() -> Bool: whether the VR menu is open (VrOverlay.active for the Lua modules still in Lua).
 ///
@@ -2170,6 +2262,8 @@ mod driving {
         chord_error: bool,
         horn_on: bool,
         horn_said: bool,
+        /// r34: the crash and bump knocks' reading of the car (jolt_tick).
+        jolt: Jolt,
     }
     // SAFETY: the game thread's alone (the mechanics' frame and the popup's script hooks).
     unsafe impl Send for State {}
@@ -2184,6 +2278,7 @@ mod driving {
             chord_error: false,
             horn_on: false,
             horn_said: false,
+            jolt: Jolt::new(),
         })
     }
 
@@ -2359,6 +2454,206 @@ mod driving {
         }
     }
 
+    // THE CAR'S KNOCKS IN THE HANDS (r34, 2026-11-21: "are we able to just turn off the haptic feedback of the engine? I
+    // do like the feedback from crashing and the road specifically." ... "do implement that. Make sure it's a setting as
+    // well."; our CyberpunkVRPort_Driving's joltTick). The plugin's driving rumble is made from the sound, and the
+    // engine's hum is most of it. This reads the car instead: its velocity every frame while the player sits in it. Its
+    // own driving changes that smoothly -- braking, accelerating, turning, a crest, a fall -- so the car's acceleration of
+    // late (followed over 50 ms, at most 1.5 g of it) and 0.8 g more explain all of a frame's change; what is left is a
+    // jolt: a crash, a kerb, a landing, a pothole. The jolts of the few frames one takes add up (they fade over about 50
+    // ms), and one that grows to 0.4 m/s or more goes to cvr-rig haptics.rs vehicle_jolt in tenths of a m/s (as our
+    // VRHapticEvent kind 100 + tenths did), which knocks both hands as hard as the jolt -- only while the player DRIVES,
+    // at the VR menu's "Driving crash and bump strength" (its switch sets it to 0), so a passenger's jolts, and all of
+    // them with the switch off, end there. Only a growing jolt knocks, and within 0.12 s of a knock only one a quarter
+    // harder than it -- rough ground is a run of knocks, a crash's fading tail none. A frame with the last frame's
+    // velocity to the bit is one the car's physics did not step in; its next step is measured over both. Longer than 35
+    // ms so, the car stands still (or the game is paused). A car just got into settles for half a second first. Each time
+    // in a car ends with one log line -- the knocks sent, the hardest, the largest jolt left unfelt, the frames -- to set
+    // these numbers by.
+    const JOLT_MIN: f64 = 0.4;
+    const JOLT_GARBAGE: f64 = 100.0;
+    const JOLT_ALLOW: f64 = 8.0;
+    const JOLT_DRIVE_MAX: f64 = 15.0;
+    const JOLT_FOLLOW: f64 = 0.05;
+    const JOLT_SPAN: f64 = 0.05;
+    const JOLT_AGAIN: f64 = 0.12;
+    const JOLT_GROW: f64 = 1.25;
+    const JOLT_WAIT: f64 = 0.035;
+    struct Jolt {
+        /// The car the player sits in, looked for twice a second.
+        vehicle: Option<Handle>,
+        check_at: f64,
+        quiet_until: f64,
+        since: f64,
+        /// The car's velocity last frame (None: measured from the next).
+        v: Option<[f64; 3]>,
+        /// Its acceleration of late.
+        a: [f64; 3],
+        wait: f64,
+        resting: bool,
+        level: f64,
+        sent: f64,
+        sent_at: f64,
+        count: u32,
+        hardest: f64,
+        unfelt: f64,
+        frames: u32,
+        still: u32,
+        told: bool,
+        failed: bool,
+    }
+    impl Jolt {
+        fn new() -> Jolt {
+            Jolt {
+                vehicle: None,
+                check_at: 0.0,
+                quiet_until: 0.0,
+                since: 0.0,
+                v: None,
+                a: [0.0; 3],
+                wait: 0.0,
+                resting: false,
+                level: 0.0,
+                sent: 0.0,
+                sent_at: -1.0,
+                count: 0,
+                hardest: 0.0,
+                unfelt: 0.0,
+                frames: 0,
+                still: 0,
+                told: false,
+                failed: false,
+            }
+        }
+    }
+    /// The mod's os.clock(): seconds.
+    fn clock() -> f64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    }
+
+    fn jolt_stop(j: &mut Jolt, why: &str) {
+        // LOG-02 (r101): a drive's summary only with the launcher's DEBUG
+        if j.vehicle.is_some() && cvr_host::log::verbose() {
+            log!(
+                "[driving] crash/bump knocks: {} sent, the hardest {:.1} m/s; the largest jolt not felt {:.2} m/s; {} frames in {:.0} s, {} without a physics step ({why})\n",
+                j.count,
+                j.hardest,
+                j.unfelt,
+                j.frames,
+                clock() - j.since,
+                j.still
+            );
+        }
+        (j.vehicle, j.v, j.resting) = (None, None, false);
+        (j.level, j.sent, j.count, j.hardest, j.unfelt, j.frames, j.still) = (0.0, 0.0, 0, 0.0, 0.0, 0, 0);
+    }
+
+    fn jolt_tick(j: &mut Jolt, dt: f64) -> Result<(), String> {
+        let now = clock();
+        if now >= j.check_at {
+            // Twice a second: the car the player sits in, if any.
+            j.check_at = now + 0.5;
+            let mut player = Handle::null();
+            // SAFETY: GetPlayer(GameInstance) into a handle of ours.
+            unsafe { crate::anim_lookup::get_player(&mut player) };
+            let Some(vehicle) = (!player.is_null()).then(|| mounted_vehicle(&player)).flatten() else {
+                if j.vehicle.is_some() {
+                    jolt_stop(j, "out of the car");
+                }
+                return Ok(());
+            };
+            if j.vehicle.is_none() {
+                (j.quiet_until, j.since, j.v) = (now + 0.5, now, None);
+                if !j.told {
+                    j.told = true;
+                    log!("[driving] crash/bump knocks: reading the car's motion (felt while driving, at the VR menu's strength)\n");
+                }
+            }
+            j.vehicle = Some(vehicle);
+        }
+        let Some(vehicle) = &j.vehicle else { return Ok(()) };
+        let v = m::<[f32; 4]>(vehicle, "GetLinearVelocity", &[])?;
+        let v = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+        let Some(p) = j.v.filter(|_| dt > 0.0005 && dt < 0.25) else {
+            // The first frame in a car, or the one after a hitch: measure from here.
+            (j.v, j.a, j.wait, j.level) = (Some(v), [0.0; 3], 0.0, 0.0);
+            return Ok(());
+        };
+        j.frames += 1;
+        let fade = (-dt / JOLT_SPAN).exp();
+        if v == p {
+            j.still += 1;
+            j.level *= fade;
+            if !j.resting {
+                let mut wait = j.wait + dt;
+                if wait > JOLT_WAIT {
+                    // No step for this long: the car stands still, or the game is paused. It is not accelerating, and
+                    // its next change comes in one step.
+                    (wait, j.resting, j.a) = (0.0, true, [0.0; 3]);
+                }
+                j.wait = wait;
+            }
+            return Ok(());
+        }
+        let span = dt + j.wait;
+        (j.v, j.wait, j.resting) = (Some(v), 0.0, false);
+        let d = [v[0] - p[0], v[1] - p[1], v[2] - p[2]];
+        let a = j.a;
+        let e = [d[0] - a[0] * span, d[1] - a[1] * span, d[2] - a[2] * span];
+        let excess = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt() - JOLT_ALLOW * span;
+        if !(excess < JOLT_GARBAGE) {
+            // Not a number, or more than a crash can do: the car was put somewhere, not hit.
+            (j.a, j.level) = ([0.0; 3], 0.0);
+            return Ok(());
+        }
+        // Follow the car's acceleration, at most 1.5 g of it, so a jolt's own spike barely moves it.
+        let mut f = [d[0] / span, d[1] / span, d[2] / span];
+        let size = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        if size > JOLT_DRIVE_MAX {
+            let k = JOLT_DRIVE_MAX / size;
+            f = [f[0] * k, f[1] * k, f[2] * k];
+        }
+        let follow = (span / JOLT_FOLLOW).min(1.0);
+        j.a = [a[0] + (f[0] - a[0]) * follow, a[1] + (f[1] - a[1]) * follow, a[2] + (f[2] - a[2]) * follow];
+        let before = j.level;
+        let mut level = before * fade;
+        if excess > 0.0 {
+            level += excess;
+        }
+        j.level = level;
+        if now < j.quiet_until || level <= before * 1.02 + 0.01 {
+            return Ok(());
+        }
+        if level < JOLT_MIN {
+            if level > j.unfelt && now - j.sent_at > 0.3 {
+                j.unfelt = level;
+            }
+            return Ok(());
+        }
+        if now - j.sent_at < JOLT_AGAIN && level <= j.sent * JOLT_GROW {
+            return Ok(());
+        }
+        (j.sent, j.sent_at) = (level, now);
+        // In tenths of a m/s, as VRHapticEvent(100 + tenths) carried it.
+        let tenths = (level.min(19.9) * 10.0 + 0.5).floor();
+        // SAFETY: the haptics' exports, on the game thread as VRHapticEvent's.
+        unsafe { cvr_rig::vrik::haptics::vehicle_jolt(tenths as f32 * 0.1) };
+        j.count += 1;
+        if level > j.hardest {
+            j.hardest = level;
+        }
+        Ok(())
+    }
+
+    fn jolt_failed(j: &mut Jolt, error: &str) {
+        if !j.failed {
+            j.failed = true;
+            log!("[driving] crash/bump knocks: the car could not be read ({error}); it is looked for again\n");
+        }
+        (j.vehicle, j.v) = (None, None);
+    }
+
     pub(super) fn tick(dt: f32) {
         let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
         let s = state(&mut guard);
@@ -2383,11 +2678,16 @@ mod driving {
             }
             Ok(()) => s.reported_error = false,
         }
+        // r34: the knocks on their own, as the mod's pcall(joltTick, dt).
+        if let Err(error) = jolt_tick(&mut s.jolt, f64::from(dt)) {
+            jolt_failed(&mut s.jolt, &error);
+        }
     }
     pub(super) fn shutdown() {
         let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(s) = guard.as_mut() {
             s.modal_list = None;
+            jolt_stop(&mut s.jolt, "the mod was shut down");
         }
     }
 }
@@ -2830,6 +3130,12 @@ mod smoking {
         // SAFETY: GetPlayer(GameInstance) into a handle of ours, released when it drops.
         unsafe { crate::anim_lookup::get_player(&mut player) };
         if player.is_null() {
+            // SMK-01 (our r38 init.lua): no player, nothing under way at the mouth
+            super::smoke::lost();
+            // SMK-01 (our r36 init.lua): and what was thrown goes with the world it was in
+            super::smoke_toss::lost();
+            // CON-01 (r120): and the food, the drink or the healing item in a hand
+            super::consume::lost();
             return;
         }
         let lt = slot(154);
@@ -2838,11 +3144,21 @@ mod smoking {
         let grip_l = slot(155) > 0.5;
         // A trigger is 0..1; anything else (NaN included) is another subsystem's data in the slot: refused.
         if !(0.0..=1.0).contains(&lt) || !(0.0..=1.0).contains(&rt) {
+            // SMK-01 (our r38 init.lua): a press under way at the mouth is called off
+            super::smoke::no_input(&player);
+            // SMK-01 (our r36 init.lua): and a throw half made; what is already flying goes on falling
+            super::smoke_toss::tick(&player, None, [false; 2], f64::from(dt), [false; 2]);
             return;
         }
         let mut d = DEBUG.lock().unwrap_or_else(|p| p.into_inner());
-        let (lit, light, mouth_r, mouth_l) =
-            super::smoke::tick(&player, f64::from(lt), f64::from(rt), [grip_r, grip_l], f64::from(dt));
+        // SMK-01 (ours, r38): the grips no longer go to the smoke (the trigger at the mouth moves the cigarette): the
+        // throw takes them, the lighter's grip throwing it
+        let (lit, light, mouth_r, mouth_l, mouth_owned) = super::smoke::tick(&player, f64::from(lt), f64::from(rt), f64::from(dt));
+        // CON-01 (r120): then the food, the drink and the healing item in the hands (mechanics/consume.rs): the bites
+        // and sips at the mouth, the throw's trigger, the grip at the neck
+        super::consume::tick(&player, [f64::from(lt), f64::from(rt)], [grip_l, grip_r], f64::from(dt));
+        // SMK-01 (our r36 init.lua): then the throw (toss.lua), the triggers pressed at the mouth left to it
+        super::smoke_toss::tick(&player, Some([f64::from(lt), f64::from(rt)]), [grip_l, grip_r], f64::from(dt), mouth_owned);
         super::smoke::self_test(f64::from(dt));
         if !d.reported {
             d.reported = true;

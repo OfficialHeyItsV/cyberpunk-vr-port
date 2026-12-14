@@ -54,6 +54,8 @@ pub unsafe fn parse_setting(line: *const c_char, s: &mut Settings) -> bool {
             || scan(line, c"xr_vrs_height = %f", &[ptr(&mut s.height)]) == 1
             || scan(line, c"xr_vrs_offset_x = %f", &[ptr(&mut s.offset_x)]) == 1
             || scan(line, c"xr_vrs_offset_y = %f", &[ptr(&mut s.offset_y)]) == 1
+            // FOV keys: the members 0.2.5.9's Settings has no room for, applied as read.
+            || parse_extra(line)
     }
 }
 
@@ -64,6 +66,269 @@ pub fn settings_text(s: Settings) -> std::ffi::CString {
         c"xr_vrs=%d\nxr_vrs_width=%.2f\nxr_vrs_height=%.2f\nxr_vrs_offset_x=%.2f\nxr_vrs_offset_y=%.2f\n",
         &[Arg::I(s.mode), Arg::F(s.width as f64), Arg::F(s.height as f64), Arg::F(s.offset_x as f64), Arg::F(s.offset_y as f64)],
     )
+}
+
+// ---- FOV keys: our keys beside 0.2.5.9's Settings (its size is fixed by the C++ half's static_assert)
+
+/// The keys the Settings struct has no room for, kept in Rust beside it and in the panel's snapshot (its last
+/// members): following the eyes (FOV-02, which is also what lets VRS run under engine stereo) and the zones' rates.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extras {
+    /// xr_vrs_follow: the full-rate area follows the eyes.
+    pub follow: i32,
+    /// xr_vrs_ring1_rate, xr_vrs_ring2_rate, xr_vrs_far_rate: 0 Auto, 1 1x1, 2 2x2, 3 4x4.
+    pub zone_rate: [i32; 3],
+}
+const _: () = assert!(core::mem::size_of::<Extras>() == 16);
+pub const EXTRAS_DEFAULTS: Extras = Extras { follow: 0, zone_rate: [0; 3] };
+pub fn normalize_extras(mut e: Extras) -> Extras {
+    e.follow = (e.follow != 0) as i32;
+    for r in &mut e.zone_rate {
+        *r = (*r).clamp(0, 3);
+    }
+    e
+}
+static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(EXTRAS_DEFAULTS);
+fn extras_lock() -> std::sync::MutexGuard<'static, Extras> {
+    EXTRAS.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// The keys in effect.
+pub fn extras() -> Extras {
+    normalize_extras(*extras_lock())
+}
+/// Set from the panel's snapshot.
+pub fn set_extras(e: Extras) {
+    *extras_lock() = normalize_extras(e);
+}
+/// One of our keys, as `sscanf_s` reads it, into the keys in effect (the ini's poll applies what it reads).
+///
+/// # Safety
+/// `line` is a C string.
+unsafe fn parse_extra(line: *const c_char) -> bool {
+    let mut number = 0i32;
+    let mut guard = extras_lock();
+    let e = &mut *guard;
+    let [ring1, ring2, far] = &mut e.zone_rate;
+    let keys: [(&core::ffi::CStr, &mut i32); 4] = [
+        (c"xr_vrs_follow = %d", &mut e.follow),
+        (c"xr_vrs_ring1_rate = %d", ring1),
+        (c"xr_vrs_ring2_rate = %d", ring2),
+        (c"xr_vrs_far_rate = %d", far),
+    ];
+    for (format, field) in keys {
+        // SAFETY: the caller's line, into an int.
+        if unsafe { scan(line, format, &[ptr(&mut number)]) } == 1 {
+            *field = number;
+            return true;
+        }
+    }
+    false
+}
+/// Our keys' text, after the stock ones and in the old file's order.
+pub fn extras_text(e: Extras) -> std::ffi::CString {
+    let e = normalize_extras(e);
+    format(
+        c"xr_vrs_follow=%d\nxr_vrs_ring1_rate=%d\nxr_vrs_ring2_rate=%d\nxr_vrs_far_rate=%d\n",
+        &[Arg::I(e.follow), Arg::I(e.zone_rate[0]), Arg::I(e.zone_rate[1]), Arg::I(e.zone_rate[2])],
+    )
+}
+/// Our keys written to vrport.ini's FILE (after cvr_vrs_write_settings).
+///
+/// # Safety
+/// `file` is an open C runtime FILE.
+pub unsafe fn write_extras(file: *mut c_void, e: Extras) {
+    // SAFETY: the caller's FILE.
+    unsafe { cvr_crt::fputs_to(file, &extras_text(e)) };
+}
+
+// ---- FOV-02: the follow mode's pattern (formerly src/Render/FixedVrsSettings.cpp's ZoneRate, MakeCircles, BuildCircles)
+
+/// What the follow mode's circles are made of: the foveated zones when foveated DLSS is on (its centre, rings and far
+/// periphery), else VRS's own centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneSpec {
+    pub foveated: bool,
+    /// The centre's rectangle, percent of the eye image (its circle is inscribed).
+    pub center_w: f32,
+    pub center_h: f32,
+    /// 0..2.
+    pub rings: i32,
+    /// Each ring's diameter, percent of the eye image.
+    pub ring_size: [f32; 2],
+    /// Each ring's share of the render resolution, percent (for the automatic rates).
+    pub ring_scale: [f32; 2],
+    /// The far periphery's share of the render resolution.
+    pub far_scale: f32,
+    /// The foveated "Round full-quality area": circles; off, the crops' rectangles.
+    pub round: bool,
+}
+pub const ZONES: ZoneSpec =
+    ZoneSpec { foveated: false, center_w: 70.0, center_h: 65.0, rings: 0, ring_size: [80.0, 92.0], ring_scale: [75.0, 50.0], far_scale: 1.0, round: true };
+/// One follow map's pattern: everything the map is built from, so it is also the map's key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Circles {
+    /// 1: one eye per target; 2: engine stereo, both eyes side by side in one target.
+    pub halves: u32,
+    /// Per half, 0..1 of that half (quantized by the caller).
+    pub focus_u: [f32; 2],
+    pub focus_v: [f32; 2],
+    /// The centre, plus the rings.
+    pub circles: u32,
+    /// Each circle's bounding box as a share of the half's width and height.
+    pub frac_w: [f32; 3],
+    pub frac_h: [f32; 3],
+    /// Outside circle i (inside circle i + 1); rate[circles - 1] is the far periphery's.
+    pub rate: [u8; 3],
+    /// A 4x4 far periphery gets a 2x2 band before it (as the fixed mode).
+    pub band: bool,
+    /// Extra full-rate tiles round the centre: the map arrives a frame or two behind the gaze.
+    pub margin_tiles: u32,
+    /// Off (the foveated square mode): each zone is its crop's rectangle, clamped inside its half.
+    pub round: bool,
+}
+pub const CIRCLES: Circles = Circles {
+    halves: 1,
+    focus_u: [0.5; 2],
+    focus_v: [0.5; 2],
+    circles: 1,
+    frac_w: [0.0; 3],
+    frac_h: [0.0; 3],
+    rate: [RATE_1X1; 3],
+    band: false,
+    margin_tiles: 1,
+    round: true,
+};
+/// ZoneRate: a zone's rate, from its setting (0 automatic from its resolution: 75 % or more 1x1, 40 % or more 2x2,
+/// below 4x4), capped at 2x2 by the 2x2 mode, and 4x4 -> 2x2 without the additional rates.
+pub fn zone_rate(setting: i32, zone_scale: f32, mode: i32, additional: bool) -> u8 {
+    if mode == 0 {
+        return RATE_1X1;
+    }
+    let mut coarse = setting.clamp(0, 3);
+    if coarse == 0 {
+        coarse = if !(zone_scale < 0.75) {
+            1
+        } else if !(zone_scale < 0.40) {
+            2
+        } else {
+            3
+        };
+    }
+    if mode == 1 {
+        coarse = coarse.min(2);
+    }
+    if coarse == 3 && !additional {
+        coarse = 2;
+    }
+    match coarse {
+        1 => RATE_1X1,
+        2 => RATE_2X2,
+        _ => RATE_4X4,
+    }
+}
+/// MakeCircles: the pattern for these settings, zones and focus points.
+pub fn make_circles(s: Settings, e: Extras, z: &ZoneSpec, halves: u32, focus_u: [f32; 2], focus_v: [f32; 2], additional: bool) -> Circles {
+    let (s, e) = (normalize(s), normalize_extras(e));
+    let mut c = CIRCLES;
+    c.halves = if halves == 2 { 2 } else { 1 };
+    for i in 0..2 {
+        c.focus_u[i] = if focus_u[i].is_finite() { focus_u[i].clamp(0.0, 1.0) } else { 0.5 };
+        c.focus_v[i] = if focus_v[i].is_finite() { focus_v[i].clamp(0.0, 1.0) } else { 0.5 };
+    }
+    if c.halves == 1 {
+        (c.focus_u[1], c.focus_v[1]) = (c.focus_u[0], c.focus_v[0]);
+    }
+    if z.foveated {
+        let rings = z.rings.clamp(0, 2) as usize;
+        c.circles = 1 + rings as u32;
+        c.round = z.round;
+        c.frac_w[0] = z.center_w.clamp(1.0, 100.0) / 100.0;
+        c.frac_h[0] = z.center_h.clamp(1.0, 100.0) / 100.0;
+        for i in 0..rings {
+            c.frac_w[1 + i] = z.ring_size[i].clamp(1.0, 100.0) / 100.0;
+            c.frac_h[1 + i] = c.frac_w[1 + i];
+            c.rate[i] = zone_rate(e.zone_rate[i], z.ring_scale[i] / 100.0, s.mode, additional);
+        }
+        c.rate[rings] = zone_rate(e.zone_rate[2], z.far_scale, s.mode, additional);
+    } else {
+        // VRS's own centre, as a circle; the far periphery is the mode's (4x4 with the fixed mode's 2x2 band).
+        c.circles = 1;
+        c.frac_w[0] = s.width / 100.0;
+        c.frac_h[0] = s.height / 100.0;
+        let far = if e.zone_rate[2] != 0 { e.zone_rate[2] } else if s.mode == 2 { 3 } else { 2 };
+        c.rate[0] = zone_rate(far, 0.0, s.mode, additional);
+        c.band = c.rate[0] == RATE_4X4;
+    }
+    c
+}
+/// BuildCircles: every tile touching the centre (plus the margin) 1x1, each ring's tiles its rate, the rest the far
+/// periphery's; under engine stereo each half is patterned round its own eye's focus (left [0, w - w/2), right
+/// [w - w/2, w)) and a tile on the seam takes the finer rate. False when the map cannot be made.
+pub fn build_circles(c: &Circles, w: u32, h: u32, tile: u32, out: &mut [u8]) -> bool {
+    if rate_count(w, h, tile) != out.len() || out.is_empty() || c.circles == 0 || c.circles > 3 {
+        return false;
+    }
+    let (columns, rows) = (w.div_ceil(tile), h.div_ceil(tile));
+    let split = if c.halves == 2 { w - w / 2 } else { w };
+    let hf = h as f32;
+    let rate_in = |half: usize, x0: f32, y0: f32, x1: f32, y1: f32| -> u8 {
+        let (hx0, hw) = if half == 1 { (split as f32, (w - split) as f32) } else { (0.0, split as f32) };
+        let (fx, fy) = (hx0 + c.focus_u[half] * hw, c.focus_v[half] * hf);
+        let n = c.circles as usize;
+        if !c.round {
+            // Square mode: each zone is its crop's rectangle, centred on the focus and clamped inside the half; the
+            // centre grows by the margin plus one tile (its crop trails the focus).
+            for i in 0..n {
+                let (sw, sh) = ((c.frac_w[i] * hw).min(hw), (c.frac_h[i] * hf).min(hf));
+                let rx0 = hx0 + (fx - hx0 - sw * 0.5).clamp(0.0, hw - sw);
+                let ry0 = (fy - sh * 0.5).clamp(0.0, hf - sh);
+                let grow = if i == 0 { ((c.margin_tiles + 1) * tile) as f32 } else { 0.0 };
+                if x1 > rx0 - grow && x0 < rx0 + sw + grow && y1 > ry0 - grow && y0 < ry0 + sh + grow {
+                    return if i == 0 { RATE_1X1 } else { c.rate[i - 1] };
+                }
+            }
+            return c.rate[n - 1];
+        }
+        // The tile's nearest point to the focus: a tile that touches a circle is inside it.
+        let dx = (x0 - fx).max(0.0).max(fx - x1);
+        let dy = (y0 - fy).max(0.0).max(fy - y1);
+        let d = (dx * dx + dy * dy).sqrt();
+        for i in 0..n {
+            let mut r = (c.frac_w[i] * hw).min(c.frac_h[i] * hf) * 0.5;
+            if i == 0 {
+                r += (c.margin_tiles * tile) as f32;
+            }
+            if d < r {
+                return if i == 0 { RATE_1X1 } else { c.rate[i - 1] };
+            }
+        }
+        let far = c.rate[n - 1];
+        if c.band && far == RATE_4X4 {
+            let r = (c.frac_w[n - 1] * hw).min(c.frac_h[n - 1] * hf) * 0.5 + hw.max(hf) * 0.08;
+            if d < r {
+                return RATE_2X2;
+            }
+        }
+        far
+    };
+    for y in 0..rows {
+        for x in 0..columns {
+            let (x0, y0) = ((x * tile) as f32, (y * tile) as f32);
+            let (x1, y1) = (w.min((x + 1) * tile) as f32, h.min((y + 1) * tile) as f32);
+            let mut rate = u8::MAX;
+            for half in 0..c.halves as usize {
+                let (hx0, hx1) = if half == 1 { (split as f32, w as f32) } else { (0.0, split as f32) };
+                if x1 <= hx0 || x0 >= hx1 {
+                    continue;
+                }
+                // D3D12's rates order as numbers: 1x1 < 2x2 < 4x4.
+                rate = rate.min(rate_in(half, x0.max(hx0), y0, x1.min(hx1), y1));
+            }
+            out[(y * columns + x) as usize] = if rate == u8::MAX { RATE_1X1 } else { rate };
+        }
+    }
+    true
 }
 
 /// The rate map's size for a view and a tile (0 when the view or the tile cannot have one).
@@ -196,6 +461,78 @@ mod tests {
         assert_eq!(map[8 * 16 + 8], RATE_1X1);
         assert_eq!(map[0], RATE_4X4);
         assert!(map.contains(&RATE_2X2));
+    }
+
+    #[test]
+    fn our_keys_survive_the_rewrite() {
+        let mut s = Settings::default();
+        unsafe {
+            assert!(parse_setting(c"xr_vrs_follow=1".as_ptr(), &mut s));
+            assert!(parse_setting(c"xr_vrs_ring1_rate=3".as_ptr(), &mut s));
+            assert!(parse_setting(c"xr_vrs_far_rate = 3".as_ptr(), &mut s));
+        }
+        assert_eq!(extras(), Extras { follow: 1, zone_rate: [3, 0, 3] });
+        assert_eq!(extras_text(extras()).to_str().unwrap(), "xr_vrs_follow=1\nxr_vrs_ring1_rate=3\nxr_vrs_ring2_rate=0\nxr_vrs_far_rate=3\n");
+    }
+
+    #[test]
+    fn zone_rates_as_the_cpp() {
+        assert_eq!(zone_rate(0, 0.8, 2, true), RATE_1X1);
+        assert_eq!(zone_rate(0, 0.5, 2, true), RATE_2X2);
+        assert_eq!(zone_rate(0, 0.25, 2, true), RATE_4X4);
+        assert_eq!(zone_rate(3, 1.0, 1, true), RATE_2X2);
+        assert_eq!(zone_rate(3, 1.0, 2, false), RATE_2X2);
+        assert_eq!(zone_rate(3, 1.0, 0, true), RATE_1X1);
+    }
+
+    #[test]
+    fn circles_follow_each_half_and_the_seam_takes_the_finer_rate() {
+        let s = Settings { mode: 2, width: 30.0, height: 30.0, offset_x: 0.0, offset_y: 0.0 };
+        let e = Extras { follow: 1, zone_rate: [0, 0, 3] };
+        let c = make_circles(s, e, &ZONES, 2, [0.2, 0.8], [0.5, 0.5], true);
+        let (w, h, tile) = (1024, 512, 16);
+        let mut map = vec![0u8; rate_count(w, h, tile)];
+        assert!(build_circles(&c, w, h, tile, &mut map));
+        let at = |map: &[u8], px: u32, py: u32| map[((py / tile) * w.div_ceil(tile) + px / tile) as usize];
+        // Left half's focus at 0.2 of [0, 512), the right's at 0.8 of [512, 1024).
+        assert_eq!(at(&map, 102, 256), RATE_1X1);
+        assert_eq!(at(&map, 512 + 409, 256), RATE_1X1);
+        assert_eq!(at(&map, 400, 256), RATE_4X4);
+        assert_eq!(at(&map, 0, 0), RATE_4X4);
+        // A tile straddling the seam is the finer of its two halves'.
+        let c2 = make_circles(s, e, &ZONES, 2, [1.0, 0.0], [0.5, 0.5], true);
+        assert!(build_circles(&c2, w, h, tile, &mut map));
+        assert_eq!(at(&map, 511, 256), RATE_1X1);
+    }
+
+    #[test]
+    fn foveated_zones_give_ring_rates() {
+        let s = Settings { mode: 2, ..Settings::default() };
+        let e = Extras { follow: 1, zone_rate: [2, 0, 3] };
+        let z = ZoneSpec { foveated: true, center_w: 20.0, center_h: 20.0, rings: 1, ring_size: [60.0, 92.0], ring_scale: [70.0, 50.0], far_scale: 0.5, round: true };
+        let c = make_circles(s, e, &z, 1, [0.5, 0.5], [0.5, 0.5], true);
+        assert_eq!((c.circles, c.rate[0], c.rate[1]), (2, RATE_2X2, RATE_4X4));
+    }
+
+    #[test]
+    fn square_mode_clamps_inside_the_half_and_grows_the_centre() {
+        let s = Settings { mode: 2, ..Settings::default() };
+        let e = Extras { follow: 1, zone_rate: [0, 0, 3] };
+        let z = ZoneSpec { foveated: true, center_w: 20.0, center_h: 20.0, rings: 0, ring_size: [80.0, 92.0], ring_scale: [75.0, 50.0], far_scale: 0.5, round: false };
+        // The right half's focus on its left edge: its rectangle is clamped inside that half.
+        let c = make_circles(s, e, &z, 2, [0.5, 0.0], [0.5, 0.5], true);
+        let (w, h, tile) = (2048u32, 1024u32, 16u32);
+        let mut map = vec![0u8; rate_count(w, h, tile)];
+        assert!(build_circles(&c, w, h, tile, &mut map));
+        let at = |px: u32, py: u32| map[((py / tile) * w.div_ceil(tile) + px / tile) as usize];
+        // The right half [1024, 2048): 20 % of 1024 from x 1024, grown by the margin and a tile (32 px).
+        assert_eq!(at(1024 + 100, 512), RATE_1X1);
+        assert_eq!(at(1024 + 204 + 31, 512), RATE_1X1);
+        assert_eq!(at(1024 + 204 + 64, 512), RATE_4X4);
+        // The left half's centre at 0.5 of [0, 1024).
+        assert_eq!(at(512, 512), RATE_1X1);
+        assert_eq!(at(512 + 102 + 64, 512), RATE_4X4);
+        assert_eq!(at(0, 0), RATE_4X4);
     }
 
     #[test]

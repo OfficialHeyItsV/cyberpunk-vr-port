@@ -244,7 +244,8 @@ pub(super) fn hair(s: &mut State, dt: f32, f: &Frame) {
     for i in 0..s.people.n {
         let Some(rec_ref) = s.people.at[i].clone() else { continue };
         let Some(nw) = s.people.nw[i] else { continue };
-        if rec_ref.borrow().n < 8 || rec_ref.borrow().e.is_null() {
+        // MEL-17 (r78): a dead body listed for a melee weapon (people.rs) has no hair to stroke here
+        if rec_ref.borrow().n < 8 || rec_ref.borrow().e.is_null() || rec_ref.borrow().dead {
             continue;
         }
         carry_slots(&mut s.people.carried, &rec_ref.borrow(), &nw, s.people.nf[i]);

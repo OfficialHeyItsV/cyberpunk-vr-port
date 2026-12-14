@@ -220,12 +220,57 @@ impl Drop for WeakHandle {
     }
 }
 
+std::thread_local! {
+    /// MEL-33: while the depth is above zero, a strong reference released on this thread that was the object's last
+    /// does not delete it (and how many were kept so).
+    static KEEP_LAST: core::cell::Cell<(u32, u32)> = const { core::cell::Cell::new((0, 0)) };
+}
+
+pub fn keep_last_references<T>(f: impl FnOnce() -> T) -> (T, u32) {
+    let before = KEEP_LAST.try_with(|k| {
+        let (depth, kept) = k.get();
+        k.set((depth + 1, kept));
+        kept
+    });
+    let out = f();
+    let kept = KEEP_LAST.try_with(|k| {
+        let (depth, kept) = k.get();
+        k.set((depth.saturating_sub(1), kept));
+        kept
+    });
+    match (before, kept) {
+        (Ok(before), Ok(kept)) => (out, kept.wrapping_sub(before)),
+        _ => (out, 0),
+    }
+}
+
+/// MEL-33: a last strong reference released inside keep_last_references: counted, and the object kept. Also asked by
+/// a value its type destroys (cvr-ffi's script_call::Owned: an InventoryItemData's handles), which is then kept whole.
+pub fn keeping_last() -> bool {
+    KEEP_LAST
+        .try_with(|k| {
+            let (depth, kept) = k.get();
+            if depth == 0 {
+                return false;
+            }
+            k.set((depth, kept.wrapping_add(1)));
+            true
+        })
+        .unwrap_or(false)
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: the counts and the instance this handle holds a strong reference to.
         unsafe {
             let Some(counts) = self.ref_count.as_ref() else { return };
             if counts.strong.fetch_sub(1, Ordering::AcqRel) != 1 {
+                return;
+            }
+            // MEL-33: neither the counts nor the object let go
+            if keeping_last() {
+                self.instance = core::ptr::null_mut();
+                self.ref_count = core::ptr::null_mut();
                 return;
             }
             if let Some(dec_weak) = DEC_WEAK_REF.get() {

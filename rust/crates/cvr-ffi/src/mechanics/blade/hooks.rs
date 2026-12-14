@@ -52,21 +52,40 @@ fn process_pipeline(call: &mut Call) {
     let shapes = rpg::hit_shapes(&hit);
     let count = shapes.as_ref().map_or(0, |v| v.len());
     let target = hit_target(&hit);
+    // SLO-01 (r103): the player's hit while the world's time is slowed -- the effect's copy goes to the unclaimed stroke
+    // on this person, and the hit's way through is told (melee_slow.rs)
+    let slow = super::super::melee_slow::pipeline_slowed(&data);
+    let moved = if slow.is_some() && impact.is_none() && !target.is_null() && !projection(&hit) { retarget_copy(&blade, eid(&target)) } else { "" };
+    let slow_way = |kept: bool, how: &str| {
+        if slow.is_some() && !projection(&hit) {
+            super::super::melee_slow::way(&hit, &blade, &target, kept, how, moved);
+        }
+    };
     if let Some(contact) = attack_target(&blade).filter(|t| *t != 0) {
         if projection(&hit) || target.is_null() || eid(&target) != contact {
             why("not the swing's person (or a projection)");
+            slow_way(false, "skipped, not the stroke's person");
             call.skip();
             return;
         }
         if impact.is_none() {
             if count == 0 || !claim_contact(&blade) {
                 why(&format!("a contact hit with {count} shape(s), claimed before: skipped"));
+                slow_way(false, if count == 0 { "skipped, no hit shape in it" } else { "skipped, its stroke's hit was taken already" });
                 call.skip();
             } else {
                 why(&format!("a contact hit with {count} shape(s): kept"));
+                slow_way(true, "kept");
+                // MEL-04 (r71): the shape the stroke crossed
+                if let Some(shapes) = shapes.as_ref() {
+                    keep_crossed(shapes, &blade, contact);
+                }
             }
             return;
         }
+    }
+    if impact.is_none() {
+        slow_way(true, "kept (not a VR stroke's hit the port matches)");
     }
     let Some(impact_rc) = impact else { return };
     let skip = |call: &mut Call| call.skip();
@@ -206,6 +225,40 @@ fn process_pipeline(call: &mut Call) {
     i.claimed = true; // the shape reserved: not yet a hit, nor a combo step
     if let Some(e) = &i.entry {
         e.borrow_mut().claimed = true;
+    }
+}
+fn keep_crossed(shapes: &Val, attack: &Handle, target: u64) {
+    if !cvr_settings::melee_force::accurate_on() {
+        return;
+    }
+    let list = rpg::shapes_of(shapes);
+    if list.len() < 2 {
+        return;
+    }
+    let Some((from, to)) = super::super::melee_force::stroke(attack, target) else { return };
+    let (a, b_) = ([from[0] as f32, from[1] as f32, from[2] as f32, 1.0], [to[0] as f32, to[1] as f32, to[2] as f32, 1.0]);
+    let (mut nearest, mut index) = (f32::MAX, 0usize);
+    for (i, shape) in list.iter().enumerate() {
+        let p = shape.enter();
+        let gap = dist(&p, &closest(&p, &a, &b_));
+        if gap < nearest {
+            (nearest, index) = (gap, i);
+        }
+    }
+    if index == 0 || !(nearest <= 0.5) || list[..=index].iter().any(|s| protection(*s)) || !rpg::valid_zone(list[index]) {
+        return;
+    }
+    let (first, kept, n) = (list[0].name(), list[index].name(), list.len());
+    rpg::keep_only(shapes, index);
+    static LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+        cvr_host::log!(
+            "[melee-accuracy] the stroke's hit lands on the {} it crossed ({:.0} cm from its path), not the {} listed first, of {} shapes (MEL-04)\n",
+            CName(kept).text(),
+            100.0 * nearest,
+            CName(first).text(),
+            n
+        );
     }
 }
 /// DamageSystem.DealDamages (before): the blade's rule adjusts only the exact contact about to enter ApplyDamage.
@@ -358,6 +411,10 @@ fn reaction_type(call: &mut Call) {
     let hrc = call.this();
     let hit = call.arg_handle(1);
     let npc = rt::field(&hrc, "m_ownerNPC").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    // MEL-01 (r71): a VR stroke's reaction by its force (melee_force.rs); a seated blade keeps the graph's twitch below
+    if !seated(&hit) && super::super::melee_force::reaction(call, &hrc, &hit, &npc, &|| first_zone(&hit)) {
+        return;
+    }
     let cap = severity_cap(&hit, &npc);
     let alive = rt::field(&hrc, "m_isAlive").is_some_and(|v| v.bool());
     if cap < 0 || !alive {
@@ -373,6 +430,14 @@ fn reaction_type(call: &mut Call) {
     if reaction == ev("animHitReactionType", "Impact") || reaction == ev("animHitReactionType", "Twitch") {
         r::hset(&hrc, "m_hitIntensity", ev("EAIHitIntensity", "Light"));
     }
+}
+/// MEL-06 (r72): HitReactionComponent.StoreHitData (before): a VR stroke's reaction turned by the stroke's real way.
+fn store_hit_data(call: &mut Call) {
+    super::super::melee_force::store_hit_data(call);
+}
+/// MEL-03 (r71): the reaction zone (EHitReactionZone) of the hit's first shape, the one the game reads; -1 for none.
+fn first_zone(hit: &Handle) -> f64 {
+    rpg::hit_shapes(hit).and_then(|v| rpg::shapes_of(&v).first().map(|s| rpg::zone_of(&s.data()))).unwrap_or(-1.0)
 }
 /// NPCPuppet.OnIncapacitated / OnRagdollEnabledEvent (before): the hold cleared.
 fn npc_hold_off(call: &mut Call) {
@@ -394,6 +459,8 @@ fn weapon_detach(call: &mut Call) {
 /// sources, its computed health damage, the shapes it kept.
 fn pipeline_seen(call: &mut Call) {
     let _g = lock();
+    // SLO-01 (r103): a hit kept in slow motion: the view held from now, and what it did (melee_slow.rs)
+    super::super::melee_slow::pipeline_after(&call.arg_handle(0));
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var("CVR_BLADE_COMBAT_TEST").is_ok_and(|v| v == "1")) {
         return;
@@ -437,7 +504,7 @@ fn pipeline_seen(call: &mut Call) {
     );
 }
 
-pub(in crate::mechanics) const HOOKS: [(&str, &str, Kind, HookFn); 12] = [
+pub(in crate::mechanics) const HOOKS: [(&str, &str, Kind, HookFn); 13] = [
     ("DamageSystem", "ProcessPipeline", Kind::Override, process_pipeline),
     ("DamageSystem", "ProcessPipeline", Kind::After, pipeline_seen),
     ("DamageSystem", "DealDamages", Kind::Before, deal_damages),
@@ -446,6 +513,7 @@ pub(in crate::mechanics) const HOOKS: [(&str, &str, Kind, HookFn); 12] = [
     ("HitReactionComponent", "IsValidBodyPerkDismemberAttack", Kind::Override, body_perk),
     ("HitReactionComponent", "NotifyAboutDismembermentInstigated", Kind::Before, dismember_noted),
     ("HitReactionComponent", "GetReactionType", Kind::Override, reaction_type),
+    ("HitReactionComponent", "StoreHitData", Kind::Before, store_hit_data),
     ("NPCPuppet", "OnIncapacitated", Kind::Before, npc_hold_off),
     ("NPCPuppet", "OnRagdollEnabledEvent", Kind::Before, npc_hold_off),
     ("NPCPuppet", "OnDetach", Kind::Before, npc_detach),

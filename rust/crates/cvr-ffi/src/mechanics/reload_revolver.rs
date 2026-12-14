@@ -5,6 +5,13 @@ use super::belt::{qmul, qrot, Q, V3};
 use super::reload_core::{despawn, place_id, spawn_at, State};
 use super::reload_data::Lua;
 use serde_json::Value as J;
+// RLD-12 (r109): the case in its chamber carried by the cylinder's own slot
+use super::belt::{f3, f4, m, native};
+use super::reload_core::set_local;
+use crate::script_call::Value;
+use red4ext_abi::cname::CName;
+use red4ext_abi::handle::Handle;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone)]
 pub(super) struct Case {
@@ -36,6 +43,11 @@ pub(super) struct Case {
     exit_sign: i32,
     armed: f64,
     sv: f64,
+    // RLD-12 (r109): on the cylinder's slot (`ride`), the slot refused it (`ride_off`: placed in the world as before),
+    // and which end of its chamber it leaves by, as a sign on `local_axis` (`lsign`: `axis` said in the cylinder's frame)
+    ride: bool,
+    ride_off: bool,
+    lsign: f64,
 }
 #[derive(Default)]
 pub(super) struct Cases {
@@ -102,6 +114,9 @@ pub(super) fn eject(s: &mut State, mc: &J, cp: V3, cq: Q, live: Option<i32>) {
             exit_sign: 0,
             armed: 0.0,
             sv: 0.0,
+            ride: false,
+            ride_off: false,
+            lsign: if qrot(cq, axc)[2] > 0.0 { -1.0 } else { 1.0 },
         });
     }
     s.rev.list = (!list.is_empty()).then_some(list);
@@ -114,14 +129,79 @@ fn place(cyl: (V3, Q), c: &mut Case) {
     let sl = c.slide;
     c.p = [0, 1, 2].map(|k| cp[k] + o[k] - mm[k] + c.axis[k] * sl);
     c.q = q;
+    if c.ride {
+        return; // RLD-12: the cylinder's slot carries it; this world place is only kept for its release
+    }
     if let Some(id) = c.id {
         place_id(id, c.p, q);
     }
 }
-/// M.tick: every case one step on.
-pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
+/// RLD-12 (r109): its place IN the cylinder, in the frame of the cylinder's slot (the world place `place` makes, said
+/// in that frame): the chamber's offset, less the mesh's own offset turned by the mesh's turn, plus how far it has slid
+/// along the chamber toward the end it leaves by. The orientation is the mesh's turn alone.
+fn in_cylinder(c: &Case) -> (V3, Q) {
+    let mm = qrot(c.mrot, c.mesh_at);
+    let sl = c.slide * c.lsign;
+    ([0, 1, 2].map(|k| c.chamber[k] - mm[k] + c.local_axis[k] * sl), c.mrot)
+}
+/// The entity's root component as a handle: the one VRAttachToSlot attaches (entEntity::transformComponent), as
+/// reload_mag.rs finds it for a magazine riding its well.
+fn transform_root(e: &Handle) -> Handle {
+    if e.is_null() {
+        return Handle::null();
+    }
+    let rc = cvr_rig::vrik::entity_attach::root_component(e.instance);
+    if rc == 0 {
+        return Handle::null();
+    }
+    super::belt::components(e).into_iter().find(|c| c.instance as usize == rc).unwrap_or_else(Handle::null)
+}
+fn ride(c: &mut Case, slots: &Handle, slot: &str) -> bool {
+    if c.ride_off || slots.is_null() {
+        return false;
+    }
+    let Some(id) = c.id else { return false };
+    let Ok(e) = super::find_entity(id) else { return false };
+    let root = transform_root(&e);
+    if root.is_null() {
+        return false;
+    }
+    let mut now = false;
+    if !c.ride {
+        if native::<bool>("VRAttachToSlot", &[Value::Handle(&e), Value::Handle(slots), Value::U64(CName::hashed(slot).0)]) != Some(true) {
+            c.ride_off = true;
+            cvr_host::vlog!("[Reload] revolver: a case could not be put on the cylinder's slot {slot}; it is placed in the world (RLD-12)\n");
+            return false;
+        }
+        (c.ride, now) = (true, true);
+    }
+    let (lp, lq) = in_cylinder(c);
+    set_local(&root, lp, lq);
+    now
+}
+/// RLD-12 (r109): off the cylinder's slot as it leaves the chamber, where the engine has it (VRDetachFromSlot keeps the
+/// world pose), and that pose read back, so its fall starts where it was drawn and not where the slot was last read.
+fn unride(c: &mut Case) {
+    if !std::mem::take(&mut c.ride) {
+        return;
+    }
+    let Some(e) = c.id.and_then(|id| super::find_entity(id).ok()).filter(|e| !e.is_null()) else { return };
+    native::<bool>("VRDetachFromSlot", &[Value::Handle(&e)]);
+    let (Ok(p), Ok(q)) = (m::<[f32; 4]>(&e, "GetWorldPosition", &[]), m::<[f32; 4]>(&e, "GetWorldOrientation", &[])) else { return };
+    let (p, q) = (f3(p), f4(q));
+    let d = [p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]];
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    // a read that is not the case near where it was (a stale or empty answer) leaves the place `place` made
+    if p.iter().chain(q.iter()).all(|v| v.is_finite()) && (0.5..=1.5).contains(&n) && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 0.25 {
+        (c.p, c.q) = (p, q.map(|v| v / n));
+    }
+}
+/// M.tick: every case one step on. RLD-12 (r109): `slots` and `slot`, the weapon's slot component and the cylinder's
+/// slot on it, which carry the cases still in their chambers.
+pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>, slots: &Handle, slot: &str) {
     let Some(list) = s.rev.list.as_mut() else { return };
     let mut alive = 0;
+    let mut rode = 0;
     for c in list.iter_mut() {
         let Some(id) = c.id else { continue };
         c.t += dt;
@@ -138,6 +218,8 @@ pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
                     n = n.map(|v| -v);
                 }
                 c.axis = n;
+                let r = qrot(cq, c.local_axis);
+                c.lsign = if n[0] * r[0] + n[1] * r[1] + n[2] * r[2] < 0.0 { -1.0 } else { 1.0 }; // RLD-12
             }
             let ct = -c.axis[2];
             let st = (1.0 - ct * ct).max(0.0).sqrt();
@@ -176,6 +258,9 @@ pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
             }
             c.sv += a * dt;
             c.slide += c.sv * dt;
+            if ride(c, slots, slot) {
+                rode += 1; // RLD-12: on the cylinder's slot from this frame
+            }
             if let Some(cy) = cyl {
                 place(cy, c);
             }
@@ -191,6 +276,7 @@ pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
                 }
             }
             if c.slide >= c.depth {
+                unride(c); // RLD-12: clear of the mouth, it falls in the world from where it was drawn
                 for k in 0..3 {
                     c.v[k] = c.axis[k] * c.sv + c.radial[k];
                 }
@@ -213,6 +299,13 @@ pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
             alive += 1;
         }
     }
+    if rode > 0 {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            cvr_host::log!("[Reload] revolver: the rounds in the open cylinder ride its own slot, carried with the gun in the frame it is drawn (RLD-12, r109)\n");
+        }
+        cvr_host::vlog!("[Reload] revolver: {rode} case(s) put on the cylinder's slot {slot} (RLD-12)\n");
+    }
     if alive == 0 {
         s.rev.list = None;
     }
@@ -220,6 +313,8 @@ pub(super) fn tick(s: &mut State, dt: f64, cyl: Option<(V3, Q)>) {
 pub(super) fn clear(s: &mut State) {
     if let Some(list) = s.rev.list.take() {
         for c in list {
+            let mut c = c;
+            unride(&mut c); // RLD-12: off the cylinder's slot before it goes
             if let Some(id) = c.id {
                 despawn(id);
             }

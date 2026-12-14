@@ -4,6 +4,7 @@
 //! When disabled (`xr_eye_tracked_foveation=0`), `resolve_eye_center` returns `None` so fixed foveated DLSS
 //! places its full-resolution centre on `foveated::eye_axis` + user offset identically to `0.2.6`.
 use core::ffi::{c_char, c_void};
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use cvr_crt::{cpp_clamp, format, ptr, scan, Arg};
@@ -679,7 +680,10 @@ fn now_us() -> u64 {
 
 #[cfg(feature = "rust-build")]
 fn live_xr_snapshot() -> XrGazeSnapshot {
-    cvr_xr::eye_gaze::snapshot()
+    // FOV-01 (r90): our eye-tracking offset ("Calibrate eye tracking") turns the gaze before the centre follows it.
+    let mut s = cvr_xr::eye_gaze::snapshot();
+    s.dir = cvr_xr::eye_gaze_fov::with_offset(s.dir);
+    s
 }
 #[cfg(not(feature = "rust-build"))]
 fn live_xr_snapshot() -> XrGazeSnapshot {
@@ -696,13 +700,141 @@ fn live_ipd() -> f32 {
 }
 
 /// Once per game Present: read the newest OpenXR eye-gaze snapshot and advance 3D filtering.
+/// FOV-04 (r116): the sample and the clock are read under the state's lock, so this and the DLSS evaluate's read
+/// (refresh_at_evaluate, on the render thread) feed the filter in the order they ran.
 pub fn tick() {
-    let now_us = now_us();
-    let xr_snap = live_xr_snapshot();
     let ipd = live_ipd();
     let windows = [rendered_window(0), rendered_window(1)];
     let mut g = state();
+    let xr_snap = live_xr_snapshot();
+    let now_us = now_us();
+    PRESENT_TICK_US.store(now_us, Ordering::Relaxed);
     tick_with_inputs(&mut g, now_us, &xr_snap, windows, ipd);
+}
+
+
+/// The camera pose the evaluate last read the gaze for (u64::MAX: none yet).
+static EVAL_POSE: AtomicU64 = AtomicU64::new(u64::MAX);
+/// When the Present's tick last ran (QueryPerformanceCounter microseconds; 0: not yet).
+static PRESENT_TICK_US: AtomicU64 = AtomicU64::new(0);
+
+/// What the evaluate's reads found, per frame generation state (0 off, 1 on): frames read, frames with a sample the
+/// Present's tick had not had, the time since the Present's tick summed, and the left centre's moves and big-jump resets.
+#[derive(Clone, Copy)]
+struct EvalCounts {
+    frames: u64,
+    newer: u64,
+    since_present_us: u64,
+    moves: u64,
+    resets: u64,
+}
+const NO_COUNTS: EvalCounts = EvalCounts { frames: 0, newer: 0, since_present_us: 0, moves: 0, resets: 0 };
+struct EvalReport {
+    launch: [EvalCounts; 2],
+    minute: [EvalCounts; 2],
+    said: [bool; 2],
+    first_said: bool,
+    minute_start_us: u64,
+}
+static EVAL_REPORT: Mutex<EvalReport> =
+    Mutex::new(EvalReport { launch: [NO_COUNTS; 2], minute: [NO_COUNTS; 2], said: [false; 2], first_said: false, minute_start_us: 0 });
+/// Frames in one frame generation state before its launch line (about 40 s at 45 real frames a second).
+const EVAL_REPORT_FRAMES: u64 = 1800;
+
+fn eval_report() -> std::sync::MutexGuard<'static, EvalReport> {
+    EVAL_REPORT.lock().unwrap_or_else(|p| p.into_inner())
+}
+fn framegen_state() -> usize {
+    usize::from(cvr_gpu::framegen_core::cvr_framegen_enabled())
+}
+fn eval_line(c: &EvalCounts) -> (f64, f64) {
+    let n = c.frames.max(1) as f64;
+    (c.newer as f64 * 100.0 / n, c.since_present_us as f64 / n / 1000.0)
+}
+
+/// FOV-04: the DLSS evaluate of camera pose `pose_id` reads the newest gaze before it places the sharp centre (once a
+/// frame; nothing while eye-tracked foveation is off).
+pub fn refresh_at_evaluate(pose_id: u64) {
+    if EVAL_POSE.swap(pose_id, Ordering::Relaxed) == pose_id {
+        return;
+    }
+    let ipd = live_ipd();
+    let (newer, since_present_us, now, driving) = {
+        let mut g = state();
+        if g.settings.enabled == 0 {
+            return;
+        }
+        let xr_snap = live_xr_snapshot();
+        let now = now_us();
+        let newer = xr_snap.sample_valid && !xr_snap.duplicate_sample && xr_snap.sample_seq != g.last_xr_seq;
+        tick_with_inputs(&mut g, now, &xr_snap, [None, None], ipd);
+        let present = PRESENT_TICK_US.load(Ordering::Relaxed);
+        (newer, if present != 0 { now.saturating_sub(present) } else { 0 }, now, g.status.valid)
+    };
+    if !driving {
+        return;
+    }
+    let fg = framegen_state();
+    let mut guard = eval_report();
+    let r = &mut *guard;
+    for c in [&mut r.launch[fg], &mut r.minute[fg]] {
+        c.frames += 1;
+        c.newer += u64::from(newer);
+        c.since_present_us += since_present_us;
+    }
+    if !r.first_said {
+        r.first_said = true;
+        log("[eye-gaze] the sharp centre reads the eye gaze at the DLSS evaluate, once a frame, not only at the game's Present before frame generation's wait (FOV-04)\n");
+    }
+    if !r.said[fg] && r.launch[fg].frames >= EVAL_REPORT_FRAMES {
+        r.said[fg] = true;
+        let c = r.launch[fg];
+        let (pct, ms) = eval_line(&c);
+        log(&std::format!(
+            "[eye-gaze] the sharp centre's gaze at the DLSS evaluate, frame generation {}: {} frames, {:.0} % with an eye sample newer than the Present's, read {:.1} ms after the Present's on average; the left centre moved {} times, {} of them big jumps that restart its DLSS history (FOV-04)\n",
+            if fg != 0 { "on" } else { "off" },
+            c.frames,
+            pct,
+            ms,
+            c.moves,
+            c.resets
+        ));
+    }
+    if r.minute_start_us == 0 || now < r.minute_start_us {
+        r.minute_start_us = now;
+    } else if now - r.minute_start_us >= 60_000_000 {
+        for (s, c) in r.minute.iter().enumerate() {
+            if c.frames != 0 {
+                let (pct, ms) = eval_line(c);
+                cvr_host::vlog!(
+                    "[eye-gaze] the last minute's sharp centre gaze at the DLSS evaluate, frame generation {}: {} frames, {:.0} % newer than the Present's, {:.1} ms after it; {} moves, {} big jumps (FOV-04)\n",
+                    if s != 0 { "on" } else { "off" },
+                    c.frames,
+                    pct,
+                    ms,
+                    c.moves,
+                    c.resets
+                );
+            }
+        }
+        r.minute = [NO_COUNTS; 2];
+        r.minute_start_us = now;
+    }
+}
+
+/// FOV-04's counts: the evaluate of eye `eye` placed the centre by a tracked gaze (`gaze`), moving it (`moved`), by a jump
+/// big enough to restart the centre's DLSS history (`big_jump`). The left eye's only.
+pub fn note_center_step(eye: usize, gaze: bool, moved: bool, big_jump: bool) {
+    if eye != 0 || !gaze || !moved {
+        return;
+    }
+    let fg = framegen_state();
+    let mut guard = eval_report();
+    let r = &mut *guard;
+    for c in [&mut r.launch[fg], &mut r.minute[fg]] {
+        c.moves += 1;
+        c.resets += u64::from(big_jump);
+    }
 }
 
 fn resolve_eye_uv(

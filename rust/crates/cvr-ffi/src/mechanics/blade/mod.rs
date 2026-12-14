@@ -443,8 +443,11 @@ struct Store {
     npcs: HashMap<u64, Npc>,
     /// gameHitEvent.vrSeatedBladeReaction, by the event (and when it was set).
     seated: HashMap<usize, f64>,
-    /// The effect's copies of the attacks (the copy's object -> the attack made).
-    copies: HashMap<usize, usize>,
+    /// The effect's copies of the attacks (the copy's object -> the copy, held, and the attack made). MEL-08 (r73): the
+    /// copy is held while it is remembered, so no later object can take its address and be taken for it (r72 kept only
+    /// the address: a new copy made where an old one had been was matched to the old one's attack, and its hit lost its
+    /// stroke -- no sound, no pulse, no force).
+    copies: HashMap<usize, (Handle, usize)>,
     next_joint_serial: u32,
 }
 /// THE BLADE'S LOCK. The damage pipeline runs on the engine's job threads, the mechanics on the game's: everything of
@@ -532,10 +535,27 @@ pub(super) fn note_attack(attack: &Handle, target: u64, impact: Option<Sh<Impact
     store(|s| {
         s.attacks.retain(|_, a| (now - a.at).abs() <= 20.0);
         let live: std::collections::HashSet<usize> = s.attacks.keys().copied().collect();
-        s.copies.retain(|_, k| live.contains(k));
+        s.copies.retain(|_, (_, k)| live.contains(k));
         s.seated.retain(|_, t| (now - *t).abs() <= 5.0);
         s.attacks.insert(attack.instance as usize, AttackInfo { _attack: attack.clone(), record, contact_target: target, contact_claimed: false, impact, light_chain, at: now });
     });
+}
+/// MEL-33 (r94): the player leaves the world (a load): the blade lets go of everything it holds of it -- the lodged
+/// pose's contact, the attacks noted and their impacts (each impact's stroke holds its weapon), the effect's copies,
+/// the weapons' and the people's fields -- while that world still stands (weapon_combat::let_go_of_the_world, inside
+/// keep_last_references). Before, the attacks noted stayed until the next stroke after the load, which let go of a
+/// weapon from before it (the crash of Dec 3, 8:12 PM). The joints' serial goes on. How many entries were let go.
+pub(super) fn session_end() -> usize {
+    let _g = lock();
+    pose::reset();
+    let old = store(|s| {
+        let serial = s.next_joint_serial;
+        core::mem::replace(s, Store { next_joint_serial: serial, ..Store::default() })
+    });
+    let n = old.attacks.len() + old.copies.len() + old.weapons.len() + old.npcs.len();
+    // the records (Rc) dropped under the blade's lock, outside the store's borrow
+    drop(old);
+    n
 }
 fn record_of(attack: &Handle) -> u64 {
     let record = r::o(attack, "GetRecord", &[]);
@@ -549,7 +569,7 @@ fn key_of(attack: &Handle) -> Option<usize> {
         return None;
     }
     let ptr = attack.instance as usize;
-    if let Some(k) = store(|s| if s.attacks.contains_key(&ptr) { Some(ptr) } else { s.copies.get(&ptr).copied() }) {
+    if let Some(k) = store(|s| if s.attacks.contains_key(&ptr) { Some(ptr) } else { s.copies.get(&ptr).map(|(_, k)| *k) }) {
         return Some(k);
     }
     let record = record_of(attack);
@@ -559,8 +579,51 @@ fn key_of(attack: &Handle) -> Option<usize> {
     let now = sim_time();
     store(|s| {
         let k = s.attacks.iter().filter(|(_, a)| a.record == record && (0.0..=2.0).contains(&(now - a.at))).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k)?;
-        s.copies.insert(ptr, k);
+        s.copies.insert(ptr, (attack.clone(), k));
         Some(k)
+    })
+}
+/// SLO-01 (r103): the attack made that this one is, by its address (melee_slow.rs: the stroke a hit came from).
+pub(super) fn stroke_key(attack: &Handle) -> Option<usize> {
+    let _g = lock();
+    key_of(attack)
+}
+/// SLO-01 (r103): IN SLOW MOTION, THE EFFECT'S COPY GOES TO THE STROKE ON THE HIT'S OWN PERSON. The world's slowed clock
+/// lets the game take a stroke's hit after the next stroke with the same record was made, and key_of takes a copy for
+/// the newest such stroke -- one made for another person (the hit dropped as not the stroke's person), or one whose
+/// hit was taken already (dropped as claimed). Here, for an attack that is not itself one noted, without a blade
+/// impact: the newest stroke with its record made within 2 s, for `target` and not claimed, when there is one and the
+/// copy's stroke is not such a one already. What it did, for the log ("" nothing).
+pub(super) fn retarget_copy(attack: &Handle, target: u64) -> &'static str {
+    let _g = lock();
+    if attack.is_null() || target == 0 {
+        return "";
+    }
+    let ptr = attack.instance as usize;
+    if store(|s| s.attacks.contains_key(&ptr)) {
+        return "";
+    }
+    let record = record_of(attack);
+    if record == 0 {
+        return "";
+    }
+    let now = sim_time();
+    store(|s| {
+        let fits = |a: &AttackInfo| a.record == record && a.impact.is_none() && a.contact_target == target && !a.contact_claimed && (0.0..=2.0).contains(&(now - a.at));
+        let Some(best) = s.attacks.iter().filter(|(_, a)| fits(a)).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k) else { return "" };
+        let was = s.copies.get(&ptr).map(|(_, k)| *k);
+        if was.is_some_and(|k| s.attacks.get(&k).is_some_and(fits)) {
+            return "";
+        }
+        let newest = s.attacks.iter().filter(|(_, a)| a.record == record && (0.0..=2.0).contains(&(now - a.at))).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k);
+        s.copies.insert(ptr, (attack.clone(), best));
+        if was.is_some() {
+            "; the effect's copy moved to the unclaimed stroke on this person"
+        } else if newest != Some(best) {
+            "; the effect's copy taken for the unclaimed stroke on this person, not the newer one"
+        } else {
+            ""
+        }
     })
 }
 /// The two attacks are the same one made (main's `definition == ticket.attack`, across the effect's copy).
@@ -935,18 +998,26 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     let mut trace = Trace::zeroed();
     if let Some(t) = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, &mut trace) {
         let npc = trace.entity();
-        if r::is_a(&npc, "NPCPuppet")
-            && self::b(&npc, "IsActive")
-            && !self::b(&npc, "IsDead")
-            && !sb("ScriptedPuppet", "IsDefeated", &[A::H(&npc)])
-            && !sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(&npc)])
-        {
+        // MEL-16 (r77): a downed person (defeated, unconscious, incapacitated, not dead) is struck as well
+        let active = r::is_a(&npc, "NPCPuppet") && self::b(&npc, "IsActive") && !sb("ScriptedPuppet", "IsDefeated", &[A::H(&npc)]);
+        let down = if active { None } else { super::melee_force::downed(&npc) };
+        // MEL-17 (r78): a dead body is struck as well (the game takes the hit without damage: its blood, a blade's cut),
+        // and pushed along the stroke as before (MEL-01, below)
+        let dead = !active && down.is_none() && super::melee_force::corpse(&npc);
+        if dead {
+            let tip = [b_[0] - old_b[0], b_[1] - old_b[1], b_[2] - old_b[2], 0.0];
+            super::melee_force::touch_body(&npc, trace.position(), tip, speed, w);
+        }
+        if r::is_a(&npc, "NPCPuppet") && (active || down.is_some() || dead) && (dead || !self::b(&npc, "IsDead")) && !sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(&npc)]) {
             why(&format!("the trace hit a person at {t:.2}"));
             state.borrow_mut().sweep_sample = [t, 0.0, 0.0, 1.0];
             let comp = hit_representation(&npc);
             let overlap = bn::swept_contact(comp.instance.cast(), &[p3(&prev_start), p3(old_b), p3(&cur_start), p3(b_)], Some(&p3(a)));
             if overlap[3] < 0.5 {
                 why(&format!("the trace hit the person but no hit shape crossed ({overlap:?})"));
+                if dead {
+                    super::melee_force::corpse_missed("the blade's trace crossed none of the body's hit shapes");
+                }
                 return 0;
             }
             state.borrow_mut().sweep_sample = [overlap[0], overlap[1], overlap[2], 2.0];
@@ -963,6 +1034,11 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             let retry = pending && previous.as_ref().is_some_and(|p| p.borrow().target == npc_id) && !separated;
             if pending && !retry && !separated {
                 why("a pending probe");
+                return 0;
+            }
+            // MEL-05 (r72): a touch slower than the strike speed only touches
+            if begin_on_contact && !retry && !super::melee_force::fast_enough(speed) {
+                why("a touch under the strike speed (MEL-05)");
                 return 0;
             }
             if begin_on_contact && !retry && !melee::begin_swing(pl, w, 1, strong, speed) {
@@ -1024,6 +1100,12 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             }
             let hit = add(&point, &mul(&direction, 0.12));
             if melee::ordinary_contact(pl, w, &npc, &point, &hit, false, Some(impact.clone())) > 0 {
+                if let Some(how) = down {
+                    super::melee_force::note_downed(how);
+                }
+                if dead {
+                    super::melee_force::struck_corpse(pl, w, &npc);
+                }
                 let mut s = state.borrow_mut();
                 s.last_probe = Some(impact);
                 s.sweep_sample = [overlap[0], overlap[1], overlap[2], 3.0];
@@ -1035,6 +1117,9 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             s.attempt = previous.clone();
             s.touch = if retry && ended_clear { WeakHandle::null() } else { prior_touch };
         }
+        // MEL-01 (r71): a ragdoll the blade goes through (a corpse, a body knocked over) is pushed along the stroke
+        let tip = [b_[0] - old_b[0], b_[1] - old_b[1], b_[2] - old_b[2], 0.0];
+        super::melee_force::touch_body(&npc, trace.position(), tip, speed, w);
     }
     if previous.is_none() {
         state.borrow_mut().touch = WeakHandle::null();

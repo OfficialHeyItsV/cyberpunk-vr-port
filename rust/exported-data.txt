@@ -2762,3 +2762,14 @@ CyberpunkVR_RateFoveationCounts
 CyberpunkVR_RateFoveationProbe
 CyberpunkVR_GazeOnDisplayCentre
 CyberpunkVR_HiddenAreaStereoDepth
+# DOT-02: the zoom refusal counters (our 0.2.45 Stereo/Dlss.cpp dllexports), stereo_dlss.rs
+CyberpunkVR_ZoomRefusals
+CyberpunkVR_ZoomRefused
+CyberpunkVR_ZoomTakes
+CyberpunkVR_ZoomTaken
+CyberpunkVR_ZoomExpiries
+# DOT-01: the laser's switches (our 0.2.45 Overlay/OverlayDebugDraw.cpp dllexports), overlay_crosshair.rs
+CyberpunkVR_BarrelDotAtHit
+CyberpunkVR_BarrelBeam
+CyberpunkVR_LaserTied
+CyberpunkVR_LaserRecord

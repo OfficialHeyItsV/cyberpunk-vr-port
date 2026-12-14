@@ -18,3 +18,5 @@ pub mod barrel_dot;
 pub mod hand_wire;
 pub mod sight_line;
 pub mod world_scale;
+// SCN-01: the scanner follows the eyes, and the right trigger holds its target (formerly include/Camera/ScannerGaze.hpp).
+pub mod scanner_gaze;

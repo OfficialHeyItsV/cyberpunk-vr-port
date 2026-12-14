@@ -18,6 +18,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UINT, DXGI_SAMPLE_DE
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::vrs::{build_rates, eligible_pipeline, normalize, rate_count, Settings};
+// FOV-02: the follow mode's pattern and the gaze it follows.
+use crate::vrs::{build_circles, make_circles, Circles, Extras, ZONES};
+use cvr_xr::eye_gaze_fov::{Follower, FOLLOW, NO_POINT};
 
 const PIPELINE_KEY: GUID = GUID::from_values(0x5a4ac73c, 0x80da, 0x4983, [0xb5, 0x12, 0x1f, 0x54, 0xa9, 0xa0, 0xbe, 0x47]);
 /// RenderElements (game 2.5): the only node whose draws are scene draws.
@@ -69,6 +72,10 @@ struct State {
     override_image: *mut c_void,
     rate_fn: Option<RateFn>,
     image_fn: Option<ImageFn>,
+    // FOV-02: engine stereo (follow): the half this draw's viewport is, 0 left, 1 right (-1: one eye per target), and
+    // the slot its map was looked up for.
+    half: i32,
+    map_slot: u32,
 }
 impl Default for State {
     fn default() -> State {
@@ -95,6 +102,8 @@ impl Default for State {
             override_image: core::ptr::null_mut(),
             rate_fn: None,
             image_fn: None,
+            half: -1,
+            map_slot: 0,
         }
     }
 }
@@ -110,6 +119,11 @@ struct Map {
     completion: u64,
     last_used: u64,
     ready: bool,
+    // FOV-02: the follow mode's pattern (the map's key; None for the fixed map), the slot it is for (engine stereo 0,
+    // else the view side) and when it was made.
+    circles: Option<Circles>,
+    slot: u32,
+    serial: u64,
 }
 
 struct Global {
@@ -124,6 +138,18 @@ struct Global {
     fence: Option<ID3D12Fence>,
     maps: Vec<Map>,
     requests: Vec<(u32, u32)>,
+    // FOV-02: the follow mode's keys requested and applied (as the settings: a second after their last change), the
+    // pattern each slot wants now, the follow maps' requests (width, height, slot), the maps' serial, per slot whether
+    // a tracked gaze places it, and VRS's own follower per OpenXR eye (without foveated DLSS).
+    requested_extras: Extras,
+    applied_extras: Extras,
+    extras_after: u64,
+    wanted: [Option<Circles>; 2],
+    follow_requests: Vec<(u32, u32, u32)>,
+    map_serial: u64,
+    live: [bool; 2],
+    followers: [Follower; 2],
+    follow_ms: [u64; 2],
 }
 // SAFETY: free-threaded D3D12 objects, used under the global mutex.
 unsafe impl Send for Global {}
@@ -143,6 +169,15 @@ fn with_global<R>(f: impl FnOnce(&mut Global) -> R) -> R {
         fence: None,
         maps: Vec::new(),
         requests: Vec::new(),
+        requested_extras: crate::vrs::EXTRAS_DEFAULTS,
+        applied_extras: crate::vrs::EXTRAS_DEFAULTS,
+        extras_after: 0,
+        wanted: [None; 2],
+        follow_requests: Vec::new(),
+        map_serial: 0,
+        live: [false; 2],
+        followers: [Follower::NEW; 2],
+        follow_ms: [0; 2],
     }))
 }
 
@@ -153,6 +188,14 @@ static RECORDING_EPOCH: AtomicU64 = AtomicU64::new(1);
 static DRAWS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static SCENE_DRAWS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static ELIGIBLE_DRAWS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+// FOV-02: engine stereo with the follow mode asked for (the viewport gate, read on the recording threads), the follow
+// mode applied (a list's map then depends on its slot), and the follow key as the tick last saw it (a change decides
+// again whether VRS runs).
+static STEREO_FOLLOW: AtomicBool = AtomicBool::new(false);
+static FOLLOW_APPLIED: AtomicBool = AtomicBool::new(false);
+static FOLLOW_SEEN: AtomicBool = AtomicBool::new(false);
+/// FOV-02 on 0.2.6 (r72): whether the follow mode's map had the engine stereo frame at the last tick (a line on a change).
+static FOLLOW_OWNS_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Live diagnostic: 1 counts every draw's engine shading-rate state per render-graph node (whether the engine bound a
 /// rate image, its combiners and base rate, the pipeline's eligibility, the viewports); 2 writes the census to the log
@@ -316,6 +359,10 @@ fn create_map(g: &mut Global, map: &mut Map, queue: &ID3D12CommandQueue) -> bool
         return false;
     }
     build_rates(map.settings, map.width, map.height, tile, additional, &mut bytes);
+    // FOV-02: a follow map is its pattern's.
+    if map.circles.is_some_and(|c| !build_circles(&c, map.width, map.height, tile, &mut bytes)) {
+        return false;
+    }
     let (Some(device), Some(fence)) = (g.device.clone(), g.fence.clone()) else {
         return false;
     };
@@ -430,17 +477,24 @@ fn create_map(g: &mut Global, map: &mut Map, queue: &ID3D12CommandQueue) -> bool
 pub fn applied_settings() -> Settings {
     with_global(|g| g.applied)
 }
+/// FOV-02 on 0.2.6 (r72): engine stereo with the follow mode applied: its map replaces the engine's rate image on the
+/// draws it shades, so 0.2.6's rate foveation (rate_foveation.rs, the engine's image coarsened about the lens axis)
+/// stands aside, as it did not exist before.
+pub fn follow_owns_rate() -> bool {
+    STEREO_FOLLOW.load(Ordering::Relaxed) && FOLLOW_APPLIED.load(Ordering::Relaxed)
+}
 /// GetSettings.
 pub fn get_settings() -> Settings {
     with_global(|g| g.requested)
 }
 /// SetSettings: the request applies a second after its last change; off applies at once. The rate map is laid out for
 /// one eye per target; engine stereo has both in one, so the setting is kept but stays off while it is on.
+/// FOV-02: except with the follow mode (xr_vrs_follow), whose map covers both halves.
 pub fn set_settings(s: Settings) {
     let s = normalize(s);
     let stereo = attach().is_some_and(|t| (t.engine_stereo_enabled)());
     with_global(|g| {
-        let on = s.mode != 0 && !stereo;
+        let on = s.mode != 0 && (!stereo || crate::vrs::extras().follow != 0);
         if ENABLED.load(Ordering::Relaxed) != on {
             RECORDING_EPOCH.fetch_add(1, Ordering::Release);
         }
@@ -520,8 +574,29 @@ pub fn viewports(list: *mut c_void, count: u32, one: Option<&D3D12_VIEWPORT>) {
         s.height = 0;
         s.viewport_count = count;
         s.viewport_x = one.map_or(0.0, |v| v.TopLeftX);
+        s.half = -1;
         let Some(v) = one else { return };
         let size = |x: f32| (64.0..=16384.0).contains(&x) && (x as u32) as f32 == x;
+        // FOV-02: engine stereo (follow): each eye's draws come with its half of the one side-by-side target (left
+        // [0, W - W/2), right [W - W/2, W)), and the rate image is indexed by target pixel, so the map is the whole
+        // target's: the left half's viewport is W - W/2 wide at 0 (W twice it, for the even widths engine stereo
+        // makes), the right half's starts where the left one ends. A target is at most 16384 wide.
+        if STEREO_FOLLOW.load(Ordering::Relaxed) {
+            let x = v.TopLeftX;
+            if v.TopLeftY != 0.0 || !size(v.Width) || !size(v.Height) || !(0.0..=16384.0).contains(&x) || (x as u32) as f32 != x {
+                return;
+            }
+            let (x, w) = (x as u32, v.Width as u32);
+            let (width, half) = match x {
+                0 => (2 * w, 0),
+                _ if x >= w && x <= w + 1 => (x + w, 1),
+                _ => return,
+            };
+            if width <= 16384 {
+                (s.width, s.height, s.half) = (width, v.Height as u32, half);
+            }
+            return;
+        }
         if v.TopLeftX != 0.0 || v.TopLeftY != 0.0 || !size(v.Width) || !size(v.Height) {
             return;
         }
@@ -579,6 +654,15 @@ pub unsafe fn prepare_draw(list: *mut c_void, node: u32, eye: i32, set_rate: Opt
         restore_state(list, s);
         return;
     }
+    // FOV-02: engine stereo's halves share slot 0's map and are counted per half; one eye per target, per view side.
+    let slot = if s.half >= 0 { 0 } else { eye as u32 };
+    let eye = if s.half >= 0 { s.half as usize } else { eye };
+    if s.map_slot != slot {
+        s.map_slot = slot;
+        if FOLLOW_APPLIED.load(Ordering::Relaxed) {
+            s.revision = 0;
+        }
+    }
     ELIGIBLE_DRAWS[eye].fetch_add(1, Ordering::Relaxed);
     let version = REVISION.load(Ordering::Acquire);
     if s.revision != version || s.map_width != s.width || s.map_height != s.height {
@@ -587,6 +671,11 @@ pub unsafe fn prepare_draw(list: *mut c_void, node: u32, eye: i32, set_rate: Opt
             s.revision = version;
             s.map_width = s.width;
             s.map_height = s.height;
+            // FOV-02: the follow mode looks up its own maps.
+            if s.half >= 0 || g.applied_extras.follow != 0 {
+                follow_lookup(g, s, slot);
+                return;
+            }
             if g.applied.mode != 0 && g.status.supported && !g.status.failed {
                 let applied = g.applied;
                 match g.maps.iter().position(|m| m.settings == applied && m.width == s.width && m.height == s.height) {
@@ -649,6 +738,225 @@ pub unsafe fn restore(list: *mut c_void) {
     }
 }
 
+// ---- FOV-02: the follow mode (formerly src/Render/FixedVrs.cpp's follow paths and src/Render/FixedVrsFocus.cpp)
+
+/// A list's follow map: the one for where its slot's eyes are now, else (until that one is uploaded) the newest ready
+/// one of the slot, a frame or two behind the gaze (the centre's margin covers it). Never a stall.
+fn follow_lookup(g: &mut Global, s: &mut State, slot: u32) {
+    if g.applied.mode == 0 || !g.status.supported || g.status.failed || g.applied_extras.follow == 0 {
+        return;
+    }
+    let Some(want) = g.wanted[slot as usize] else { return };
+    let applied = g.applied;
+    let (mut exact, mut newest): (Option<usize>, Option<usize>) = (None, None);
+    for (i, m) in g.maps.iter().enumerate() {
+        let Some(c) = m.circles else { continue };
+        if m.slot != slot || m.width != s.width || m.height != s.height || m.settings != applied || c.halves != want.halves {
+            continue;
+        }
+        if c == want {
+            exact = Some(i);
+        }
+        if m.ready && newest.is_none_or(|n| m.serial > g.maps[n].serial) {
+            newest = Some(i);
+        }
+    }
+    let request = (s.width, s.height, slot);
+    if exact.is_none() && g.follow_requests.len() < 8 && !g.follow_requests.contains(&request) {
+        g.follow_requests.push(request);
+    }
+    let Some(i) = exact.filter(|&i| g.maps[i].ready).or(newest) else { return };
+    s.selected = g.maps[i].image.clone();
+    g.use_serial += 1;
+    g.maps[i].last_used = g.use_serial;
+}
+
+/// The eye view side `slot` (0 MAIN) is submitted as: foveated DLSS's own answer (CyberpunkVR_MainIsRightEye).
+#[cfg(feature = "rust-build")]
+fn view_eye(slot: u32) -> usize {
+    crate::foveated_gaze::submitted_eye(slot + 1)
+}
+/// The probe and test builds link no C++ half to say which eye MAIN is: MAIN the left eye.
+#[cfg(not(feature = "rust-build"))]
+fn view_eye(slot: u32) -> usize {
+    slot as usize
+}
+
+/// Where eye `eye`'s circles go: its gaze through VRS's own follower (the foveated centre's kind: it eases, holds
+/// through blinks and falls back to the fixed placement), and whether a tracked gaze places it.
+fn follow_focus(g: &mut Global, eye: usize, fixed: (f32, f32), now: u64) -> (f32, f32, bool) {
+    let sample = cvr_xr::eye_gaze_fov::read(100).map_or(NO_POINT, |both| both[eye]);
+    let dt = if g.follow_ms[eye] == 0 { 0.0 } else { now.wrapping_sub(g.follow_ms[eye]).min(1000) as f32 };
+    g.follow_ms[eye] = now;
+    let (at, live) = g.followers[eye].update(sample, fixed.0, fixed.1, now, dt, &FOLLOW);
+    (at.u, at.v, live)
+}
+
+/// Where foveated DLSS centred eye `eye`'s zones in the last 100 ms: (u, v, placed by a tracked gaze).
+#[cfg(feature = "rust-build")]
+fn zones_focus(eye: usize) -> Option<(f32, f32, bool)> {
+    crate::foveated_gaze::focus(eye, 100)
+}
+/// The probe and test builds evaluate no foveated DLSS.
+#[cfg(not(feature = "rust-build"))]
+fn zones_focus(_eye: usize) -> Option<(f32, f32, bool)> {
+    None
+}
+
+/// The tick's part (FocusInput): the follow mode's keys applied as the settings are, a second after their last change,
+/// and the pattern each slot wants now. Its zones are the foveated ones when foveated DLSS is on -- the centre, the
+/// rings and the far periphery at Peripheral quality's scale, circles or (Round full-quality area off) the crops'
+/// rectangles -- else VRS's own centre as a circle. The focus is quantized to 1/96 of the eye image (under a 16-pixel
+/// tile at these sizes), so a map is made only when the pattern can change.
+fn follow_tick(g: &mut Global, now: u64, stereo: bool) {
+    let e = crate::vrs::extras();
+    if e != g.requested_extras {
+        g.requested_extras = e;
+        g.extras_after = now + 1000;
+    }
+    if now >= g.extras_after && g.applied_extras != g.requested_extras {
+        g.applied_extras = g.requested_extras;
+        g.follow_requests.clear();
+        REVISION.fetch_add(1, Ordering::Release);
+    }
+    FOLLOW_APPLIED.store(g.applied.mode != 0 && g.applied_extras.follow != 0, Ordering::Relaxed);
+    if g.applied.mode == 0 || g.applied_extras.follow == 0 {
+        g.wanted = [None; 2];
+        g.live = [false; 2];
+        return;
+    }
+    let fov = crate::foveated::normalize(crate::foveated::cvr_foveated_get_applied_settings());
+    let mut zones = ZONES;
+    let mut fixed = (0.5 + g.applied.offset_x / 100.0, 0.5 + g.applied.offset_y / 100.0);
+    if fov.mode != 0 {
+        // FOV-01 part b: the zones the passes are built with.
+        let e = crate::foveated::applied_extras(fov);
+        zones.foveated = true;
+        zones.center_w = fov.width_percent;
+        zones.center_h = fov.height_percent;
+        zones.round = e.round_center != 0;
+        zones.rings = e.zones - 2;
+        zones.ring_size = e.ring_size_percent;
+        zones.ring_scale = e.ring_scale_percent;
+        zones.far_scale = crate::foveated::peripheral_scale(fov.mode);
+        fixed = (0.5 + fov.offset_x_percent / 100.0, 0.5 + fov.offset_y_percent / 100.0);
+    }
+    let halves = if stereo { 2 } else { 1 };
+    for slot in 0..2u32 {
+        if stereo && slot == 1 {
+            (g.wanted[1], g.live[1]) = (None, false);
+            continue;
+        }
+        // Engine stereo: the left half the left eye, the right half the right one. Else the view side's eye (0 MAIN).
+        let eyes = if stereo { [0, 1] } else { [view_eye(slot); 2] };
+        let (mut u, mut v, mut live) = ([0.5f32; 2], [0.5f32; 2], false);
+        for i in 0..halves as usize {
+            let (mut fu, mut fv, mut eye_live) = follow_focus(g, eyes[i], fixed, now);
+            // r90: with foveated DLSS on, 0.2.7's eye-tracked foveation places the zones (its own filter), so the
+            // circles go where that eye's last evaluation centred them; the follower above is the fallback.
+            if fov.mode != 0 {
+                if let Some((u, v, placed_by_gaze)) = zones_focus(eyes[i]) {
+                    (fu, fv, eye_live) = (u, v, placed_by_gaze);
+                }
+            }
+            (u[i], v[i]) = ((fu * 96.0).round() / 96.0, (fv * 96.0).round() / 96.0);
+            live |= eye_live;
+        }
+        let want = make_circles(g.applied, g.applied_extras, &zones, halves, u, v, g.status.additional_rates);
+        g.live[slot as usize] = live;
+        if g.wanted[slot as usize] != Some(want) {
+            g.wanted[slot as usize] = Some(want);
+            REVISION.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+/// The tick's follow maps: a bounded LRU (never one uploading, nor the one a slot wants now), then the slots' requests,
+/// one upload in flight per slot and size (the gaze outruns the uploads, so a request waits for the newest).
+fn follow_maps(g: &mut Global, queue: &ID3D12CommandQueue) {
+    if g.applied_extras.follow == 0 {
+        g.follow_requests.clear();
+        return;
+    }
+    loop {
+        let (mut count, mut victim) = (0usize, None::<usize>);
+        for (i, m) in g.maps.iter().enumerate() {
+            let Some(c) = m.circles else { continue };
+            count += 1;
+            let keep = !m.ready || g.wanted[m.slot as usize] == Some(c);
+            if !keep && victim.is_none_or(|v| m.last_used < g.maps[v].last_used) {
+                victim = Some(i);
+            }
+        }
+        let Some(victim) = victim.filter(|_| count > 12) else { break };
+        // Recorded lists and submissions retain any in-flight image.
+        g.maps.remove(victim);
+    }
+    let applied = g.applied;
+    for (w, h, slot) in core::mem::take(&mut g.follow_requests) {
+        let Some(want) = g.wanted[slot as usize] else { continue };
+        let same = |m: &Map| m.circles.is_some() && m.slot == slot && m.width == w && m.height == h;
+        if g.maps.iter().any(|m| same(m) && m.settings == applied && m.circles == Some(want)) {
+            continue;
+        }
+        if g.maps.iter().any(|m| same(m) && !m.ready) {
+            g.follow_requests.push((w, h, slot));
+            continue;
+        }
+        if g.maps.len() >= 24 {
+            break;
+        }
+        g.map_serial += 1;
+        let mut map = Map {
+            settings: applied,
+            width: w,
+            height: h,
+            image: None,
+            upload: None,
+            allocator: None,
+            list: None,
+            completion: 0,
+            last_used: 0,
+            ready: false,
+            circles: Some(want),
+            slot,
+            serial: g.map_serial,
+        };
+        let created = create_map(g, &mut map, queue);
+        g.maps.push(map);
+        if !created {
+            g.status.failed = true;
+            break;
+        }
+    }
+}
+
+/// The panel's status lines for the follow mode (`follow`: the panel's key); None where another line stands (a failure,
+/// no Tier 2, preparing, the fixed mode -- and, r102, engine stereo without the follow mode: the port's own rate
+/// foveation shades then (0.2.6), and from 0.2.8.5 the panel has its status, where ours said "Off: engine stereo
+/// needs Follow eye tracking").
+pub fn follow_status_lines(s: &Status, follow: bool) -> Option<Vec<std::ffi::CString>> {
+    if s.failed || (s.checked && !s.supported) {
+        return None;
+    }
+    let engine = attach().is_some_and(|t| (t.engine_stereo_enabled)());
+    if !follow || (s.ready_maps == 0 && s.draws == [0; 2]) {
+        return None;
+    }
+    let (applied, live) = with_global(|g| (g.applied_extras.follow != 0, g.live[0] || g.live[1]));
+    if !applied {
+        return None;
+    }
+    let placed = if live { "following the eyes" } else { "fixed placement (no gaze)" };
+    let active = format!("Active{} | {placed} | {} px tiles", if engine { " (engine stereo)" } else { "" }, s.tile_size);
+    let draws = if engine {
+        format!("Draws shaded: left eye {} / right eye {}", s.draws[0], s.draws[1])
+    } else {
+        format!("Draws shaded: first view {} / second view {}", s.draws[0], s.draws[1])
+    };
+    Some([active, draws].into_iter().map(|t| std::ffi::CString::new(t).unwrap_or_default()).collect())
+}
+
 fn publish_report(t: &Attach, g: &Global) {
     let text = format!(
         "{{\"requested\":{},\"applied\":{},\"checked\":{},\"supported\":{},\"additional\":{},\"failed\":{},\"tile\":{},\"maps\":{},\"draws\":[{},{}],\"scene\":[{},{}],\"eligible\":[{},{}]}}",
@@ -685,6 +993,14 @@ fn publish_report(t: &Attach, g: &Global) {
 /// finished, retired and built.
 pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
     let _internal = cvr_host::probe::Internal::new();
+    // FOV-02: a change of the follow key decides again whether VRS runs under engine stereo (the panel sets it after
+    // the settings), and the halves' viewports are told apart while it is asked for.
+    let follow = crate::vrs::extras().follow != 0;
+    if FOLLOW_SEEN.swap(follow, Ordering::Relaxed) != follow {
+        set_settings(get_settings());
+    }
+    let stereo = attach().is_some_and(|t| (t.engine_stereo_enabled)());
+    STEREO_FOLLOW.store(stereo && follow, Ordering::Relaxed);
     with_global(|g| {
         // SAFETY: a plain clock read.
         let now = unsafe { GetTickCount64() };
@@ -700,6 +1016,18 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
             g.applied = g.requested;
             g.requests.clear();
             REVISION.fetch_add(1, Ordering::Release);
+        }
+        // FOV-02 on 0.2.6 (r72): said when the follow mode's map takes the engine stereo frame over, and gives it back
+        let owns = follow_owns_rate();
+        if FOLLOW_OWNS_SAID.swap(owns, Ordering::Relaxed) != owns {
+            cvr_host::log!(
+                "[vrs] {} (FOV-02)\n",
+                if owns {
+                    "the follow mode's map (VRS follows the eyes) shades the engine stereo frame: 0.2.6's rate foveation stands aside"
+                } else {
+                    "the follow mode's map no longer shades the engine stereo frame: 0.2.6's rate foveation may run"
+                }
+            );
         }
         #[cfg(feature = "rust-build")]
         crate::rate_foveation::tick(g.applied.mode);
@@ -745,6 +1073,8 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
             g.requests.clear();
             REVISION.fetch_add(1, Ordering::Release);
         }
+        // FOV-02: the follow mode's keys applied, and where each slot's circles go now.
+        follow_tick(g, now, stereo);
         // SAFETY: the port's live fence.
         let done = g.fence.as_ref().map_or(0, |f| unsafe { f.GetCompletedValue() });
         if done == u64::MAX {
@@ -768,9 +1098,14 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
             }
         }
         g.maps.retain(|m| !(m.ready && m.settings != applied));
+        // FOV-02: the follow mode's maps and the fixed ones are not kept across a switch between them.
+        let follow_on = g.applied_extras.follow != 0;
+        g.maps.retain(|m| !(m.ready && m.circles.is_some() != follow_on));
         if applied.mode == 0 {
             return;
         }
+        // FOV-02: the follow mode's maps.
+        follow_maps(g, queue);
         let pending = core::mem::take(&mut g.requests);
         for (w, h) in pending {
             if g.maps.iter().any(|m| m.width == w && m.height == h && m.settings == applied) {
@@ -798,6 +1133,9 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
                 completion: 0,
                 last_used: 0,
                 ready: false,
+                circles: None,
+                slot: 0,
+                serial: 0,
             };
             let created = create_map(g, &mut map, queue);
             g.maps.push(map);

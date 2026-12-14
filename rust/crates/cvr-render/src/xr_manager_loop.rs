@@ -200,6 +200,8 @@ unsafe extern "C" {
 pub extern "C" fn cvr_cpp_xr_session_destroying() {
     // SAFETY: cvr-xr's trackers, before the session's handles go.
     unsafe { cvr_xr::trackers::cvr_trackers_on_session_destroying() };
+    // FOV-01's readers (r90): the gaze and the eye images let go with the session (0.2.7's eye gaze lets its own go).
+    cvr_xr::eye_gaze_fov::clear();
     cvr_fingergrip_session_destroying();
 }
 /// The calibration file's path (config\vrik_calibration.ini), cut short to `size` with its terminator.

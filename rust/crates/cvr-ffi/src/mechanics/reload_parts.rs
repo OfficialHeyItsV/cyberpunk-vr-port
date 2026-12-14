@@ -5,7 +5,7 @@
 use super::belt::{native, qmul, qrot, V3};
 use super::reload_core::*;
 use super::reload_data::{self as data, Lua};
-use super::reload_frame::{capture_crane_rest, cylinder_lateral_flick, drive_crane_rest, Ctx};
+use super::reload_frame::{capture_crane_rest, cylinder_lateral_flick, cylinder_roll_flick, drive_crane_rest, Ctx};
 use crate::script_call::Value;
 use serde_json::Value as J;
 
@@ -37,7 +37,8 @@ pub(super) fn frame(s: &mut State, c: &Ctx) {
     // the revolver's cases, falling
     let ec = if cfg.g("mag").g("eject").present() { cfg.g("mag").g("eject") } else { cfg.g("eject") };
     let cyl = if ec.present() { slot_world(&c.slot_comp, ec.s("slot").unwrap_or("vrp_cylinder")) } else { None };
-    super::reload_revolver::tick(s, dt, cyl);
+    // RLD-12 (r109): the weapon's slot component and the cylinder's slot, which carry the cases still in their chambers
+    super::reload_revolver::tick(s, dt, cyl, &c.slot_comp, ec.s("slot").unwrap_or("vrp_cylinder"));
     spin(s, c);
     let mc2 = cfg.g("hammer");
     if !mc2.present() {
@@ -111,15 +112,29 @@ fn hatch(s: &mut State, c: &Ctx) {
         s.frame.hatch.open_t = if s.frame.hatch.open { s.frame.hatch.open_t + dt } else { 0.0 };
         if let (true, Some(fs)) = (s.frame.hatch.open, hc.fo("flickSpeed")) {
             let armed = s.frame.hatch.open_t > hc.f("flickArm", 0.30);
+            // RLD-10 (r64): as the old build: a wrist roll about the bore OR a sideways snap across it shuts the crane,
+            // both measured from the controller's own motion; F10's "Revolver flick-close sensitivity" divides the
+            // speeds asked (100% = the old build's 3.0 m/s and 250 deg/s).
+            let scale = cvr_settings::revolver_flick::threshold_scale();
+            let w = native::<[f32; 4]>("VRHandMotion", &[Value::Int32(c.holder as i32), Value::Bool(true)]);
             let v = native::<[f32; 4]>("VRHandMotion", &[Value::Int32(c.holder as i32), Value::Bool(false)]);
-            if armed && cylinder_lateral_flick(&mut s.frame.hatch, v, c.gf, dt, fs) {
+            let rolled = armed && cylinder_roll_flick(&mut s.frame.hatch, w, c.a, dt, 250f64.to_radians() * scale, 20f64.to_radians());
+            let snapped = !rolled && cylinder_lateral_flick(&mut s.frame.hatch, v, c.gf, dt, fs * scale);
+            if rolled || (armed && snapped) {
                 s.frame.hatch.open = false;
                 play_snd(&c.weapon, c.snd.s("hatchShut"));
+                cvr_host::vlog!(
+                    "[Reload] the crane shut by a {} (sensitivity {}%) (RLD-10, from Rust)\n",
+                    if rolled { "wrist roll about the bore" } else { "sideways snap across the bore" },
+                    cvr_settings::revolver_flick::sensitivity()
+                );
+                (s.frame.hatch.roll_travel, s.frame.hatch.roll_samples) = (0.0, 0);
             } else if !armed {
-                (s.frame.hatch.flick_travel, s.frame.hatch.flick_samples) = (0.0, 0);
+                (s.frame.hatch.roll_travel, s.frame.hatch.roll_samples) = (0.0, 0);
             }
         } else {
             (s.frame.hatch.flick_travel, s.frame.hatch.flick_samples) = (0.0, 0);
+            (s.frame.hatch.roll_travel, s.frame.hatch.roll_samples) = (0.0, 0);
         }
         want = if s.frame.hatch.open { 1.0 } else { 0.0 };
     }
@@ -134,8 +149,11 @@ fn hatch(s: &mut State, c: &Ctx) {
     // each part its own move and turn over its own stretch of the same progress, and no one-bone swing -- those
     // configs give no angle or axis, and the swing's defaults (90 degrees about x) stood a part across the gun the
     // moment the magazine came out (the C++ build's Lua threw on the missing axis instead and wrote nothing).
+    // r45: Tune::covers = false leaves such a cover shut; `hc` is kept for hatch_home, which hands the parts back when
+    // the weapon goes.
     if !manual && hc.g("parts").as_array().is_some_and(|a| !a.is_empty()) {
-        hatch_parts(s, hc, p);
+        s.frame.hatch.hc = Some(hc);
+        hatch_parts(s, hc, if s.tune.covers { p } else { 0.0 });
         return;
     }
     let (a, wu) = (hc.f("angle", 90.0), hc.f("windUp", 0.0));
@@ -163,6 +181,20 @@ fn hatch(s: &mut State, c: &Ctx) {
         rig_write_rot(which, bone, ang * hc.f("sign", 1.0), ax);
         s.frame.hatch.wrote = true;
     }
+}
+/// r45: A COVER OF SEVERAL PARTS, HANDED BACK TO THE ANIMATION part by part (hatch_parts with nothing open) and
+/// forgotten. For mag_home -- and for a gun that leaves the hand with its magazine HOME and its cover still on the way
+/// shut, which mag_home is not called for: nothing of that gun's runs any more to finish the swing, and the parts would
+/// stay as they were in the plugin's queue until the next clear (the Dian's cover takes 0.40 s to shut, the Zhuo's 0.54,
+/// the Rasetsu's 0.56).
+pub(super) fn hatch_home(s: &mut State) {
+    if let Some(hc) = s.frame.hatch.hc.take() {
+        if !s.frame.hatch.pw.is_empty() {
+            hatch_parts(s, hc, 0.0);
+        }
+    }
+    let h = &mut s.frame.hatch;
+    (h.p, h.pw, h.want_prev) = (0.0, Vec::new(), None);
 }
 /// M.hatchParts: every part at progress `p` -- eased over its `from`..`to` stretch, `move` (parent-local metres, a
 /// translation offset) and `turn` degrees about `axis` (onto its rest); shut, each written part handed back to the
@@ -433,6 +465,7 @@ fn hammer(s: &mut State, c: &Ctx, mc2: &J) {
                 if let Some(pose) = mix_pose(pa.as_ref(), pb.as_ref(), us) {
                     apply_grip(holder, &pose, al);
                     s.frame.ham.key = Some("ham".into());
+                    s.frame.ham.hand = Some(holder); // our r44: the hand it was laid on (drop_poses)
                 }
             }
         } else if s.frame.ham.key.take().is_some() {
@@ -447,6 +480,7 @@ fn hammer(s: &mut State, c: &Ctx, mc2: &J) {
             if u > 0.0 {
                 apply_grip(holder, &tp, u);
                 s.frame.ham.fin = true;
+                s.frame.ham.hand = Some(holder); // our r44: the hand it was laid on (drop_poses)
             } else if s.frame.ham.fin {
                 clear_grip(holder);
                 s.frame.ham.fin = false;

@@ -16,6 +16,19 @@
 //! is learned once it has been steady in the hand. The grip belongs elsewhere with a cigarette, a hand at the wheel, a
 //! lit belt grenade (the belt reports it: VRBeltGrenadeReach) or a throw wound up.
 //!
+//! AFTER A DEATH, A LOAD, A JUMP (holsters.lua r36): every piece comes from the port's own spawn system under the tag
+//! VRHolster (swept on the first frame and on release), the old way (ent_spawn) only when it makes none; nothing is
+//! spawned until V has been in the world ARRIVE_WAIT without a jump of JUMP metres; a piece that never comes
+//! (NEVER_CAME), goes from the world, or is found OFF_BODY from V on two checks a second apart is thrown away and made
+//! again by the next scan, RETRIES times a minute at most.
+//!
+//! DRAWN ANY OTHER WAY (holsters.lua r37): a weapon in a hand is never also on the body, however it got there -- the VR
+//! wheel, the game's own switch, the holster. A copy's meshes are asked again every VIS_EVERY (every tick for SEAT_DELAY
+//! after it goes on a bone), not only when they are to change; a weapon put away and asked for again before its copy is
+//! home is the one seen (a refused put-away: REDRAW_AFTER); a copy in the hand whose weapon is no longer asked for goes
+//! home at once (SUPERSEDED_AFTER with nothing asked for); a piece under the tag that nothing here knows of is hidden
+//! and deleted every ORPHAN_EVERY; a piece is hidden before it is deleted.
+//!
 //! The simple holsters (shared [23]): the earlier hand-to-zone equip -- back, drawing hip, other hip -- by the plugin's
 //! distances (shared [20..22]).
 //!
@@ -47,6 +60,25 @@ const SEAT_CHECK_EVERY: f64 = 1.0;
 const SEAT_TOLERANCE: f64 = 0.25;
 const LEARN_AFTER: f64 = 0.7;
 const WRIST: [i32; 2] = [23, 24];
+/// AFTER A DEATH (r36): every piece of ours in the port's spawn system; seconds a piece may take to come into the world
+/// before it is made again; metres from V beyond which a piece on V's bones is not on V any more; seconds V is in the
+/// world, without a jump, before anything is spawned; metres V moves in one tick that count as arriving somewhere else;
+/// a piece lost this many times within RETRY_WINDOW waits for the window to pass.
+const TAG: &str = "VRHolster";
+const NEVER_CAME: f64 = 12.0;
+const OFF_BODY: f64 = 3.0;
+const ARRIVE_WAIT: f64 = 1.5;
+const JUMP: f64 = 30.0;
+const RETRIES: usize = 4;
+const RETRY_WINDOW: f64 = 60.0;
+/// DRAWN ANY OTHER WAY (r37): seconds between asking a copy's meshes again whether they are seen as they should be;
+/// seconds after a put-away its weapon may still be asked for and in the hand (redrawn); seconds a copy in the hand
+/// waits once its weapon is no longer asked for (superseded); seconds between looking for pieces of ours that nothing
+/// here knows of any more.
+const VIS_EVERY: f64 = 0.25;
+const REDRAW_AFTER: f64 = 1.5;
+const SUPERSEDED_AFTER: f64 = 0.5;
+const ORPHAN_EVERY: f64 = 2.0;
 
 type V3 = [f64; 3];
 type Q = [f64; 4];
@@ -502,6 +534,16 @@ struct Copy {
     /// a melee weapon's handle from its grip to the pommel (melee_handle), and whether it was measured on the copy
     handle: f64,
     handle_measured: bool,
+    /// AFTER A DEATH (r36): its spawner, its arrival and its checks against V
+    track: Track,
+    /// DRAWN ANY OTHER WAY (r37): when it last went on a bone and when its meshes were last asked (show); whether its
+    /// weapon was asked for while it waited in the hand, and since when it is not (superseded); whether the equipment
+    /// system let go of its weapon on its way home (redrawn)
+    attach_at: Option<f64>,
+    shown_at: Option<f64>,
+    asked_seen: bool,
+    not_asked_at: Option<f64>,
+    let_go: bool,
 }
 struct Shell {
     ent: &'static str,
@@ -517,6 +559,19 @@ struct Shell {
     /// 0: pending motion-vector fix, 1: toggled off for 1 frame to rebuild render proxy, 2: done
     mv_fixed: u8,
     check_at: f64,
+    track: Track,
+}
+/// AFTER A DEATH (r36): a piece of the port's spawn system (else the old way's), when it was spawned, whether it was
+/// seen in the world once, and its checks against V (off_body).
+struct Track {
+    port: bool,
+    spawned_at: f64,
+    was_alive: bool,
+    body_at: f64,
+    far_n: u32,
+}
+fn track(port: bool, t: f64) -> Track {
+    Track { port, spawned_at: t, was_alive: false, body_at: -1.0, far_n: 0 }
 }
 struct Pull {
     key: u64,
@@ -581,6 +636,17 @@ struct State {
     simple: Simple,
     error_at: f64,
     reported: bool,
+    /// AFTER A DEATH (r36): the tag swept, once, before anything of ours is spawned; since when V has been in the world
+    /// without a jump (None: not in it), and where V was last tick; IsAttached has said yes for V; piece name -> the
+    /// times it was lost within the last RETRY_WINDOW
+    swept: bool,
+    arrived: Option<f64>,
+    last_pos: Option<V3>,
+    attach_seen: bool,
+    retries: HashMap<String, Vec<f64>>,
+    /// DRAWN ANY OTHER WAY (r37): when the orphans were last looked for, and how many times their deletion was logged
+    orphan_at: f64,
+    orphans_said: u32,
     player_ptr: usize,
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread, where the mechanics tick.
@@ -593,6 +659,8 @@ static BELT_REACH: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(fa
 static GRIP_CONSUMED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 /// VRHolsterRelease asked (the player detaching).
 static RELEASE_ASKED: AtomicU8 = AtomicU8::new(0);
+/// A piece was made through the port's own spawn system (AFTER A DEATH, r36): the orphan sweep looks only then.
+static PORT_SPAWN: AtomicBool = AtomicBool::new(false);
 static SCAN_REPORT: super::PerPlayer = super::PerPlayer::new();
 static DIAG_PD: super::PerPlayer = super::PerPlayer::new();
 static DIAG_EMPTY: super::PerPlayer = super::PerPlayer::new();
@@ -861,9 +929,11 @@ fn player_data(pl: &Handle) -> Handle {
     let es = h(&super::game_system("GetScriptableSystemsContainer"), "Get", &[cn("EquipmentSystem")]);
     h(&es, "GetPlayerData", &[Value::Handle(pl)])
 }
-/// The items the hands hold (their weapon objects), and the ones the equipment system is putting there.
-fn in_hands(pl: &Handle, pd: &Handle, draw_grace: bool) -> (HashSet<u64>, HashMap<u64, Handle>) {
-    let (mut out, mut real) = (HashSet::new(), HashMap::new());
+/// The items the hands hold (their weapon objects), and the ones the equipment system is putting there. Also, apart,
+/// the ones the equipment system has as its hands' items now (DRAWN ANY OTHER WAY, r37): it lets go of one the moment
+/// it is put away, while the object is still in the hand, and has it again the moment it is asked for again.
+fn in_hands(pl: &Handle, pd: &Handle, draw_grace: bool) -> (HashSet<u64>, HashMap<u64, Handle>, HashSet<u64>) {
+    let (mut out, mut real, mut active) = (HashSet::new(), HashMap::new(), HashSet::new());
     let ts = super::game_system("GetTransactionSystem");
     for slot in ["AttachmentSlots.WeaponRight", "AttachmentSlots.WeaponLeft"] {
         let obj = h(&ts, "GetItemInSlot", &[Value::Handle(pl), Value::U64(red4ext_abi::tweakdbid::from_name(slot))]);
@@ -889,21 +959,24 @@ fn in_hands(pl: &Handle, pd: &Handle, draw_grace: bool) -> (HashSet<u64>, HashMa
     // Only trust EquipmentSystemPlayerData::GetSlotActiveItem while an equip/draw is in flight or a real weapon
     // is already attached in hand; after quick throws/switches, stale slot-active cache entries must not keep
     // holstered copies permanently hidden when hands are empty.
+    // (r102: `active`, our r37's "what the equipment system has as its hands' items now", is its answer either way)
     let trust_slot_active = draw_grace || !real.is_empty() || m::<bool>(pd, "IsEquipPending", &[]).unwrap_or(false);
-    if trust_slot_active {
-        for side in ["Right", "Left"] {
-            let Some(v) = crate::script_call::enum_value("EquipmentManipulationRequestSlot", side) else { continue };
-            if let Ok(id) = m::<[u64; 2]>(pd, "GetSlotActiveItem", &[Value::U64(v as u64)]) {
-                if is_valid(&id) {
-                    out.insert(item_key(&id));
+    for side in ["Right", "Left"] {
+        let Some(v) = crate::script_call::enum_value("EquipmentManipulationRequestSlot", side) else { continue };
+        if let Ok(id) = m::<[u64; 2]>(pd, "GetSlotActiveItem", &[Value::U64(v as u64)]) {
+            if is_valid(&id) {
+                let k = item_key(&id);
+                if trust_slot_active {
+                    out.insert(k);
                 }
+                active.insert(k);
             }
         }
     }
     if let Some(k) = super::gun_flight::loose_item_key() {
         out.insert(k);
     }
-    (out, real)
+    (out, real, active)
 }
 /// Which of n appearances an item's seed picks: the engine's PCG output step.
 fn seed_pick(seed: u32, n: usize) -> usize {
@@ -956,13 +1029,121 @@ fn item_type_name(id: &[u64; 2]) -> Option<String> {
 fn find_entity(id: Option<u64>) -> Handle {
     id.and_then(|id| super::find_entity(id).ok()).unwrap_or_else(Handle::null)
 }
-fn despawn_id(id: Option<u64>) {
-    let e = find_entity(id);
-    if e.is_null() {
-        return;
+/// A piece let go: its entity (the one held, or the old way's found by its id) out of sight first, so that none is left
+/// in sight should the delete not take (DRAWN ANY OTHER WAY, r37), and off its bone; then deleted by the spawner that
+/// made it -- the port's by its id, one still on its way too (AFTER A DEATH, r36).
+fn despawn_id(id: Option<u64>, port: bool, held: &Handle) {
+    let mut e = held.clone();
+    if e.is_null() && !port {
+        e = find_entity(id);
     }
-    native::<bool>("VRDetachFromSlot", &[Value::Handle(&e)]);
-    super::ent_spawn::despawn(&e);
+    if !e.is_null() {
+        set_shown(&e, false);
+        native::<bool>("VRDetachFromSlot", &[Value::Handle(&e)]);
+    }
+    if port {
+        if let Some(id) = id {
+            crate::spawn_system::delete_spawned(id);
+        }
+    } else if !e.is_null() {
+        super::ent_spawn::despawn(&e);
+    }
+}
+/// Said once (holsters.lua's `once`).
+fn once(key: String, msg: impl FnOnce() -> String) {
+    thread_local! {
+        static TOLD: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    }
+    if TOLD.with(|s| s.borrow_mut().insert(key)) {
+        log!("[Holster] {} (from Rust)\n", msg());
+    }
+}
+/// In the world: not a handle to an entity that has gone with its world. A piece is taken as gone only once it has said
+/// yes here (was_alive), so that should IsAttached never say yes for one, it is kept as it always was.
+fn alive(e: &Handle) -> bool {
+    !e.is_null() && m::<bool>(e, "IsAttached", &[]) == Ok(true)
+}
+/// V in the world (a save loading, the main menu: not). IsAttached is believed once it has said yes; until then, or
+/// with no IsAttached to ask, a player is V here, as it always was.
+fn in_world(s: &mut State, pl: &Handle) -> bool {
+    if pl.is_null() {
+        return false;
+    }
+    match m::<bool>(pl, "IsAttached", &[]) {
+        Ok(true) => {
+            s.attach_seen = true;
+            true
+        }
+        Ok(false) => !s.attach_seen,
+        Err(_) => true,
+    }
+}
+/// The piece's entity once it is in the world (null until then): the port's spawn system's, else the game's by its id.
+fn piece_entity(id: Option<u64>, port: bool) -> Handle {
+    match id {
+        Some(id) if port => crate::spawn_system::spawned(id),
+        _ => find_entity(id),
+    }
+}
+/// A piece not yet found that will not come: none was made, the spawn system let it go (its world went), or it has been
+/// on its way NEVER_CAME.
+fn lost_yet(id: Option<u64>, tr: &Track, t: f64) -> bool {
+    let Some(id) = id else { return true };
+    if tr.port && !crate::spawn_system::managed(id) {
+        return true;
+    }
+    t - tr.spawned_at > NEVER_CAME
+}
+/// A piece found once that has gone from the world (the handle held outlives its world).
+fn gone(e: &Handle, tr: &mut Track) -> bool {
+    let a = alive(e);
+    if a {
+        tr.was_alive = true;
+    }
+    !a && tr.was_alive
+}
+/// A piece on V's bones farther than OFF_BODY from V, on two checks a second apart.
+fn off_body(pl: &Handle, e: &Handle, tr: &mut Track, t: f64) -> bool {
+    if t - tr.body_at < 1.0 {
+        return false;
+    }
+    tr.body_at = t;
+    let far = match (m::<[f32; 4]>(e, "GetWorldPosition", &[]), m::<[f32; 4]>(pl, "GetWorldPosition", &[])) {
+        (Ok(a), Ok(b)) => dist(f3(a), f3(b)) > OFF_BODY,
+        _ => false,
+    };
+    if !far {
+        tr.far_n = 0;
+        return false;
+    }
+    tr.far_n += 1;
+    tr.far_n >= 2
+}
+/// The times a piece was lost in the last RETRY_WINDOW; `add` counts one more now.
+fn losses(retries: &mut HashMap<String, Vec<f64>>, name: &str, add: bool, t: f64) -> usize {
+    let mut kept: Vec<f64> = retries.get(name).map(|l| l.iter().copied().filter(|at| t - at < RETRY_WINDOW).collect()).unwrap_or_default();
+    if add {
+        kept.push(t);
+    }
+    let n = kept.len();
+    if n > 0 {
+        retries.insert(name.to_string(), kept);
+    } else {
+        retries.remove(name);
+    }
+    n
+}
+fn resting(retries: &mut HashMap<String, Vec<f64>>, name: &str, t: f64) -> bool {
+    losses(retries, name, false, t) >= RETRIES
+}
+/// A piece thrown away to be made again: `what` it is, `why`.
+fn note_lost(s: &mut State, name: &str, what: &str, why: &str) {
+    let n = losses(&mut s.retries, name, true, s.t);
+    if n >= RETRIES {
+        log!("[Holster] {what} {why}, {n} times in a minute: trying again once the minute is up (from Rust)\n");
+    } else {
+        log!("[Holster] {what} {why}: making it again (from Rust)\n");
+    }
 }
 /// The entity's visual and light components switched: how many it has (none until its appearance has loaded).
 fn show_entity(e: &Handle, on: bool) -> usize {
@@ -974,6 +1155,21 @@ fn show_entity(e: &Handle, on: bool) -> usize {
         }
     }
     n
+}
+/// The entity's visual and light components brought to `on` -- only those that are not: how many it has, and how many
+/// were changed (DRAWN ANY OTHER WAY, r37).
+fn set_shown(e: &Handle, on: bool) -> (usize, usize) {
+    let (mut n, mut changed) = (0, 0);
+    for c in components(e) {
+        if visual(&c) {
+            n += 1;
+            if m::<bool>(&c, "IsEnabled", &[]).ok() != Some(on) {
+                let _ = m::<()>(&c, "Toggle", &[Value::Bool(on)]);
+                changed += 1;
+            }
+        }
+    }
+    (n, changed)
 }
 /// Ensure every `entMeshComponent` writes dynamic object velocity into `GBufferVelocity_Solid`
 /// (`motionBlurScale = 1.0`, `objectTypeID = ROT_Weapon`), eliminating Frame Gen ghosting on
@@ -1079,12 +1275,30 @@ fn show_kept(e: &Handle, names: &HashSet<u64>) {
         }
     }
 }
-fn show(c: &mut Copy, on: bool) {
-    if c.entity.is_null() || c.shown == Some(on) {
+/// A copy seen or not, and kept so (DRAWN ANY OTHER WAY, r37): its meshes asked again every VIS_EVERY -- every tick for
+/// SEAT_DELAY after it went on a bone, as the game switches them on after that -- and put right when the game has
+/// switched them since, logged the first time for each weapon.
+fn show(c: &mut Copy, on: bool, t: f64) {
+    if c.entity.is_null() {
         return;
     }
-    show_entity(&c.entity, on);
-    c.shown = Some(on);
+    let fresh = c.attach_at.is_some_and(|at| t - at < SEAT_DELAY);
+    if c.shown == Some(on) && !fresh && c.shown_at.is_some_and(|at| t - at < VIS_EVERY) {
+        return;
+    }
+    let (was, asked) = (c.shown, c.shown_at.is_some());
+    (c.shown, c.shown_at) = (Some(on), Some(t));
+    let (_, changed) = set_shown(&c.entity, on);
+    if was == Some(on) && asked && changed > 0 {
+        let item = c.item;
+        once(format!("seen{}{}", if on { "on" } else { "off" }, c.key), || {
+            format!(
+                "the copy of {}{}",
+                record_name(&item),
+                if on { " had gone out of sight on the body: shown again" } else { " had come back into sight: hidden again" }
+            )
+        });
+    }
 }
 /// The entity's root, as the engine picks it: entEntity::transformComponent (the exact component VRAttachToSlot
 /// attaches), else its placeholder, else its only placed component without a parent.
@@ -1150,24 +1364,34 @@ fn attach_to(entity: &Handle, comp: &str, slot: &str) -> bool {
     native::<bool>("VRDetachFromSlot", &[Value::Handle(entity)]);
     native::<bool>("VRAttachToSlot", &[Value::Handle(entity), Value::Handle(&c), cn(slot)]) == Some(true)
 }
-fn attach(c: &mut Copy) -> bool {
+fn attach(c: &mut Copy, t: f64) -> bool {
     if !attach_to(&c.entity, c.place.comp, c.place.slot) {
         return false;
     }
+    // (show asks its meshes every tick for a moment: the game switches them on after this)
+    c.attach_at = Some(t);
     c.mode = Some(Mode::Place);
     seat(c, 0.0)
 }
-/// Spawned out of sight, under the floor, until it is on its bone.
-fn spawn_entity(template: &str, look: Option<&str>) -> Option<u64> {
+/// Spawned out of sight, under the floor, until it is on its bone: through the port's own spawn system under TAG, or --
+/// when it makes none -- the old way (ent_spawn). The id, and whether it is the port's (AFTER A DEATH, r36).
+fn spawn_entity(template: &str, look: Option<&str>) -> (Option<u64>, bool) {
     let pl = player();
-    let p = m::<[f32; 4]>(&pl, "GetWorldPosition", &[]).ok()?;
+    let Ok(p) = m::<[f32; 4]>(&pl, "GetWorldPosition", &[]) else { return (None, false) };
     let at = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2]) - 10.0];
     let look = look.map(|l| CName::hashed(l).0).unwrap_or(0);
-    super::ent_spawn::spawn(template, at, [0.0, 0.0, 0.0, 1.0], look)
+    let id = crate::spawn_system::spawn_template_tagged(template, look, &v4(at, 1.0), &[0.0, 0.0, 0.0, 1.0], &[CName::hashed(TAG).0]);
+    if id != 0 {
+        PORT_SPAWN.store(true, Ordering::Relaxed);
+        return (Some(id), true);
+    }
+    once(format!("portspawn0{template}"), || format!("the port's spawn system made no {template}: spawned the old way"));
+    (super::ent_spawn::spawn(template, at, [0.0, 0.0, 0.0, 1.0], look), false)
 }
-fn spawn_copy(c: &mut Copy) {
-    c.id = spawn_entity(ENT, Some(&c.look));
-    (c.entity, c.attached, c.shown, c.mode) = (Handle::null(), false, None, None);
+fn spawn_copy(c: &mut Copy, t: f64) {
+    let (id, port) = spawn_entity(ENT, Some(&c.look));
+    (c.id, c.track) = (id, track(port, t));
+    (c.entity, c.attached, c.shown, c.shown_at, c.mode) = (Handle::null(), false, None, None, None);
 }
 
 // ---------------------------------------------------------------- what hangs where
@@ -1294,48 +1518,60 @@ fn scan_shells(s: &mut State, body: char) {
         };
         if !keep {
             if let Some(sh) = s.shells.remove(&name) {
-                despawn_id(sh.id);
+                despawn_id(sh.id, sh.track.port, &sh.entity);
             }
         }
     }
     for (name, w) in want {
-        if !s.shells.contains_key(&name) {
-            let id = spawn_entity(w.ent, None);
-            s.shells.insert(
-                name,
-                Shell { ent: w.ent, comp: w.comp, slot: w.slot, pose: w.pose, id, entity: Handle::null(), attached: false, root: Handle::null(), root_of: 0, scene_hidden: None, mv_fixed: 0, check_at: 0.0 },
-            );
+        if !s.shells.contains_key(&name) && !resting(&mut s.retries, &format!("shell {name}"), s.t) {
+            let (id, port) = spawn_entity(w.ent, None);
+            let track = track(port, s.t);
+            s.shells.insert(name, Shell { ent: w.ent, comp: w.comp, slot: w.slot, pose: w.pose, id, entity: Handle::null(), attached: false, root: Handle::null(), root_of: 0, scene_hidden: None, mv_fixed: 0, check_at: 0.0, track });
         }
     }
 }
-fn settle_shells(s: &mut State) {
-    let (scene, t) = (s.scene, s.t);
-    for sh in s.shells.values_mut() {
-        if sh.entity.is_null() && sh.id.is_some() {
-            sh.entity = find_entity(sh.id);
-            sh.check_at = t + SEAT_CHECK_EVERY;
-        }
-        // Recover if the engine unstreamed the spawned holster shell entity during combat/vehicle transitions.
-        if !sh.entity.is_null() && sh.id.is_some() && t >= sh.check_at {
-            sh.check_at = t + SEAT_CHECK_EVERY;
-            if find_entity(sh.id).is_null() {
-                sh.id = spawn_entity(sh.ent, None);
-                sh.entity = Handle::null();
-                sh.attached = false;
-                (sh.root, sh.root_of, sh.scene_hidden, sh.mv_fixed) = (Handle::null(), 0, None, 0);
-                continue;
+/// A holster piece thrown away to be made again by the next scan (AFTER A DEATH, r36).
+fn lost_shell(s: &mut State, name: &str, held: &Handle, why: &str) {
+    if let Some(sh) = s.shells.remove(name) {
+        despawn_id(sh.id, sh.track.port, held);
+    }
+    note_lost(s, &format!("shell {name}"), &format!("the holster piece {name}"), why);
+}
+fn settle_shells(s: &mut State, pl: &Handle) {
+    // AFTER A DEATH (r36): each piece found once spawned; one that never came, went from the world or was left behind
+    // away from V thrown away
+    let t = s.t;
+    let names: Vec<String> = s.shells.keys().cloned().collect();
+    for name in names {
+        let Some(sh) = s.shells.get_mut(&name) else { continue };
+        if sh.entity.is_null() {
+            sh.entity = piece_entity(sh.id, sh.track.port);
+            if !sh.entity.is_null() {
+                sh.track.was_alive = alive(&sh.entity);
+            } else if lost_yet(sh.id, &sh.track, t) {
+                lost_shell(s, &name, &Handle::null(), "never came into the world");
             }
-            if sh.attached && !scene && sh.mv_fixed >= 2 {
-                // Re-attach & re-show if vehicle/scene transitions hid or displaced the shell entity.
-                let e = sh.entity.clone();
-                if let Some((bp, bq)) = slot_world(&player(), sh.comp, sh.slot) {
-                    if let Ok(wp) = m::<[f32; 4]>(&e, "GetWorldPosition", &[]) {
-                        let target = add(bp, qrot(bq, sh.pose.p));
-                        if dist(f3(wp), target) > 0.10 {
-                            (sh.root, sh.root_of) = (Handle::null(), 0);
-                            let _ = attach_to(&e, sh.comp, sh.slot)
-                                && set_local_on(&e, &mut sh.root, &mut sh.root_of, sh.pose.p, sh.pose.q);
-                        }
+        } else if gone(&sh.entity, &mut sh.track) {
+            lost_shell(s, &name, &Handle::null(), "went from the world");
+        } else if sh.attached && off_body(pl, &sh.entity, &mut sh.track, t) {
+            let e = sh.entity.clone();
+            lost_shell(s, &name, &e, "was left behind, away from V");
+        }
+    }
+    let scene = s.scene;
+    for sh in s.shells.values_mut() {
+        // r102 (0.2.8.5): a shell that a vehicle or scene transition displaced is put back on its slot (0.2.8.5's own
+        // recovery of a piece the engine unstreamed is ours above: gone -> lost_shell, made again by the next scan)
+        if !sh.entity.is_null() && sh.attached && !scene && sh.mv_fixed >= 2 && t >= sh.check_at {
+            sh.check_at = t + SEAT_CHECK_EVERY;
+            let e = sh.entity.clone();
+            if let Some((bp, bq)) = slot_world(pl, sh.comp, sh.slot) {
+                if let Ok(wp) = m::<[f32; 4]>(&e, "GetWorldPosition", &[]) {
+                    let target = add(bp, qrot(bq, sh.pose.p));
+                    if dist(f3(wp), target) > 0.10 {
+                        (sh.root, sh.root_of) = (Handle::null(), 0);
+                        let _ = attach_to(&e, sh.comp, sh.slot)
+                            && set_local_on(&e, &mut sh.root, &mut sh.root_of, sh.pose.p, sh.pose.q);
                     }
                 }
             }
@@ -1433,11 +1669,16 @@ fn scan(s: &mut State, pl: &Handle, pd: &Handle, enabled: bool) {
                 magnet_off(s);
             }
             if let Some(c) = s.copies.remove(&k) {
-                despawn_id(c.id);
+                despawn_id(c.id, c.track.port, &c.entity);
             }
         }
     }
+    let t = s.t;
     for (k, w) in want {
+        // (a copy lost RETRIES times within RETRY_WINDOW waits for the window to pass: AFTER A DEATH, r36)
+        if !s.copies.contains_key(&k) && resting(&mut s.retries, &format!("copy {k}"), t) {
+            continue;
+        }
         let c = s.copies.entry(k).or_insert_with(|| {
             let mut c = Copy {
                 key: k,
@@ -1473,8 +1714,14 @@ fn scan(s: &mut State, pl: &Handle, pd: &Handle, enabled: bool) {
                 hide_watch_until: 0.0,
                 handle: type_handle(&w.type_name),
                 handle_measured: false,
+                track: track(false, t),
+                attach_at: None,
+                shown_at: None,
+                asked_seen: false,
+                not_asked_at: None,
+                let_go: false,
             };
-            spawn_copy(&mut c);
+            spawn_copy(&mut c, t);
             c
         });
         (c.hand_side, c.pair, c.draw_item) = (w.side, w.pair, w.draw);
@@ -1489,6 +1736,7 @@ fn into_hand(c: &mut Copy, side: i32, hold: Option<Pose>, t: f64) -> bool {
     if !attach_to(&c.entity, "ItemAttachmentSlots", bone) {
         return false;
     }
+    c.attach_at = Some(t);
     let b = slot_in_wrist(&player(), side, Some(bone));
     match (b, hold) {
         (Some(b), Some(hold)) => {
@@ -1500,7 +1748,8 @@ fn into_hand(c: &mut Copy, side: i32, hold: Option<Pose>, t: f64) -> bool {
         }
     }
     (c.mode, c.side, c.until, c.hold, c.real_at) = (Some(Mode::Hand), side, t + IN_HAND_WAIT, hold, None);
-    show(c, true);
+    (c.asked_seen, c.not_asked_at) = (false, None);
+    show(c, true, t);
     true
 }
 fn hold_of(s: &State, c: &Copy, left: bool) -> Pose {
@@ -1556,15 +1805,17 @@ fn home(c: &mut Copy, t: f64) {
     (c.root, c.root_of) = (Handle::null(), 0);
     // Always hide first and keep Mode::Place / attached = true: resetting attached = false on an
     // occasional attach failure triggered a 1s BUILD_TIME rebuild that re-showed a duplicate in the holster.
+    // (r102: with our r37's bookkeeping -- attach notes when it went on its bone, and show asks its meshes again every
+    // tick for a moment after that: the game switches them on then)
     show_entity(&c.entity, false);
-    c.shown = Some(false);
+    (c.shown, c.shown_at) = (Some(false), Some(t));
     c.mode = Some(Mode::Place);
     c.hide_watch_until = t + 2.5;
     c.check_at = t + 0.15;
-    if attach(c) {
+    if attach(c, t) {
         c.seat_off = false;
         show_entity(&c.entity, false);
-        c.shown = Some(false);
+        (c.shown, c.shown_at) = (Some(false), Some(t));
     } else {
         c.seat_off = true;
     }
@@ -1589,9 +1840,9 @@ fn stow(s: &mut State, pl: &Handle, k: u64, side: i32, weapon: Option<&Handle>) 
         if !ensure_on_place(c) || !set_local(c, lp, lq) {
             return false;
         }
-        (c.stow_from, c.stow_mouth, c.stow_at, c.mode) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow));
-        c.shown = None;
-        show(c, !scene);
+        (c.stow_from, c.stow_mouth, c.stow_at, c.mode, c.let_go) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow), false);
+        (c.shown, c.shown_at) = (None, None);
+        show(c, !scene, t);
     }
     if let Some(w) = weapon {
         hide_real(s, k, w);
@@ -1639,9 +1890,77 @@ fn stow_tick(c: &mut Copy, t: f64) {
         c.mode = Some(Mode::Homing);
     }
 }
+/// A copy thrown away to be made again by the next scan (AFTER A DEATH, r36). Nothing more is asked of its entity.
+fn lost_copy(s: &mut State, k: u64, why: &str) {
+    let Some(c) = s.copies.remove(&k) else { return };
+    if let Some(side) = s.pull.as_ref().filter(|p| p.key == k).map(|p| p.side) {
+        grasp_off(s, side);
+        s.pull = None;
+        magnet_off(s);
+    }
+    if c.mode == Some(Mode::Hand) {
+        grasp_off(s, c.side);
+    }
+    despawn_id(c.id, c.track.port, &Handle::null());
+    note_lost(s, &format!("copy {k}"), &format!("the holster's copy of {}", record_name(&c.item)), why);
+}
+/// DRAWN AGAIN ON ITS WAY HOME (r37): a weapon put away that the equipment system has let go of and then has again --
+/// or still has, and still in the hand, REDRAW_AFTER after the put-away (asked for again before it let go, or the
+/// put-away refused). Not a gun of the pair: the game puts the two away together.
+fn redrawn(c: &mut Copy, active: &HashSet<u64>, real: &HashMap<u64, Handle>, t: f64) -> bool {
+    if c.pair {
+        return false;
+    }
+    if !active.contains(&c.key) {
+        c.let_go = true;
+        return false;
+    }
+    c.let_go || (real.contains_key(&c.key) && t - c.stow_at > REDRAW_AFTER)
+}
+/// A copy taken from the holster whose weapon is no longer the one asked for (r37): the equipment system had it, and now
+/// has another weapon instead (chosen on the wheel meanwhile), or nothing for SUPERSEDED_AFTER (the wheel's holster).
+/// Not a gun of the pair (it waits for its partner).
+fn superseded(c: &mut Copy, active: &HashSet<u64>, t: f64) -> bool {
+    if c.pair {
+        return false;
+    }
+    if active.contains(&c.key) {
+        (c.asked_seen, c.not_asked_at) = (true, None);
+        return false;
+    }
+    if !c.asked_seen {
+        return false;
+    }
+    let at = *c.not_asked_at.get_or_insert(t);
+    !active.is_empty() || t - at > SUPERSEDED_AFTER
+}
 /// Each copy found once spawned, put on its bone, then shown or hidden by what is in the hands.
-fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
+fn settle(s: &mut State, pl: &Handle, held: &HashSet<u64>, real: &HashMap<u64, Handle>, active: &HashSet<u64>) {
     let keys: Vec<u64> = s.copies.keys().copied().collect();
+    // AFTER A DEATH (r36): each copy found once spawned; one that never came, went from the world or was left behind
+    // away from V thrown away, to be made again by the next scan
+    for &k in &keys {
+        let t = s.t;
+        let Some(c) = s.copies.get_mut(&k) else { continue };
+        let why = if c.entity.is_null() {
+            c.entity = piece_entity(c.id, c.track.port);
+            if !c.entity.is_null() {
+                (c.found_at, c.track.was_alive) = (t, alive(&c.entity));
+                None
+            } else {
+                lost_yet(c.id, &c.track, t).then_some("never came into the world")
+            }
+        } else if gone(&c.entity, &mut c.track) {
+            Some("went from the world")
+        } else if c.attached && off_body(pl, &c.entity, &mut c.track, t) {
+            Some("was left behind, away from V")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            lost_copy(s, k, why);
+        }
+    }
     for k in keys {
         let (t, scene, hidden) = (s.t, s.scene, s.prefs.hidden);
         let pulling = s.pull.as_ref().is_some_and(|p| p.key == k);
@@ -1656,24 +1975,11 @@ fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
                 c.attached = false;
                 c.on_bone_at = None;
                 c.built_by = None;
-                c.shown = None;
+                (c.shown, c.shown_at) = (None, None);
                 (c.root, c.root_of) = (Handle::null(), 0);
             }
-            if c.entity.is_null() && c.id.is_some() {
-                c.entity = find_entity(c.id);
-                c.found_at = t;
-            }
-            // Watchdog: if the engine unstreamed/destroyed our exEntitySpawner copy (e.g. during vehicle chases or
-            // streaming transitions), respawn it cleanly so the holster never stays permanently invisible.
-            if !c.entity.is_null() && c.id.is_some() && c.mode != Some(Mode::Flight) && t >= c.check_at {
-                if find_entity(c.id).is_null() {
-                    log!("[Holster] copy {} unstreamed by engine -- respawning\n", c.look);
-                    (c.entity, c.id, c.attached, c.shown, c.mode) = (Handle::null(), None, false, None, None);
-                    (c.on_bone_at, c.built_by, c.root, c.root_of, c.seat_off) = (None, None, Handle::null(), 0, false);
-                    spawn_copy(c);
-                    continue;
-                }
-            }
+            // (r102: 0.2.8.5's own watchdog for a copy the engine unstreamed is ours above: gone -> lost_copy, the copy made
+            // again by the next scan)
             if !c.entity.is_null() && !c.attached && c.mode != Some(Mode::Flight) {
                 let n = show_entity(&c.entity, false);
                 c.shown = Some(false);
@@ -1711,9 +2017,11 @@ fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
                 }
             }
             if !c.entity.is_null() && c.attached {
+                // (asked before the match: redrawn notes the equipment system letting go on the way home)
+                let redraw = matches!(c.mode, Some(Mode::Stow | Mode::Homing)) && redrawn(c, active, real, t);
                 match c.mode {
                     Some(Mode::Drawing { until }) => {
-                        show(c, false);
+                        show(c, false, t);
                         if t >= c.check_at {
                             c.check_at = t + 0.15;
                             rehide_if_on(c);
@@ -1738,18 +2046,26 @@ fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
                             } else {
                                 hide = Some(obj.clone());
                             }
-                        } else if t > c.until {
+                        } else if t > c.until || superseded(c, active, t) {
                             graspoff = Some(c.side);
                             home(c, t);
                         }
                     }
+                    Some(Mode::Stow | Mode::Homing) if redraw => {
+                        // drawn again before it was home: the weapon is the one seen, in the hand, and the copy home and
+                        // unseen (DRAWN ANY OTHER WAY, r37)
+                        seat(c, 0.0);
+                        (c.mode, c.let_go) = (Some(Mode::Place), false);
+                        let on = !scene && !in_hand(c, held, real) && !hidden;
+                        show(c, on, t);
+                    }
                     Some(Mode::Stow) => {
                         stow_tick(c, t);
-                        show(c, !scene);
+                        show(c, !scene, t);
                         hide = real.get(&k).cloned();
                     }
                     Some(Mode::Homing) => {
-                        show(c, !scene);
+                        show(c, !scene, t);
                         hide = real.get(&k).cloned();
                         if !scene && t >= c.check_at {
                             c.check_at = t + SEAT_CHECK_EVERY;
@@ -1764,7 +2080,7 @@ fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
                         let on = !scene && (pulling || (!in_hand(c, held, real) && !hidden));
                         if on && c.seat_off && (c.shown != Some(true) || t >= c.check_at) {
                             (c.root, c.root_of) = (Handle::null(), 0);
-                            if attach(c) {
+                            if attach(c, t) {
                                 c.seat_off = false;
                             }
                         }
@@ -1772,7 +2088,7 @@ fn settle(s: &mut State, held: &HashSet<u64>, real: &HashMap<u64, Handle>) {
                             c.hide_watch_until = t + 2.5;
                             c.check_at = t + 0.15;
                         }
-                        show(c, on);
+                        show(c, on, t);
                         if !pulling {
                             if on {
                                 if t >= c.check_at {
@@ -2026,7 +2342,7 @@ fn draw(pl: &Handle, c: &Copy) {
         }
     }
     let _ = m::<()>(&es, "QueueRequest", &[Value::Handle(&r)]);
-    log!("[Holster] draw {} from {}{} (from Rust)\n", record_name(&item), c.place.name, if c.pair { " (the pair)" } else { "" });
+    cvr_host::vlog!("[Holster] draw {} from {}{} (from Rust)\n", record_name(&item), c.place.name, if c.pair { " (the pair)" } else { "" });
 }
 /// The "holsters" development command: the copies on the body (no argument), or `draw <part of a record's name>`: that
 /// copy's weapon drawn as a grip at its holster draws it (DrawItemRequest).
@@ -2083,6 +2399,10 @@ fn grip_owned_elsewhere(pl: &Handle, left: bool) -> bool {
     if super::smoke::hand_owns_grip(pl, left) {
         return true;
     }
+    // CON-04 (r120): food, a drink or the healing item in THIS hand (consume.rs): its grip draws nothing
+    if super::consume::hand_owns_grip(left) {
+        return true;
+    }
     let wheel = shared(163);
     if ((f64::from(wheel) / if left { 2.0 } else { 1.0 }).floor() as i64) % 2 == 1 {
         return true;
@@ -2100,7 +2420,7 @@ fn holster_held(pl: &Handle) {
     let w = active_weapon(pl);
     let melee = !w.is_null() && m::<bool>(&w, "IsMelee", &[]).unwrap_or(false);
     equip_helper(pl, if melee { "VRHolsterMelee" } else { "VRUnequipWeapon" });
-    log!("[Holster] put away (from Rust)\n");
+    cvr_host::vlog!("[Holster] put away (from Rust)\n");
 }
 fn take_partner(s: &mut State, k: u64, side: i32, waits: bool) -> bool {
     let left = side == 0;
@@ -2297,7 +2617,7 @@ fn grab(s: &mut State, pl: &Handle, held: &HashSet<u64>, real: &HashMap<u64, Han
         c.mode = Some(Mode::Drawing { until: t + IN_HAND_WAIT });
         c.hide_watch_until = t + 2.5;
         c.check_at = t + 0.15;
-        show(c, false);
+        show(c, false, t);
     }
     if let Some(c) = s.copies.get(&nk) {
         let draw_key = c.key;
@@ -2490,13 +2810,53 @@ pub(in crate::mechanics) fn weapons_forbidden(pl: &Handle) -> bool {
 pub(in crate::mechanics) fn scripted_body_scene(pl: &Handle) -> bool {
     restriction_flags(pl).1
 }
+/// NONE OF OURS LEFT STANDING (DRAWN ANY OTHER WAY, r37): every ORPHAN_EVERY, the ids the port's spawn system has under
+/// our tag (every piece not deleted, on its way or in the world) against the copies and the shells here; one that is
+/// neither is switched off and deleted. Only once the pieces here are found among them: should the ids not match,
+/// nothing is deleted (said once).
+fn sweep_orphans(s: &mut State) {
+    if !PORT_SPAWN.load(Ordering::Relaxed) || s.t - s.orphan_at < ORPHAN_EVERY {
+        return;
+    }
+    s.orphan_at = s.t;
+    let ids = crate::spawn_system::tagged_ids(CName::hashed(TAG).0);
+    let copies = s.copies.values().filter(|c| c.track.port).map(|c| c.id);
+    let mine: Vec<u64> = copies.chain(s.shells.values().filter(|sh| sh.track.port).map(|sh| sh.id)).flatten().collect();
+    let (strays, matched): (Vec<u64>, Vec<u64>) = ids.into_iter().partition(|id| !mine.contains(id));
+    if strays.is_empty() {
+        return;
+    }
+    if !mine.is_empty() && matched.is_empty() {
+        once("orphanmatch".into(), || "the spawn system's ids do not match the holster's own: no piece taken for lost track of".into());
+        return;
+    }
+    for &id in &strays {
+        let e = crate::spawn_system::spawned(id);
+        if !e.is_null() {
+            set_shown(&e, false);
+            native::<bool>("VRDetachFromSlot", &[Value::Handle(&e)]);
+        }
+        crate::spawn_system::delete_spawned(id);
+    }
+    s.orphans_said += 1;
+    if s.orphans_said <= 5 {
+        log!(
+            "[Holster] {} piece{} of the holster's that nothing here knew of any more: out of sight and deleted{} (from Rust)\n",
+            strays.len(),
+            if strays.len() == 1 { "" } else { "s" },
+            if s.orphans_said == 5 { " (said no more from now on)" } else { "" }
+        );
+    }
+}
 /// H.update.
 fn update(s: &mut State, dt: f64, enabled: bool) -> R<()> {
     s.t += dt;
     s.cooldown = (s.cooldown - dt).max(0.0);
     release_tick(s);
     let pl = player();
-    if pl.is_null() {
+    if !in_world(s, &pl) {
+        // a save loading, the main menu: nothing is spawned until V has arrived (AFTER A DEATH, r36)
+        (s.arrived, s.last_pos) = (None, None);
         hand(s, &pl, &HashSet::new(), &HashMap::new(), false);
         return Ok(());
     }
@@ -2505,6 +2865,18 @@ fn update(s: &mut State, dt: f64, enabled: bool) -> R<()> {
         release(s);
     }
     s.player_ptr = ptr;
+    if !s.swept {
+        // once, before anything of ours is spawned: whatever of ours is still standing, found by the tag
+        s.swept = true;
+        crate::spawn_system::delete_tagged(CName::hashed(TAG).0);
+    }
+    // ARRIVED: in the world ARRIVE_WAIT without a jump of JUMP metres (a load, a fast travel) before a scan spawns anything
+    let here = f3(m::<[f32; 4]>(&pl, "GetWorldPosition", &[])?);
+    if s.last_pos.is_some_and(|p| dist(here, p) > JUMP) {
+        s.arrived = None;
+    }
+    s.last_pos = Some(here);
+    let arrived = *s.arrived.get_or_insert(s.t);
     let pd = player_data(&pl);
     if pd.is_null() {
         hand(s, &pl, &HashSet::new(), &HashMap::new(), false);
@@ -2516,16 +2888,17 @@ fn update(s: &mut State, dt: f64, enabled: bool) -> R<()> {
     }
     load_prefs(&mut s.prefs);
     let draw_grace = s.t - s.last_draw_at < 0.60;
-    let (held, real) = in_hands(&pl, &pd, draw_grace);
+    let (held, real, active) = in_hands(&pl, &pd, draw_grace);
     s.scene = native::<bool>("VRSceneOwnsBody", &[]) == Some(true) || in_vehicle(s, &pl) || scripted_body_scene(&pl);
-    if s.t - s.scan_at >= SCAN_EVERY {
+    if s.t - arrived >= ARRIVE_WAIT && s.t - s.scan_at >= SCAN_EVERY {
         s.scan_at = s.t;
         scan(s, &pl, &pd, enabled);
     }
-    settle(s, &held, &real);
+    settle(s, &pl, &held, &real, &active);
     reveal_real(s, &real);
     learn_holds(s, &pl, &real, if draw_left() { 0 } else { 1 });
-    settle_shells(s);
+    settle_shells(s, &pl);
+    sweep_orphans(s);
     let enabled = enabled && !s.scene && !weapons_forbidden(&pl);
     hand(s, &pl, &held, &real, enabled);
     grasp_tick(s, dt);
@@ -2594,20 +2967,20 @@ pub(super) fn near_other_holster(side: usize, exclude_key: Option<u64>) -> bool 
 /// keeps world coordinates in its cached `localTransform`, making the weapon invisible on the next draw!).
 fn handoff_flying_copy(s: &mut State, pl: &Handle, draw_key: u64) {
     let Some(lk) = super::gun_flight::loose_item_key().filter(|&k| k != draw_key) else { return };
-    let scene = s.scene;
+    let (scene, t) = (s.scene, s.t);
     let copy_ent = if let Some(c) = s.copies.get_mut(&lk) {
         if !c.entity.is_null() && c.mode != Some(Mode::Flight) {
             native::<bool>("VRDetachFromSlot", &[Value::Handle(&c.entity)]);
             c.attached = false;
             c.mode = Some(Mode::Flight);
             c.shown = None;
-            show(c, !scene);
+            show(c, !scene, t);
             if let Some((p, q)) = super::gun_flight::loose_world_pose() {
                 let pv = v4(p, 1.0);
                 let qv = [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32];
                 let _ = m::<()>(&c.entity, "Teleport", &[Value::Ptr(pv.as_ptr().cast()), Value::Ptr(qv.as_ptr().cast())]);
             }
-            log!("[Holster] handed off flying weapon copy ({}) for immediate sidearm draw\n", c.look);
+            cvr_host::vlog!("[Holster] handed off flying weapon copy ({}) for immediate sidearm draw\n", c.look);
             Some(c.entity.clone())
         } else {
             None
@@ -2634,7 +3007,7 @@ fn handoff_flying_copy(s: &mut State, pl: &Handle, draw_key: u64) {
 pub(super) fn handoff_copy_for(lk: u64, p: V3, q: Q) -> Option<Handle> {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let s = g.as_mut()?;
-    let scene = s.scene;
+    let (scene, t) = (s.scene, s.t);
     let c = s.copies.get_mut(&lk)?;
     if c.entity.is_null() || c.mode == Some(Mode::Flight) {
         return None;
@@ -2643,7 +3016,7 @@ pub(super) fn handoff_copy_for(lk: u64, p: V3, q: Q) -> Option<Handle> {
     c.attached = false;
     c.mode = Some(Mode::Flight);
     c.shown = None;
-    show(c, !scene);
+    show(c, !scene, t);
     let pv = v4(p, 1.0);
     let qv = [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32];
     let _ = m::<()>(&c.entity, "Teleport", &[Value::Ptr(pv.as_ptr().cast()), Value::Ptr(qv.as_ptr().cast())]);
@@ -2709,8 +3082,8 @@ pub(super) fn arrive(item: &[u64; 2], weapon: &Handle, pl: &Handle, p: V3, q: Q,
             c.mode = Some(Mode::Homing);
             c.seat_off = false;
             c.check_at = t + SEAT_CHECK_EVERY;
-            c.shown = None;
-            show(c, !scene);
+            (c.shown, c.let_go) = (None, false); // r102: let_go as our stow starts it (redrawn, r37)
+            show(c, !scene, t);
             haptic_mask = match side_of(c.place.name) {
                 Some("l") => 1,
                 Some("r") => 2,
@@ -2721,9 +3094,9 @@ pub(super) fn arrive(item: &[u64; 2], weapon: &Handle, pl: &Handle, p: V3, q: Q,
                 return false;
             }
             c.attached = true;
-            (c.stow_from, c.stow_mouth, c.stow_at, c.mode) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow));
+            (c.stow_from, c.stow_mouth, c.stow_at, c.mode, c.let_go) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow), false);
             c.shown = None;
-            show(c, !scene);
+            show(c, !scene, t);
         }
     }
     if !was_flight {
@@ -2774,7 +3147,7 @@ fn release(s: &mut State) {
     if !pl.is_null() {
         let pd = player_data(&pl);
         if !pd.is_null() {
-            let (_, real) = in_hands(&pl, &pd, false);
+            let (_, real, _) = in_hands(&pl, &pd, false);
             for (k, rec) in &s.hidden_real {
                 if let Some(obj) = real.get(k) {
                     unhide_real(rec, obj);
@@ -2791,14 +3164,17 @@ fn release(s: &mut State) {
         (s.grasp[side], s.grasp_want[side]) = (0.0, 0.0);
     }
     for c in s.copies.values() {
-        despawn_id(c.id);
+        despawn_id(c.id, c.track.port, &c.entity);
     }
     for sh in s.shells.values() {
-        despawn_id(sh.id);
+        despawn_id(sh.id, sh.track.port, &sh.entity);
     }
     s.copies.clear();
     s.shells.clear();
     s.pull = None;
+    // and whatever of ours the spawn system still has, by the tag (a piece asked for and not yet found among them)
+    crate::spawn_system::delete_tagged(CName::hashed(TAG).0);
+    (s.arrived, s.last_pos) = (None, None);
     s.reported = false;
     s.player_ptr = 0;
 }
@@ -2954,6 +3330,13 @@ fn new_state() -> State {
         simple: Simple::default(),
         error_at: -10.0,
         reported: false,
+        swept: false,
+        arrived: None,
+        last_pos: None,
+        attach_seen: false,
+        retries: HashMap::new(),
+        orphan_at: -1.0,
+        orphans_said: 0,
         player_ptr: 0,
     }
 }
@@ -3059,7 +3442,7 @@ fn release_into_inner(s: &mut State, pl: &Handle, side: usize, weapon: &Handle, 
     }
     holster_held(pl);
     s.cooldown = COOLDOWN;
-    log!("[Holster] let go of {:.2} m from its holster (reach {:.2}): put away there\n", d, reach);
+    cvr_host::vlog!("[Holster] let go of {:.2} m from its holster (reach {:.2}): put away there\n", d, reach);
     true
 }
 /// THE GUN LET GO OF AT ITS HOLSTER goes into it (gun_flight.rs, the grip-held mode): the hand that opens within reach
@@ -3111,15 +3494,15 @@ pub(super) fn release_into_loose(side: usize, weapon: &Handle, item: &[u64; 2], 
         if !ensure_on_place(c) || !set_local(c, lp, lq) {
             return false;
         }
-        (c.stow_from, c.stow_mouth, c.stow_at, c.mode) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow));
+        (c.stow_from, c.stow_mouth, c.stow_at, c.mode, c.let_go) = (Pose { p: lp, q: lq }, mouth, t, Some(Mode::Stow), false);
         c.shown = None;
-        show(c, !scene);
+        show(c, !scene, t);
     }
     hide_real(s, k, weapon);
     back();
     holster_flown(&pl, weapon);
     s.cooldown = COOLDOWN;
-    log!("[Holster] loose gun let go of {:.2} m from its holster (reach {:.2}): put away there\n", d, reach);
+    cvr_host::vlog!("[Holster] loose gun let go of {:.2} m from its holster (reach {:.2}): put away there\n", d, reach);
     true
 }
 /// The mod's onShutdown.

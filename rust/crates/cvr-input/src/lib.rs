@@ -1333,5 +1333,185 @@ pub mod cyberware_hold {
         }
     }
 }
+
+/// CMP-01 / CMP-03 (r105): the computer pointer -- the hand's ray as the cursor on the screen of a computer in use
+/// (cvr-ffi's mechanics/computer_pointer.rs publishes it, cvr-rig's keypad.rs writes it into the game's hit answer)
+/// and the pointing hand's trigger as the click (cvr-rig's xinput.rs). The pure parts: how long a published pointer
+/// counts, and the click's latch.
+pub mod pointer {
+    /// A published pointer counts for this long after the mechanic's last report: a mechanic that stops (an error, a
+    /// load, a scene that owns the arms) gives the cursor back to the head and the trigger back to the game within it.
+    pub const STALE_MS: u64 = 150;
+    /// The trigger's travel that begins a click, and the travel under which it ends (the merge's own pair for a held
+    /// right trigger).
+    pub const PRESS: f32 = 0.65;
+    pub const RELEASE: f32 = 0.35;
+    /// A merge that did not run the latch for longer than this was away (a menu, the keypad's own branch, the VR UI):
+    /// a trigger held when it comes back is no new pull.
+    pub const AWAY_MS: u64 = 400;
+
+    /// Whether a report stamped `stamp` (0: none) still counts at `now` (the system's millisecond clock).
+    #[inline]
+    pub fn fresh(stamp: u64, now: u64) -> bool {
+        stamp != 0 && now >= stamp && now - stamp <= STALE_MS
+    }
+
+    /// What the merge does with the pad on a poll.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Click {
+        /// The pad's X is held: the game's "click" and "click_devices" in UIZoomDevice.
+        pub x: bool,
+        /// The pad's right trigger is written 0.
+        pub takes_trigger: bool,
+    }
+
+    /// The click's latch (one, in the merge's state).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Latch {
+        /// The trigger is pulled (with the hysteresis), wherever the ray is. A pull is followed from its beginning,
+        /// so one that began off the screen, or before the computer was in use, never becomes a click.
+        pub down: bool,
+        /// The click is held: this pull began with the pointer on the screen.
+        pub held: bool,
+        /// The clock of the last poll (0: none yet).
+        pub stamp: u64,
+    }
+
+    impl Latch {
+        /// One poll of the merge. `pointing`: a computer is in use and its pointer is fresh. `on_screen`: the
+        /// pointer's last pick met the screen. `trigger`: the pointing hand's trigger, 0 to 1. `now`: the system's
+        /// millisecond clock.
+        ///
+        /// X is held only while `pointing`, for a pull that began on the screen; it stays held when the ray leaves
+        /// the screen (a drag ends where the trigger is let go) and falls with the trigger or with `pointing`. The
+        /// trigger is taken only while `pointing` and (`on_screen` or the click is held).
+        pub fn step(&mut self, pointing: bool, on_screen: bool, trigger: f32, now: u64) -> Click {
+            let away = self.stamp == 0 || now < self.stamp || now - self.stamp > AWAY_MS;
+            self.stamp = now;
+            if away {
+                // the trigger as it is found: held is not pulled anew
+                self.down = trigger > RELEASE;
+                self.held = false;
+                return Click { x: false, takes_trigger: pointing && on_screen };
+            }
+            let was_down = self.down;
+            self.down = if was_down { trigger > RELEASE } else { trigger > PRESS };
+            if !pointing || !self.down {
+                self.held = false;
+            } else if !was_down && on_screen {
+                self.held = true;
+            }
+            Click { x: self.held, takes_trigger: pointing && (on_screen || self.held) }
+        }
+    }
+
+    // ---- CMP-06 (r106): the cursor written at the drawn picture's place
+    /// CMP-06 (r106): one screen mesh's drawn picture against its hit shape (a row of `crate::screen_maps`). The
+    /// game's picker gives the cursor from the HIT SHAPE's uv at the ray's contact; the screen's picture is drawn by
+    /// the render mesh's own uv. Where the two differ (the picture sits inside the hit shape on three monitors) the
+    /// cursor's glyph, and what the screen hovers, stood beside the contact point.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ScreenMap {
+        /// The mesh's resource path as the game hashes it (FNV-1a 64 of the depot path).
+        pub path: u64,
+        /// The mesh's name, for the log.
+        pub name: &'static str,
+        /// The hit shape's vertex count: the second check that this is the mesh that was measured.
+        pub vertices: u32,
+        /// drawn u = u[0] + u[1] x hit u, in the hit shape's own sense (u to the right).
+        pub u: [f32; 2],
+        /// drawn v = v[0] + v[1] x hit v (v up: the cursor's Y is (1 - v) x the window's height).
+        pub v: [f32; 2],
+        /// The picture's corners in the mesh's own axes: top left, top right, bottom left, bottom right (the log's).
+        pub corners: [[f32; 3]; 4],
+    }
+    impl ScreenMap {
+        /// The row changes nothing: drawn = hit.
+        pub fn same(&self) -> bool {
+            self.u == [0.0, 1.0] && self.v == [0.0, 1.0]
+        }
+    }
+
+    /// The table's row for a screen: the bound mesh's path AND the hit shape's vertex count must both be the row's.
+    /// None for a mesh that was not measured (path 0: none could be read): such a screen is left as the game picks it.
+    pub fn screen_map(table: &'static [ScreenMap], path: u64, vertices: u32) -> Option<&'static ScreenMap> {
+        if path == 0 || vertices == 0 {
+            return None;
+        }
+        table.iter().find(|m| m.path == path && m.vertices == vertices)
+    }
+
+    /// The window's size as the game's picker takes it for the cursor (exe 0x29EFEFB-0x29EFF17 and 0x27FEB44): each
+    /// side truncated to a whole number, and a window over 3840 x 2160 brought down to it, sides in proportion.
+    pub fn window_size(width: f32, height: f32) -> [f32; 2] {
+        if !(width >= 1.0 && height >= 1.0 && width < 1.0e6 && height < 1.0e6) {
+            return [0.0, 0.0];
+        }
+        let (mut w, mut h) = (width as u32, height as u32);
+        if w > 3840 || h > 2160 {
+            let k = super::cpp_min(2160.0 / h as f32, 3840.0 / w as f32);
+            w = (w as f32 * k) as u32;
+            h = (h as f32 * k) as u32;
+        }
+        [w as f32, h as f32]
+    }
+
+    /// What `picture_cursor` answers.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Placed {
+        /// The hit shape's uv at the contact (unmirrored; -1, -1 when the window's size cannot give it).
+        pub uv: [f32; 2],
+        /// The cursor to write, in the window's pixels, and its local form (the cursor x the window's render scale).
+        pub cursor: [f32; 2],
+        pub local: [f32; 2],
+        /// A row that is not the identity was applied: the cursor is the drawn picture's place, not the picker's.
+        pub moved: bool,
+    }
+
+    /// CMP-06: the cursor to write for a pick. `cursor` and `local` are the picker's own (cursor = (u x W, (1 - v) x H)
+    /// with the hit shape's uv, u mirrored to 1 - u for a ray from behind; local = cursor x `scale`), `size` the
+    /// window's W and H as the picker took them (`window_size`), `mirrored` whether the picker mirrored u.
+    ///
+    /// With a row that is not the identity the cursor becomes the drawn picture's place at the same contact:
+    /// U = u[0] + u[1] x u and V = v[0] + v[1] x v on the unmirrored uv, each kept inside 0..1 (a contact on the hit
+    /// shape beside the picture rests at the picture's edge), then cursor = (U x W, (1 - V) x H) with U mirrored
+    /// again for a ray from behind, and local = cursor x scale. With no row, or the identity, the picker's cursor
+    /// and local are returned bit for bit. They are also returned untouched when the numbers do not hold together
+    /// (a size or scale that is not positive, a cursor outside the window, a local that is not cursor x scale): a
+    /// window read wrongly must not move the cursor.
+    pub fn picture_cursor(map: Option<&ScreenMap>, cursor: [f32; 2], local: [f32; 2], size: [f32; 2], scale: [f32; 2], mirrored: bool) -> Placed {
+        let kept = |uv: [f32; 2]| Placed { uv, cursor, local, moved: false };
+        let sized = size[0] >= 1.0 && size[1] >= 1.0 && size[0] < 1.0e6 && size[1] < 1.0e6;
+        let inside = |x: f32, of: f32| x >= -0.5 && x <= of + 0.5;
+        if !sized || !inside(cursor[0], size[0]) || !inside(cursor[1], size[1]) {
+            return kept([-1.0, -1.0]);
+        }
+        let across = cursor[0] / size[0];
+        let uv = [if mirrored { 1.0 - across } else { across }, 1.0 - cursor[1] / size[1]];
+        let Some(map) = map else { return kept(uv) };
+        if map.same() {
+            return kept(uv);
+        }
+        let near = |a: f32, b: f32| {
+            let d = a - b;
+            d > -0.05 && d < 0.05
+        };
+        let scaled = scale[0] > 0.0 && scale[1] > 0.0 && scale[0] < 1.0e3 && scale[1] < 1.0e3;
+        if !scaled || !near(cursor[0] * scale[0], local[0]) || !near(cursor[1] * scale[1], local[1]) {
+            return kept(uv);
+        }
+        let lines = [map.u[0], map.u[1], map.v[0], map.v[1]];
+        if !lines.iter().all(|k| k.is_finite()) {
+            return kept(uv);
+        }
+        let drawn_u = super::cpp_clamp(map.u[0] + map.u[1] * uv[0], 0.0, 1.0);
+        let drawn_v = super::cpp_clamp(map.v[0] + map.v[1] * uv[1], 0.0, 1.0);
+        let shown_u = if mirrored { 1.0 - drawn_u } else { drawn_u };
+        let to = [shown_u * size[0], (1.0 - drawn_v) * size[1]];
+        Placed { uv, cursor: to, local: [to[0] * scale[0], to[1] * scale[1]], moved: true }
+    }
+}
+/// CMP-06 (r106): the generated table of the game's screen meshes (the file's head says how it is made).
+pub mod screen_maps;
 #[cfg(test)]
 mod tests;

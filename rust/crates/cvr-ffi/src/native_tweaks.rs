@@ -234,17 +234,6 @@ pub extern "C" fn cvr_tweak_capsule_radius() -> f32 {
 /// entTriggerActivatorComponent's EntityResize handler (Cyberpunk2077.exe 2.5, RVA 0x18C7068, registered for
 /// enteventsEntityResize by sub_14122239C): it hands the event's extents to the component's trigger object
 /// (component + 0x140) without looking at it.
-///
-/// A RESIZE BEFORE THE ACTIVATOR IS IN THE TRIGGER SYSTEM. The trigger object is null until the component is
-/// registered with the trigger system, and the component's own code checks it everywhere else (its bounds update,
-/// sub_14046B84C). The state machine resizes the controller whenever a state's capsule differs from it
-/// (sub_14090701C reads the state's capsuleHeight / capsuleRadius, sub_141861A64 resizes and sends EntityResizeEvent).
-/// The templates' capsule is 0.40 m, the game's on-foot radius, so a new player puppet never got a resize at its
-/// first state. The port's 0.25 m (above) gives it one, and a puppet the quest spawns mid-scene can still be outside
-/// the trigger system when it arrives. The handler then wrote to a null object on a job thread: the identity change
-/// in "I've Seen That Face Before" (2026-12-01; the event's extents 0.25 / 0.25 / 0.9, the new puppet the one the
-/// log had just named). The object made later takes the component's own extents; the resize skipped
-/// was only for an object that did not exist yet.
 const ACTIVATOR_RESIZE_RVA: usize = 0x18C_7068;
 const ACTIVATOR_RESIZE_BYTES: &str =
     "48 83 EC 38 F3 0F 10 52 48 F2 0F 10 5A 40 48 8D 54 24 20 F3 0F 10 0D ?? ?? ?? ?? 48 8B 89 40 01 00 00";
@@ -281,6 +270,47 @@ pub extern "C" fn cvr_hook_activator_resize_install() -> bool {
     }];
     // SAFETY: the handler's own signature (component, event); the trampoline is written before the detour can run.
     unsafe { cvr_engine::hooks::install_chain("activator-resize", &detours) }.is_ok()
+}
+
+// ---- an item's stats let go of while its parent still lists them (LOAD-01)
+
+/// gameStatsBundle's child compare (Cyberpunk2077.exe 2.5, RVA 0x743CBC): whether a child entry of a bundle (a weak
+/// handle, 0x18 bytes) is the bundle a handle points to. RemoveChild (sub_1407437A8) calls it for each entry; it takes
+/// the handle's object and reads that object's own weak self-reference (sub_140196718) without looking at it.
+const STATS_CHILD_MATCHES_RVA: usize = 0x74_3CBC;
+const STATS_CHILD_MATCHES_BYTES: &str =
+    "40 53 48 83 EC 30 48 8B C2 48 8B D9 48 8D 54 24 20 48 8B 08 E8 ?? ?? ?? ?? 48 8B 10 48 39 13 74 14 32 DB";
+
+type StatsChildMatchesFn = unsafe extern "C" fn(*const c_void, *const *const c_void) -> u8;
+static mut ORIGINAL_STATS_CHILD_MATCHES: *mut c_void = core::ptr::null_mut();
+static STATS_UNLINKS_SKIPPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn stats_child_matches(entry: *const c_void, child: *const *const c_void) -> u8 {
+    // SAFETY: the address of the handle RemoveChild was given (a local of its caller); its first field the object.
+    let object = if child.is_null() { core::ptr::null() } else { unsafe { *child } };
+    if object.is_null() {
+        if STATS_UNLINKS_SKIPPED.fetch_add(1, Ordering::Relaxed) < 4 {
+            log!("[tweaks] an item's stats let go of with no handle to themselves while their parent still lists them (entry {entry:p}, the world unloading): left listed, not crashed (LOAD-01, from Rust)\n");
+        }
+        return 0;
+    }
+    // SAFETY: the original compare, with the engine's own arguments.
+    unsafe { core::mem::transmute::<*mut c_void, StatsChildMatchesFn>(ORIGINAL_STATS_CHILD_MATCHES)(entry, child) }
+}
+
+/// The hook (registered at Boot, order 84, in cvr-render's hook table).
+#[no_mangle]
+pub extern "C" fn cvr_hook_stats_unlink_install() -> bool {
+    let detours = [cvr_engine::hooks::Detour {
+        name: "gameStatsBundle child compare sub_140743CBC",
+        target: STATS_CHILD_MATCHES_RVA,
+        absolute: false,
+        detour: stats_child_matches as *const c_void,
+        original: core::ptr::addr_of_mut!(ORIGINAL_STATS_CHILD_MATCHES),
+        expect: Some(STATS_CHILD_MATCHES_BYTES),
+    }];
+    // SAFETY: the compare's own signature (entry, handle) -> bool; the trampoline is written before the detour can run.
+    unsafe { cvr_engine::hooks::install_chain("stats-unlink", &detours) }.is_ok()
 }
 
 // ---- the launcher's ready state

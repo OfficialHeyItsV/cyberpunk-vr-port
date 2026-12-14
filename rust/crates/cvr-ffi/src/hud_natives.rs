@@ -177,6 +177,10 @@ const BASILISK: u32 = 2;
 const SURVEILLANCE: u32 = 3;
 const HIT_MARKER: u32 = 4;
 const VEHICLE_MINIMAP: u32 = 5;
+/// HUD-02: the ammo counter's channel, on the right wrist or by the gun (cvr_settings::hud_layout::ammo_place).
+const AMMO: u32 = hud_panel::AMMO;
+/// HUD-03: the watch above the left hand.
+const WATCH: u32 = hud_panel::WATCH;
 
 /// Startup A/B diagnostic only (CVR_HUD_SEPARATE_WINDOWS=0|1): existing HUD entries are never rewritten here. 1 (the
 /// default) keeps the normal UI path.
@@ -190,6 +194,12 @@ const ROOT_SCANNER: u32 = 1;
 const ROOT_WINDOW_ORIGIN: u32 = 2;
 const ROOT_INTERACTION: u32 = 4;
 const ROOT_GAZE_DOT: u32 = 8;
+// HUD-05: the phone's channel and roots (hud_panel.lua's phone = 16, our fork's RootPhone), and the HUD natives' half of
+// the phone in the right hand (hud_natives/phone.rs). r102: the port's 0.2.8.5 took 16 for its left pad
+// (ROOT_LEFT_PAD), so the phone's roots are handed over with 32 (hud_panel.rs, the only caller).
+const PHONE: u32 = hud_panel::PHONE;
+const ROOT_PHONE: u32 = 32;
+pub(crate) mod phone;
 const ROOT_LEFT_PAD: u32 = 16;
 
 const fn entry_hash(name: &[u8]) -> u64 {
@@ -202,6 +212,53 @@ const fn entry_hash(name: &[u8]) -> u64 {
     }
     h
 }
+// ---- HUD-02: our counter by the gun shows only down the sights (our fork's include/Runtimes/HudClean.hpp SightAngle and
+// SightGate, src/Natives/HudPanel.cpp AmmoSightOpacity). Down the sights the eye is behind the gun on its own axis: the
+// way from the eye to the muzzle runs along the barrel. The angle between the two is taken in the game's world, so it
+// does not depend on where the head looks; the counter shows inside xr_hud_ammo_sight_deg and goes outside it plus 10
+// (a gun held near the limit does not flicker), with a quick fade either way.
+struct SightGate {
+    on: bool,
+    value: f32,
+    last: u64,
+}
+static AMMO_SIGHT: Mutex<SightGate> = Mutex::new(SightGate { on: false, value: 0.0, last: 0 });
+/// clean::SightAngle, degrees.
+fn sight_angle(eye: [f32; 3], muzzle: [f32; 3], forward: [f32; 3]) -> Option<f32> {
+    let to = [muzzle[0] - eye[0], muzzle[1] - eye[1], muzzle[2] - eye[2]];
+    let a = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+    let b = (forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]).sqrt();
+    if !a.is_finite() || !b.is_finite() || !(a > 0.05) || !(a < 3.0) || !(b > 0.5) {
+        return None;
+    }
+    let cosine = ((to[0] * forward[0] + to[1] * forward[1] + to[2] * forward[2]) / (a * b)).clamp(-1.0, 1.0);
+    Some(cosine.acos() / 0.017_453_292_52)
+}
+/// AmmoSightOpacity: the counter's opacity by the gun this frame (0 hidden, 1 shown): the eye the camera was placed at,
+/// the muzzle's last world position (SetVRMuzzlePos) and the barrel's direction (the camera link's barrel frame).
+fn ammo_sight_opacity() -> f32 {
+    const RELEASE_DEG: f32 = 10.0;
+    const IN_MS: f32 = 80.0;
+    const OUT_MS: f32 = 120.0;
+    let (muzzle, given) = cvr_rig::vrik::provider::muzzle_world();
+    let mut barrel = cvr_rig::vrik::camera_link::BarrelFrame::default();
+    // SAFETY: a local frame.
+    let barrel_known = unsafe { cvr_rig::vrik::camera_link::cvr_camera_barrel_frame_read(&mut barrel) };
+    let fixed = &cvr_render::vrcore_exports::g_lastLocatePosFP;
+    let eye = [0, 1, 2].map(|i| fixed[i].load(Relaxed) as f32 / 131072.0);
+    let deg = if given != 0 && barrel_known { sight_angle(eye, muzzle, barrel.muzzle_fwd) } else { None };
+    let show = cvr_settings::hud_layout::ammo_sight_deg() as f32;
+    // SAFETY: a plain Win32 query.
+    let now = unsafe { GetTickCount64() };
+    let mut g = AMMO_SIGHT.lock().unwrap_or_else(|p| p.into_inner());
+    let dt = if g.last != 0 && now >= g.last { (now - g.last).min(100) as f32 } else { 0.0 };
+    g.last = now;
+    let limit = if g.on { show + RELEASE_DEG } else { show };
+    g.on = deg.is_some_and(|d| d <= limit);
+    g.value = if g.on { (g.value + dt / IN_MS).min(1.0) } else { (g.value - dt / OUT_MS).max(0.0) };
+    g.value * g.value * (3.0 - 2.0 * g.value)
+}
+
 /// cvr::hud::EntryChannel (Runtimes/HudChannels.hpp).
 fn entry_channel(name: u64, sniper_nest: bool) -> u32 {
     if name == entry_hash(b"minimap") {
@@ -452,6 +509,11 @@ fn mask_native(channel: u32) -> bool {
 /// The game updates slot visibility after CET onUpdate too. Intercept its request, retain the intended visibility, and
 /// keep only our final slot image from drawing. Source windows and their controllers are not hidden.
 unsafe extern "C" fn visible_detour(widget: usize, visible: bool) -> usize {
+    // DOT-03: heard for every followed place, held or not; the time read before the table is looked at.
+    let asked_now = GetTickCount64();
+    if asked::near(widget) {
+        asked::said(widget, visible, asked_now);
+    }
     let targets = PUBLISHED.read().ok().and_then(|p| p.clone());
     if let Some(targets) = targets {
         if let Some(mask) = targets
@@ -1193,6 +1255,7 @@ fn upkeep_roots(s: &mut State, hud: usize, g: &GameState) -> bool {
     let border_name = CName::hashed("border");
     let overlay_name = CName::hashed("scanner_overlay");
     let mut roots = core::mem::take(&mut s.upkeep_roots);
+    let phone_wanted = phone::screen_wanted(); // HUD-05
     for r in roots.iter_mut() {
         let root = r.root.instance as usize;
         let window = r.window.instance as usize;
@@ -1233,6 +1296,10 @@ fn upkeep_roots(s: &mut State, hud: usize, g: &GameState) -> bool {
             repaint(s, &r.window);
         }
         r.was_active = is_active as i8;
+        // HUD-05: the phone's root gives its screens up when it hides or they close.
+        if r.flags & ROOT_PHONE != 0 {
+            phone::root_seen(s, root, is_active, phone_wanted);
+        }
         if !is_active {
             continue;
         }
@@ -1353,6 +1420,12 @@ fn upkeep_roots(s: &mut State, hud: usize, g: &GameState) -> bool {
                 height = bounds[1];
             }
         }
+        // HUD-05: the phone's root with its screens wanted: cropped to them, the rest of its window out of the picture.
+        if r.flags & ROOT_PHONE != 0 && phone_wanted {
+            if let Some(crop) = phone::root_crop(s, r, root, size) {
+                (x, y, width, height) = (crop.x, crop.y, crop.width, crop.height);
+            }
+        }
         if let Some((_, texture_size)) = scanner_textures.iter().find(|t| t.0 == root) {
             let crop = keep_crop_centered(
                 Rect {
@@ -1384,6 +1457,13 @@ fn upkeep_roots(s: &mut State, hud: usize, g: &GameState) -> bool {
             repaint(s, &r.root);
             roots_stat(4);
         }
+        // HUD-05: the phone's crop starts where its screens are (its root's offset is the game's otherwise).
+        if !(padding > 0.0) && r.flags & (ROOT_SCANNER | ROOT_WINDOW_ORIGIN) == 0 && phone::owns(root) && (offset[0] != x || offset[1] != y) {
+            // SAFETY: as above.
+            unsafe { set(info, INFO_OFFSET, [x, y]) };
+            repaint(s, &r.root);
+            roots_stat(4);
+        }
         let window_size = widget_size(window);
         if window_size[0] != size[0] || window_size[1] != size[1] {
             roots_stat(5);
@@ -1396,6 +1476,8 @@ fn upkeep_roots(s: &mut State, hud: usize, g: &GameState) -> bool {
         repaint(s, &r.root);
         repaint(s, &r.window);
     }
+    // HUD-05: the phone's screens given back when their root is gone, or the clean HUD or the setting went off.
+    phone::roots_done(s, &roots);
     s.upkeep_roots = roots;
     let mut subtitles = core::mem::take(&mut s.upkeep_subtitles);
     for sub in subtitles.iter_mut() {
@@ -1496,6 +1578,8 @@ struct Snapshot {
     loot_visible: bool,
     empty_content: bool,
     sprites: Vec<Sprite>,
+    /// HUD-03: a clip per sprite (the watch's buttons column), none for the other channels.
+    clips: Vec<[f32; 4]>,
 }
 /// The snapshot handed to the HUD panel's capture, its leases with it.
 fn publish(snapshot: &mut Snapshot, channel: u32) {
@@ -1527,6 +1611,12 @@ fn publish(snapshot: &mut Snapshot, channel: u32) {
         windshield_split: snapshot.windshield_split,
         hud_rect: snapshot.hud_rect,
     };
+    // HUD-03: the watch's buttons column, each copy of the buttons' window clipped to its button.
+    if !snapshot.clips.is_empty() {
+        // SAFETY: the views and their leases, handed over once.
+        unsafe { hud_panel::publish_clipped(&view, &snapshot.clips, channel) };
+        return;
+    }
     // SAFETY: the views and their leases, handed over once.
     unsafe { hud_panel::cvr_hud_panel_publish(&view, channel) };
 }
@@ -1728,13 +1818,35 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
         let mut slots: Vec<Vec<Handle>> = (0..CHANNELS).map(|_| Vec::new()).collect();
         let mut complete = [true; CHANNELS];
         let settings = cvr_settings::hud_layout::settings();
+        // HUD-02: where the ammo counter goes this frame, and by the gun how far it is faded in.
+        let ammo_place = cvr_settings::hud_layout::ammo_place();
+        let ammo_gate = if ammo_place == 2 { ammo_sight_opacity() } else { 1.0 };
         let sniper_nest = g.sniper_follow;
         let mut status = [ElementStatus::default(); ELEMENTS];
         // DRIVING WITH THE MAP PROJECTED (over a car's hood or a bike's bars): the quest text goes with it, under the map.
         let mut cabin = cvr_body::vehicle_minimap::VehicleMinimapAnchor::default();
         let projected_map = cvr_rig::vrik::wheel_grab::cvr_anim_wheel_read_minimap_anchor(cvr_xr::tracking::origin_serial(), &mut cabin);
+        // HUD-01: the clean HUD this frame: on or off, whether the player is in a vehicle, where the eyes are on the panel.
+        let clean_on = cvr_settings::hud_layout::hud_clean() != 0;
+        let clean_now = GetTickCount64();
+        let clean_in_vehicle = crate::mechanics::hud_clean::frame(clean_on, projected_map, clean_now);
+        let clean_gaze = if clean_on { cvr_xr::hud_hands::clean_gaze::read(clean_now) } else { None };
+        // HUD-05: the phone's screens in the right hand this frame, and the phone idle (its tiny button not drawn).
+        let phone_in_hand = phone::in_hand();
+        let phone_idle = clean_on && phone::current_view(clean_now) == phone::View::Idle;
         let (mut map_rect, mut quest_rect) = (Rect::default(), Rect::default());
         let mut quest_sprite: Option<usize> = None;
+        // HUD-03: the watch's face this frame, on foot with the Clean HUD on.
+        let watch_on = clean_on && !clean_in_vehicle;
+        let mut watch = WatchFrame::default();
+        // DOT-03: the places followed are forgotten with their HUD root (kept apart from last_root, so a menu does not
+        // forget them); the shows found lost are put back after the walk.
+        static ASKED_ROOT: AtomicUsize = AtomicUsize::new(0);
+        if ASKED_ROOT.swap(r, Relaxed) != r {
+            asked::forget();
+        }
+        let asked_now = GetTickCount64();
+        let mut lost_shows: Vec<(Handle, u64, u64, u32)> = Vec::new();
         {
             let _lock = SharedLock::new(hud + HUD_LAYER_LOCK);
             for e in entries(hud) {
@@ -1751,6 +1863,20 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                 let name: u64 = at(e, ENTRY_NAME);
                 let quest_in_map = projected_map && name == entry_hash(b"quest_list");
                 let channel = if quest_in_map { VEHICLE_MINIMAP } else { entry_channel(name, sniper_nest) };
+                // HUD-02: the ammo counter to a channel of its own while it has a place of its own (the right wrist,
+                // or by the gun), on foot and in a car alike.
+                let channel = if channel == MAIN && ammo_place != 0 && name == entry_hash(b"ammo_counter") { AMMO } else { channel };
+                // HUD-03: on foot with the Clean HUD on, the minimap, the quest tracker, the D-pad's buttons and the
+                // wanted stars are the watch's face (hidden until it is drawn; elsewhere when they are not on it).
+                let watch_part = watch_part_of(name);
+                let channel = if watch_on && watch_part.is_some() && !quest_in_map { WATCH } else { channel };
+                if let Some(p) = watch_part {
+                    watch.parts[p] = if channel == WATCH { WatchPart::Hidden } else { WatchPart::Elsewhere };
+                }
+                // DOT-03: a place that changes hands (the watch's parts: MAIN, WATCH, VEHICLE_MINIMAP) is followed.
+                let asked_place = if watch_part.is_some() { asked::follow(slot_widget, name, r, slot_texture, asked_now) } else { None };
+                // HUD-05: the phone's screens to the right hand while its root has them (the clean HUD on, "Right hand").
+                let channel = if channel == MAIN && phone_in_hand && name == entry_hash(b"new_phone") { PHONE } else { channel };
                 if channel == INTERACTION && g.interaction_panel == 0 {
                     continue;
                 }
@@ -1764,8 +1890,13 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                 let t_texture = now_qpc();
                 timing(2, t_texture - t_geometry);
                 if !placed {
+                    // DOT-03: hidden with no mask of ours holding it, though the game last asked it shown.
+                    if let Some((ago, n)) = asked::lost(asked_place, s.masks.contains_key(&slot_widget), widget_visible(slot_widget), asked_now) {
+                        lost_shows.push((slot.clone(), name, ago, n));
+                    }
                     continue;
                 }
+                watch.unfade(watch_part, channel, &mut sprite); // HUD-03
                 let mut resource: *mut c_void = core::ptr::null_mut();
                 sprite.lease = cvr_cpp_hud_lease(slot_texture as *mut c_void, false, &mut resource);
                 sprite.resource = resource;
@@ -1773,6 +1904,7 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                 if sprite.lease.is_null()
                     || snapshots[group].sprites.len() >= hud_panel::MAX_SPRITES
                 {
+                    watch.note(watch_part, channel, if sprite.lease.is_null() { WatchPart::NoTexture } else { WatchPart::Full }); // HUD-03
                     complete[group] = false;
                     continue;
                 }
@@ -1831,6 +1963,29 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                         *c *= opacity;
                     }
                 }
+                // HUD-01: the clean HUD: hidden, faded with what matters now, or revealed by the eyes
+                // (mechanics/hud_clean.rs); the ammo counter on the wrist or by the gun keeps its own showing.
+                // HUD-03: and so do the watch's parts (the watch's reveal).
+                if clean_on && channel != AMMO && channel != WATCH {
+                    let o = crate::mechanics::hud_clean::opacity(
+                        index,
+                        name,
+                        [rect.x, rect.y, rect.width, rect.height],
+                        [width as f32, height as f32],
+                        clean_in_vehicle,
+                        clean_gaze,
+                        clean_now,
+                    );
+                    for c in sprite.tint.iter_mut() {
+                        *c *= o;
+                    }
+                }
+                // HUD-05: with nothing up, all that is left of the phone is its tiny button: not drawn with the clean HUD.
+                if phone_idle && name == entry_hash(b"new_phone") {
+                    for c in sprite.tint.iter_mut() {
+                        *c = 0.0;
+                    }
+                }
                 if name == entry_hash(b"subtitles") {
                     // THE SUBTITLES' PLACEMENT (a diagnostic of their aspect): the slot's rectangle, its texture, the
                     // canvas, logged when they change
@@ -1868,19 +2023,72 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                     sprite.width = map.width as f32;
                     sprite.height = map.height as f32;
                 }
+                if channel == AMMO {
+                    // HUD-02: its own small image, the counter's window whole (our fork's Channel::Ammo); by the gun
+                    // faded in down the sights only.
+                    let ammo = &mut snapshots[group];
+                    ammo.width = at::<u32>(slot_texture, TEXTURE_WIDTH).clamp(32, 2048);
+                    ammo.height = at::<u32>(slot_texture, TEXTURE_HEIGHT).clamp(32, 2048);
+                    sprite.x = 0.0;
+                    sprite.y = 0.0;
+                    sprite.width = ammo.width as f32;
+                    sprite.height = ammo.height as f32;
+                    for c in sprite.tint.iter_mut() {
+                        *c *= ammo_gate;
+                    }
+                }
+                if channel == WATCH {
+                    // HUD-03: each part's place on the HUD (the face is laid out from them below), the map texture's
+                    // size, the buttons' window measured a few times a second.
+                    if let Some(p) = watch_part {
+                        watch.rects[p] = rect;
+                        if p == WATCH_MAP {
+                            watch.map_size = [
+                                at::<u32>(slot_texture, TEXTURE_WIDTH).clamp(32, 2048),
+                                at::<u32>(slot_texture, TEXTURE_HEIGHT).clamp(32, 2048),
+                            ];
+                        } else if p == WATCH_PROMPT {
+                            watch.prompt_texture = slot_texture;
+                            watch_measure_buttons(e, slot_texture);
+                        }
+                    }
+                }
+                // HUD-05: the phone's own small image, its crop alone (our fork's Channel::Phone).
+                let mut phone_shown = true;
+                if channel == PHONE {
+                    let texture = [at::<u32>(slot_texture, TEXTURE_WIDTH), at::<u32>(slot_texture, TEXTURE_HEIGHT)];
+                    let (canvas, texture, valid) = phone::canvas(hud_design_scale(), texture);
+                    let shot = &mut snapshots[group];
+                    (shot.width, shot.height) = (canvas[0], canvas[1]);
+                    sprite.x = 0.0;
+                    sprite.y = 0.0;
+                    sprite.width = texture[0] as f32;
+                    sprite.height = texture[1] as f32;
+                    phone_shown = valid;
+                }
                 // A window with nothing visible contributes only zeros: keep its slot (masked), skip its draw.
                 let t_content = now_qpc();
                 let content = CyberpunkVR_HudSkipEmpty.load(Relaxed) == 0
                     || has_visible_content(at::<usize>(e, ENTRY_ROOT_WIDGET), 0);
                 timing(4, now_qpc() - t_content);
+                // HUD-02: the counter by the gun away from the sights: its slot stays masked, nothing is drawn.
+                let content = content && (channel != AMMO || ammo_gate > 0.0);
+                // HUD-05: until its screens are measured there is no phone to show: its slot stays masked, nothing drawn.
+                let content = content && phone_shown;
                 if content {
                     snapshots[group].sprites.push(sprite);
                     timing(7, 1);
                     if quest_in_map {
                         quest_sprite = Some(snapshots[group].sprites.len() - 1);
                     }
+                    // HUD-03: the part's sprite on the watch.
+                    if let (Some(p), true) = (watch_part, channel == WATCH) {
+                        watch.sprites[p] = Some(snapshots[group].sprites.len() - 1);
+                        watch.parts[p] = WatchPart::Drawn;
+                    }
                 } else {
                     CyberpunkVR_HudEmptySprites.fetch_add(1, Relaxed);
+                    watch.note(watch_part, channel, WatchPart::Empty); // HUD-03
                 }
                 slots[group].push(slot);
             }
@@ -1922,6 +2130,23 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
             } else if let Some(q) = quest {
                 map.sprites.remove(q); // no map to hang under this frame
             }
+        }
+        // HUD-03: the watch's face, and the watch line.
+        if watch_on {
+            watch_face(&mut snapshots[WATCH as usize], &watch);
+        }
+        if clean_on {
+            watch_say(&watch, projected_map, clean_in_vehicle);
+        }
+        // DOT-03: each show lost put back as the game asked it.
+        for (slot, name, ago, n) in lost_shows {
+            original_visible(slot.instance as usize, true);
+            let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            log!(
+                "[hud-panel] {:02}:{:02}:{:02} {}: the game asked for its place on the HUD to be shown {} ms ago and it is still hidden, with no mask of the panel's holding it -- a show lost while the place changed hands (Runtimes/HudAsked.hpp). Shown again ({} of {} for this place).\n",
+                t.wHour, t.wMinute, t.wSecond, CName(name).text(), ago, n, asked::PUT_BACK_MOST
+            );
         }
         let t_tail = now_qpc();
         cvr_settings::hud_layout::set_status(&status);
@@ -2223,5 +2448,729 @@ pub unsafe extern "C" fn VRPhysicalOpticsProbe(
     let source = handle_at(c, RTT_CAMERA_SOURCE);
     if !source.is_null() && !out.is_null() {
         *(out as *mut bool) = request(source.instance as usize);
+    }
+}
+
+// ---- HUD-03: THE WATCH'S FACE (our fork's src/Natives/HudPanel.cpp, r39). On foot with the Clean HUD on, the
+// minimap, the quest tracker, the D-pad's buttons (phone, car, radio) and the wanted stars go to the WATCH channel (our
+// fork's HudChannels.hpp CleanChannel), where they make one face (cvr-xr hud_watch.rs): the stars' column, the map, the
+// buttons one above another right of it, the quest text under it. In a vehicle they stay where upstream puts them.
+use cvr_xr::hud_watch;
+
+/// The watch's parts, in the log's order.
+const WATCH_MAP: usize = 0;
+const WATCH_QUEST: usize = 1;
+const WATCH_PROMPT: usize = 2;
+const WATCH_STARS: usize = 3;
+const WATCH_PARTS: [(u64, &str); 4] = [
+    (entry_hash(b"minimap"), "minimap"),
+    (entry_hash(b"quest_list"), "quest_list"),
+    (entry_hash(b"dpad_hint"), "dpad_hint"),
+    (entry_hash(b"wanted_bar"), "wanted_bar"),
+];
+fn watch_part_of(name: u64) -> Option<usize> {
+    WATCH_PARTS.iter().position(|p| p.0 == name)
+}
+/// inkWidget.userData (DynArray<Handle<inkUserData>>), where a window's root keeps its inkHudEntryInfo.
+const WIDGET_USER_DATA: usize = 0xF8;
+
+/// What became of a part this frame, in the watch log's words.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WatchPart {
+    #[default]
+    NotSeen,
+    Elsewhere,
+    Hidden,
+    NoTexture,
+    Full,
+    Empty,
+    Drawn,
+}
+impl WatchPart {
+    fn words(self) -> &'static str {
+        match self {
+            WatchPart::NotSeen => "not in the HUD",
+            WatchPart::Elsewhere => "elsewhere",
+            WatchPart::Hidden => "hidden by the game",
+            WatchPart::NoTexture => "no texture",
+            WatchPart::Full => "no room left",
+            WatchPart::Empty => "nothing visible",
+            WatchPart::Drawn => "drawn",
+        }
+    }
+}
+/// The watch this frame: what became of each part, its sprite on the WATCH channel and its place on the HUD, the map
+/// texture's size, the buttons' texture and the fade the game held their slot at.
+#[derive(Default)]
+struct WatchFrame {
+    parts: [WatchPart; 4],
+    sprites: [Option<usize>; 4],
+    rects: [Rect; 4],
+    map_size: [u32; 2],
+    prompt_texture: usize,
+    prompt_fade: f32,
+}
+impl WatchFrame {
+    fn note(&mut self, part: Option<usize>, channel: u32, state: WatchPart) {
+        if let (Some(p), true) = (part, channel == WATCH) {
+            self.parts[p] = state;
+        }
+    }
+    /// On the wrist the buttons are whole: whatever fade the game holds their window at is taken off.
+    fn unfade(&mut self, part: Option<usize>, channel: u32, sprite: &mut Sprite) {
+        if channel != WATCH || part != Some(WATCH_PROMPT) {
+            return;
+        }
+        let a = sprite.tint[3];
+        self.prompt_fade = a;
+        if a > 0.02 && a < 1.0 {
+            for c in sprite.tint.iter_mut() {
+                *c = cmin(1.0, *c / a);
+            }
+        }
+    }
+}
+
+/// THE BUTTONS, EACH BY ITSELF (HudWatch.hpp InPicture, ListAxis, Column): the buttons' window holds the game's row
+/// of buttons and a pair beside it. Each group the window draws is a button, unless it is a list of buttons alike in
+/// size in one line (ListAxis), whose items are then each a button, each its place rather than what it draws.
+/// Rectangles are in the root's units from its corner; in_picture puts them into the window's texture.
+#[derive(Clone, Copy, Default)]
+struct PromptBox {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    any: bool,
+}
+impl PromptBox {
+    fn join(&mut self, o: PromptBox) {
+        if !self.any {
+            *self = o;
+        } else {
+            self.x0 = cmin(self.x0, o.x0);
+            self.y0 = cmin(self.y0, o.y0);
+            self.x1 = cmax(self.x1, o.x1);
+            self.y1 = cmax(self.y1, o.y1);
+        }
+    }
+}
+fn prompt_shown(w: usize) -> bool {
+    // SAFETY: a live widget under the HUD layer's lock.
+    let alpha = unsafe { at::<[f32; 4]>(w, WIDGET_TINT) }[3];
+    widget_visible(w) && widget_opacity(w) * alpha >= hud_watch::FAINT
+}
+fn prompt_fade(w: usize) -> f32 {
+    // SAFETY: as above.
+    let alpha = unsafe { at::<[f32; 4]>(w, WIDGET_TINT) }[3];
+    clamp(widget_opacity(w), 0.0, 1.0) * clamp(alpha, 0.0, 1.0)
+}
+fn compound(w: usize) -> bool {
+    is_a(w, "inkCompoundWidget")
+}
+fn translation(w: usize) -> [f32; 2] {
+    // SAFETY: as above.
+    unsafe { at::<[f32; 2]>(w, WIDGET_TRANSLATION) }
+}
+/// What a group draws: its shown leaves joined, backdrops left out.
+fn prompt_leaves(parent: usize, ox: f32, oy: f32, window: [f32; 2], depth: u32, out: &mut PromptBox) {
+    if depth > 24 || !compound(parent) {
+        return;
+    }
+    // SAFETY: the compound's own children, unchanged during the walk.
+    for c in unsafe { children(parent) } {
+        let w = c[0];
+        if w == 0 || !prompt_shown(w) {
+            continue;
+        }
+        // SAFETY: the child's handle in its parent's list, borrowed.
+        let child = unsafe { borrowed(c as *const [usize; 2]) };
+        let (p, s) = (child_position(parent, &child), child_size(parent, &child));
+        if !within(p[0]) || !within(p[1]) {
+            continue;
+        }
+        let t = translation(w);
+        let (x, y) = (ox + p[0] + t[0], oy + p[1] + t[1]);
+        if compound(w) {
+            prompt_leaves(w, x, y, window, depth + 1, out);
+            continue;
+        }
+        if !(s[0] > 0.0) || !(s[1] > 0.0) || !within(s[0]) || !within(s[1]) {
+            continue;
+        }
+        if s[0] >= window[0] * 0.6 && s[1] >= window[1] * 0.6 {
+            continue; // a backdrop, not a button's part
+        }
+        out.join(PromptBox { x0: x, y0: y, x1: x + s[0], y1: y + s[1], any: true });
+    }
+}
+struct PromptPart {
+    widget: usize,
+    x: f32,
+    y: f32,
+    bounds: PromptBox,
+    place: PromptBox,
+}
+/// The shown groups under `parent`, each with what it draws and its own place.
+fn prompt_parts(parent: usize, ox: f32, oy: f32, window: [f32; 2]) -> Vec<PromptPart> {
+    let mut parts = Vec::new();
+    if !compound(parent) {
+        return parts;
+    }
+    // SAFETY: as in prompt_leaves.
+    for c in unsafe { children(parent) } {
+        let w = c[0];
+        if w == 0 || !prompt_shown(w) || !compound(w) {
+            continue;
+        }
+        // SAFETY: as in prompt_leaves.
+        let child = unsafe { borrowed(c as *const [usize; 2]) };
+        let (p, s) = (child_position(parent, &child), child_size(parent, &child));
+        if !within(p[0]) || !within(p[1]) {
+            continue;
+        }
+        let t = translation(w);
+        let mut part = PromptPart { widget: w, x: ox + p[0] + t[0], y: oy + p[1] + t[1], bounds: PromptBox::default(), place: PromptBox::default() };
+        if s[0] > 0.0 && s[1] > 0.0 && within(s[0]) && within(s[1]) {
+            part.place = PromptBox { x0: part.x, y0: part.y, x1: part.x + s[0], y1: part.y + s[1], any: true };
+        }
+        prompt_leaves(w, part.x, part.y, window, 1, &mut part.bounds);
+        if part.bounds.any {
+            parts.push(part);
+        }
+    }
+    parts
+}
+fn prompt_items(part: &PromptPart, window: [f32; 2], out: &mut Vec<PromptBox>) {
+    let kids = prompt_parts(part.widget, part.x, part.y, window);
+    if (2..=16).contains(&kids.len()) {
+        let mut places = [hud_watch::Box::default(); 16];
+        let mut all = PromptBox::default();
+        let mut placed = true;
+        for (i, k) in kids.iter().enumerate() {
+            let at = k.place;
+            placed = placed && at.any;
+            places[i] = hud_watch::Box { x0: at.x0, y0: at.y0, x1: at.x1, y1: at.y1 };
+            all.join(at);
+        }
+        let whole = (part.bounds.x1 - part.bounds.x0) * (part.bounds.y1 - part.bounds.y0);
+        let list = placed && whole > 1.0 && (all.x1 - all.x0) * (all.y1 - all.y0) >= whole * 0.6;
+        if list && hud_watch::list_axis(&places[..kids.len()]) != 0 {
+            out.extend(kids.iter().map(|k| k.place)); // its place, not what it draws: HudWatch.hpp
+            return;
+        }
+    }
+    out.push(part.bounds);
+}
+/// What was seen of the buttons' window, for the log.
+#[derive(Clone, Copy, Default)]
+struct PromptSeen {
+    root_w: f32,
+    root_h: f32,
+    origin_x: f32,
+    origin_y: f32,
+    crop_x: f32,
+    crop_y: f32,
+    crop_w: f32,
+    crop_h: f32,
+    scale: f32,
+    fade: f32,
+    info: i32,
+    groups: i32,
+    found: i32,
+    tex_w: u32,
+    tex_h: u32,
+}
+/// The root's inkHudEntryInfo among its userData (our fork's HudInfoOf): the crop its window renders.
+fn hud_entry_info_of(root: usize) -> Option<usize> {
+    // SAFETY: the widget's userData, a DynArray<Handle<inkUserData>>.
+    let data = unsafe { crate::native_args::handles((root + WIDGET_USER_DATA) as *const c_void) };
+    data.iter().map(|d| d[0]).find(|&d| d != 0 && is_a(d, "inkHudEntryInfo"))
+}
+/// PromptButtons: the buttons in the window's texture, left to right and then top to bottom, at most BUTTONS_MOST.
+fn prompt_buttons(root: &Handle, tex_w: u32, tex_h: u32, out: &mut [hud_watch::Button; hud_watch::BUTTONS_MOST], seen: &mut PromptSeen) -> usize {
+    *seen = PromptSeen { fade: 1.0, tex_w, tex_h, ..Default::default() };
+    let r = root.instance as usize;
+    if r == 0 || tex_w < 2 || tex_h < 2 {
+        return 0;
+    }
+    let size = widget_size(r);
+    if !(size[0] > 1.0 && size[1] > 1.0 && within(size[0]) && within(size[1])) {
+        return 0;
+    }
+    seen.root_w = size[0];
+    seen.root_h = size[1];
+    // SAFETY: the root's parent, its window.
+    let window = unsafe { lock_weak(r, WIDGET_PARENT) };
+    if !window.is_null() {
+        let origin = child_position(window.instance as usize, root);
+        if within(origin[0]) && within(origin[1]) {
+            seen.origin_x = origin[0];
+            seen.origin_y = origin[1];
+        }
+    }
+    if let Some(info) = hud_entry_info_of(r) {
+        // SAFETY: an inkHudEntryInfo.
+        let (crop, offset) = unsafe { (at::<[f32; 2]>(info, INFO_SIZE), at::<[f32; 2]>(info, INFO_OFFSET)) };
+        seen.info = 1;
+        seen.crop_w = crop[0];
+        seen.crop_h = crop[1];
+        if within(offset[0]) && within(offset[1]) {
+            seen.crop_x = offset[0];
+            seen.crop_y = offset[1];
+        }
+    }
+    seen.scale = hud_design_scale();
+    if !(seen.scale > 0.01) {
+        seen.scale = tex_h as f32 / size[1];
+    }
+    let mut parts = prompt_parts(r, 0.0, 0.0, size);
+    seen.fade = prompt_fade(r);
+    for _ in 0..12 {
+        if parts.len() != 1 {
+            break;
+        }
+        let (w, x, y) = (parts[0].widget, parts[0].x, parts[0].y);
+        let next = prompt_parts(w, x, y, size);
+        if next.is_empty() {
+            break;
+        }
+        seen.fade *= prompt_fade(w);
+        parts = next;
+    }
+    seen.groups = parts.len() as i32;
+    let mut found = Vec::new();
+    for part in &parts {
+        prompt_items(part, size, &mut found);
+    }
+    seen.found = found.len() as i32;
+    found.sort_by(|a, b| {
+        let (ax, bx) = (((a.x0 + a.x1) / 16.0).round() as i64, ((b.x0 + b.x1) / 16.0).round() as i64);
+        if ax != bx {
+            ax.cmp(&bx)
+        } else {
+            (a.y0 + a.y1).partial_cmp(&(b.y0 + b.y1)).unwrap_or(core::cmp::Ordering::Equal)
+        }
+    });
+    let mut count = 0;
+    for b in &found {
+        if count >= hud_watch::BUTTONS_MOST {
+            break;
+        }
+        let button = hud_watch::in_picture(b.x0, b.y0, b.x1, b.y1, seen.origin_x, seen.origin_y, seen.crop_x, seen.crop_y, seen.scale, tex_w as f32, tex_h as f32);
+        if !((button.u1 - button.u0) * tex_w as f32 > 2.0) || !((button.v1 - button.v0) * tex_h as f32 > 2.0) {
+            continue;
+        }
+        out[count] = button;
+        count += 1;
+    }
+    count
+}
+/// The buttons as last measured (a few times a second: every twelfth update that sees them), and the logs' memory.
+struct WatchButtons {
+    age: u32,
+    buttons: [hud_watch::Button; hud_watch::BUTTONS_MOST],
+    count: usize,
+    seen: PromptSeen,
+    dumped: u32,
+    dump_count: i32,
+    said_ms: u64,
+    said_count: i32,
+}
+static WATCH_BUTTONS: Mutex<WatchButtons> = Mutex::new(WatchButtons {
+    age: 0,
+    buttons: [hud_watch::Button { u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0 }; hud_watch::BUTTONS_MOST],
+    count: 0,
+    seen: PromptSeen {
+        root_w: 0.0,
+        root_h: 0.0,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        crop_x: 0.0,
+        crop_y: 0.0,
+        crop_w: 0.0,
+        crop_h: 0.0,
+        scale: 0.0,
+        fade: 1.0,
+        info: 0,
+        groups: 0,
+        found: 0,
+        tex_w: 0,
+        tex_h: 0,
+    },
+    dumped: 0,
+    dump_count: -1,
+    said_ms: 0,
+    said_count: -1,
+});
+/// The buttons' tree in the log, as our fork's TreeDump wrote it: each widget's name and class, whether it is shown,
+/// its opacity and its tint's alpha, its place from the root and its size; at most `most` lines.
+fn tree_dump(widget: usize, x: f32, y: f32, depth: usize, lines: &mut u32, most: u32) {
+    if widget == 0 || *lines >= most || depth > 24 {
+        return;
+    }
+    *lines += 1;
+    // SAFETY: a live widget under the HUD layer's lock.
+    let (name, alpha) = unsafe { (at::<u64>(widget, WIDGET_NAME), at::<[f32; 4]>(widget, WIDGET_TINT)[3]) };
+    let class = class_of(widget).map_or("?", |c| c.class_name().text());
+    let size = widget_size(widget);
+    log!(
+        "[hud-panel] watch buttons {:w$}{} ({}) shown {} opacity {:.2} alpha {:.2} at ({:.0} {:.0}) size {:.0}x{:.0}\n",
+        "",
+        CName(name).text(),
+        class,
+        widget_visible(widget) as i32,
+        widget_opacity(widget),
+        alpha,
+        x,
+        y,
+        size[0],
+        size[1],
+        w = depth * 2
+    );
+    // SAFETY: as in prompt_leaves.
+    for c in unsafe { children(widget) } {
+        if c[0] == 0 {
+            continue;
+        }
+        // SAFETY: as in prompt_leaves.
+        let child = unsafe { borrowed(c as *const [usize; 2]) };
+        let (p, t) = (child_position(widget, &child), translation(c[0]));
+        tree_dump(c[0], x + p[0] + t[0], y + p[1] + t[1], depth + 1, lines, most);
+    }
+}
+/// LOG-01 (r89): the watch buttons' tree and their line are written only with the launcher's DEBUG (the port's verbose
+/// log: DEBUG, or CVR_LOG_VERBOSE=1); the first of them is headed by one line saying so.
+fn watch_buttons_log() -> bool {
+    if !cvr_host::log::verbose() {
+        return false;
+    }
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Relaxed) {
+        log!("[hud-panel] the launcher's DEBUG is on: the watch buttons' tree and their line are logged (LOG-01)\n");
+    }
+    true
+}
+/// The buttons' window measured (every twelfth update that sees it), its tree written to the log the first times the
+/// count of buttons found changes (with the launcher's DEBUG).
+fn watch_measure_buttons(entry: usize, texture: usize) {
+    let mut b = WATCH_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+    let age = b.age;
+    b.age = b.age.wrapping_add(1);
+    // SAFETY: a live entry of the HUD layer, under its lock.
+    let root = unsafe { handle_at(entry, ENTRY_ROOT_WIDGET) };
+    if age % 12 != 0 || root.is_null() {
+        return;
+    }
+    // SAFETY: the entry's DynamicTexture.
+    let (tw, th) = unsafe { (at::<u32>(texture, TEXTURE_WIDTH), at::<u32>(texture, TEXTURE_HEIGHT)) };
+    let (mut buttons, mut seen) = (b.buttons, b.seen);
+    b.count = prompt_buttons(&root, tw, th, &mut buttons, &mut seen);
+    b.buttons = buttons;
+    b.seen = seen;
+    // LOG-01 (r89): the tree only with the launcher's DEBUG (its first dumps were most of a play's first minute and a
+    // half of log); the buttons are measured either way.
+    if b.count as i32 != b.dump_count && b.dumped < 4 && watch_buttons_log() {
+        b.dumped += 1;
+        b.dump_count = b.count as i32;
+        log!("[hud-panel] watch buttons tree ({} found):\n", b.count);
+        let mut lines = 0;
+        tree_dump(root.instance as usize, 0.0, 0.0, 0, &mut lines, 170);
+    }
+}
+fn place_sprite(s: &mut Sprite, x: f32, y: f32, width: f32, height: f32) {
+    s.x = x;
+    s.y = y;
+    s.width = width;
+    s.height = height;
+}
+/// THE FACE: the stars' column, the map, the buttons' column and the quest text under the map, on a canvas at the map
+/// texture's scale. Without the map nothing of the face is drawn.
+fn watch_face(face: &mut Snapshot, w: &WatchFrame) {
+    const TEXT: f32 = 0.75; // the quest text at three quarters of its HUD size against the map's, as in a car
+    let n = face.sprites.len();
+    let Some(map) = w.sprites[WATCH_MAP].filter(|&i| i < n && w.map_size[0] != 0 && w.map_size[1] != 0) else {
+        face.sprites.clear();
+        return;
+    };
+    let (map_w, map_h) = (w.map_size[0] as f32, w.map_size[1] as f32);
+    let column = map_w * hud_watch::STAR_COLUMN;
+    let right = map_w * hud_watch::PROMPT_COLUMN;
+    face.width = (column + map_w + right).round() as u32;
+    face.height = (map_h * (1.0 + hud_watch::QUEST_GAP + hud_watch::QUEST_BAND)).round() as u32;
+    place_sprite(&mut face.sprites[map], column, 0.0, map_w, map_h);
+    let prompt = w.sprites[WATCH_PROMPT].filter(|&i| i < n);
+    let pr = w.rects[WATCH_PROMPT];
+    if let Some(prompt) = prompt.filter(|_| pr.width > 1.0 && pr.height > 1.0) {
+        // Each button in its place in the column, one above another: the window's picture drawn once for each and
+        // clipped to that button. With none found nothing of the window is drawn: never the row over the map.
+        let mut b = WATCH_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cells = [hud_watch::Cell::default(); hud_watch::BUTTONS_MOST];
+        let count = hud_watch::column(&b.buttons[..b.count], pr.width, pr.height, column + map_w, right, map_h, &mut cells);
+        let gain = hud_watch::fade_gain(b.seen.fade);
+        if count >= 1 {
+            for c in face.sprites[prompt].tint.iter_mut() {
+                *c *= gain;
+            }
+            let (tint, name) = (face.sprites[prompt].tint, face.sprites[prompt].name);
+            let mut clips = vec![[0.0f32; 4]; n];
+            let c0 = cells[0];
+            place_sprite(&mut face.sprites[prompt], c0.x, c0.y, c0.width, c0.height);
+            clips[prompt] = c0.clip;
+            for cell in &cells[1..count] {
+                if face.sprites.len() >= hud_panel::MAX_SPRITES {
+                    break;
+                }
+                // Its own lease of the buttons' texture: each sprite hands one back.
+                let mut resource: *mut c_void = core::ptr::null_mut();
+                // SAFETY: the buttons' DynamicTexture, leased in this update already.
+                let lease = unsafe { cvr_cpp_hud_lease(w.prompt_texture as *mut c_void, false, &mut resource) };
+                if lease.is_null() {
+                    break;
+                }
+                face.sprites.push(Sprite { lease, resource, x: cell.x, y: cell.y, width: cell.width, height: cell.height, tint, name });
+                clips.push(cell.clip);
+            }
+            face.clips = clips;
+        } else {
+            for c in face.sprites[prompt].tint.iter_mut() {
+                *c = 0.0;
+            }
+        }
+        // SAFETY: a plain system call.
+        let tick = unsafe { GetTickCount64() };
+        // LOG-01 (r89): the buttons' line, too, only with the launcher's DEBUG (it came every 15 s); the column is laid
+        // out the same either way.
+        if ((b.said_count != b.count as i32 && tick.wrapping_sub(b.said_ms) > 500) || tick.wrapping_sub(b.said_ms) > 15000)
+            && watch_buttons_log()
+        {
+            b.said_ms = tick;
+            b.said_count = b.count as i32;
+            let s = b.seen;
+            let mut list = String::new();
+            for k in &b.buttons[..b.count] {
+                list.push_str(&format!(
+                    " ({:.0} {:.0})-({:.0} {:.0})",
+                    k.u0 * s.tex_w as f32,
+                    k.v0 * s.tex_h as f32,
+                    k.u1 * s.tex_w as f32,
+                    k.v1 * s.tex_h as f32
+                ));
+            }
+            log!(
+                "[hud-panel] watch buttons: {} in the column ({} groups, {} found); window on the HUD {:.0}x{:.0}, its texture {}x{}; root {:.0}x{:.0} at ({:.0} {:.0}) in its window; crop info={} offset ({:.0} {:.0}) size {:.0}x{:.0}; scale {:.4}; fade above the buttons {:.2}, of the slot {:.2}, gain {:.2}; column {:.0}x{:.0} at x={:.0}; in the texture, pixels:{}\n",
+                count, s.groups, s.found, pr.width, pr.height, s.tex_w, s.tex_h, s.root_w, s.root_h, s.origin_x, s.origin_y, s.info, s.crop_x, s.crop_y,
+                s.crop_w, s.crop_h, s.scale, s.fade, w.prompt_fade, gain, right, map_h, column + map_w, list
+            );
+        }
+    }
+    let sr = w.rects[WATCH_STARS];
+    if let Some(stars) = w.sprites[WATCH_STARS].filter(|&i| i < n && sr.width > 1.0 && sr.height > 1.0) {
+        let fit = cmin(column * 0.94 / sr.width, map_h / sr.height);
+        let (sw, sh) = (sr.width * fit, sr.height * fit);
+        place_sprite(&mut face.sprites[stars], (column - sw) * 0.5, (map_h - sh) * 0.5, sw, sh);
+    }
+    let (qr, mr) = (w.rects[WATCH_QUEST], w.rects[WATCH_MAP]);
+    if let Some(quest) = w.sprites[WATCH_QUEST].filter(|&i| i < n && qr.width > 1.0 && mr.width > 1.0) {
+        let (mut qw, mut qh) = (qr.width * map_w / mr.width * TEXT, qr.height * map_w / mr.width * TEXT);
+        if qw > map_w {
+            qh *= map_w / qw;
+            qw = map_w;
+        }
+        place_sprite(&mut face.sprites[quest], column, map_h * (1.0 + hud_watch::QUEST_GAP), qw, qh);
+    }
+}
+/// THE WATCH LINE (our fork's WatchSay): what became of each part, when that changes; at most every 250 ms, and every
+/// 5 s once more than 40 lines were written in a minute.
+fn watch_say(w: &WatchFrame, projected_map: bool, in_vehicle: bool) {
+    struct Said {
+        hash: u64,
+        at: u64,
+        minute: u64,
+        lines: u32,
+    }
+    static SAID: Mutex<Said> = Mutex::new(Said { hash: 0, at: 0, minute: 0, lines: 0 });
+    let mut hash: u64 = 14695981039346656037;
+    for v in w.parts.iter().map(|p| *p as u64).chain([projected_map as u64, in_vehicle as u64]) {
+        hash = (hash ^ v).wrapping_mul(1099511628211);
+    }
+    // SAFETY: a plain system call.
+    let now = unsafe { GetTickCount64() };
+    let mut s = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if s.hash == hash {
+        return;
+    }
+    if now.wrapping_sub(s.minute) >= 60000 {
+        s.minute = now;
+        s.lines = 0;
+    }
+    if now.wrapping_sub(s.at) < if s.lines > 40 { 5000 } else { 250 } {
+        return;
+    }
+    s.hash = hash;
+    s.at = now;
+    s.lines += 1;
+    // LOG-02 (r101): the watch's line only with the launcher's DEBUG
+    if !cvr_host::log::verbose() {
+        return;
+    }
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: a local.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    let parts: Vec<String> = WATCH_PARTS.iter().zip(w.parts).map(|(p, state)| format!("{} {}", p.1, state.words())).collect();
+    log!(
+        "[hud-panel] watch {:02}:{:02}:{:02}: on the watch's face: {}; in a vehicle {} (the map projected {})\n",
+        t.wHour,
+        t.wMinute,
+        t.wSecond,
+        parts.join(", "),
+        in_vehicle as i32,
+        projected_map as i32
+    );
+}
+
+mod asked {
+    use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+
+    pub const HIDE: u64 = 1;
+    pub const SHOW: u64 = 2;
+    const PLACES: usize = 512;
+    const PROBE: usize = 16;
+    pub const LOST_SHOW_MS: u64 = 300;
+    pub const PUT_BACK_EVERY_MS: u64 = 2000;
+    pub const PUT_BACK_MOST: u32 = 3;
+    /// One place: the slot widget, what the game last said of it ((ms << 2) | HIDE or SHOW), and whose it is (the
+    /// entry's name, the HUD root, the texture) since when, and how often it was put back.
+    pub struct Place {
+        widget: AtomicUsize,
+        said: AtomicU64,
+        entry: AtomicU64,
+        hud: AtomicUsize,
+        texture: AtomicUsize,
+        followed_ms: AtomicU64,
+        put_back_ms: AtomicU64,
+        put_back: AtomicU32,
+    }
+    #[allow(clippy::declare_interior_mutable_const)]
+    const EMPTY: Place = Place {
+        widget: AtomicUsize::new(0),
+        said: AtomicU64::new(0),
+        entry: AtomicU64::new(0),
+        hud: AtomicUsize::new(0),
+        texture: AtomicUsize::new(0),
+        followed_ms: AtomicU64::new(0),
+        put_back_ms: AtomicU64::new(0),
+        put_back: AtomicU32::new(0),
+    };
+    static TABLE: [Place; PLACES] = [EMPTY; PLACES];
+    fn home(widget: usize) -> usize {
+        let mut x = (widget as u64) >> 4;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51afd7ed558ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ceb9fe1a85ec53);
+        x ^= x >> 33;
+        (x % PLACES as u64) as usize
+    }
+    /// Whether a place may be followed here (a cheap look for the hook, before the probe).
+    pub fn near(widget: usize) -> bool {
+        TABLE[home(widget)].widget.load(Relaxed) != 0
+    }
+    /// The hook: what the game asked of a followed place.
+    pub fn said(widget: usize, show: bool, now_ms: u64) {
+        let mut i = home(widget);
+        for _ in 0..PROBE {
+            let held = TABLE[i].widget.load(Acquire);
+            if held == widget {
+                TABLE[i].said.store(now_ms << 2 | if show { SHOW } else { HIDE }, Relaxed);
+                return;
+            }
+            if held == 0 {
+                return;
+            }
+            i = (i + 1) % PLACES;
+        }
+    }
+    /// The walk: the place followed, made anew when its entry, HUD root or texture is another's.
+    pub fn follow(widget: usize, entry: u64, hud: usize, texture: usize, now_ms: u64) -> Option<&'static Place> {
+        if widget == 0 {
+            return None;
+        }
+        let mut i = home(widget);
+        for _ in 0..PROBE {
+            let p = &TABLE[i];
+            let held = p.widget.load(Acquire);
+            if held != 0 && held != widget {
+                i = (i + 1) % PLACES;
+                continue;
+            }
+            if held == 0 || p.entry.load(Relaxed) != entry || p.hud.load(Relaxed) != hud || p.texture.load(Relaxed) != texture {
+                p.entry.store(entry, Relaxed);
+                p.hud.store(hud, Relaxed);
+                p.texture.store(texture, Relaxed);
+                p.followed_ms.store(now_ms, Relaxed);
+                p.put_back_ms.store(0, Relaxed);
+                p.put_back.store(0, Relaxed);
+                p.said.store(0, Relaxed);
+                p.widget.store(widget, Release);
+            }
+            return Some(p);
+        }
+        None
+    }
+    /// A new HUD root: every place forgotten.
+    pub fn forget() {
+        for p in &TABLE {
+            p.widget.store(0, Relaxed);
+            p.said.store(0, Relaxed);
+        }
+    }
+    pub const fn show_was_lost(what: u64, said_ms: u64, followed_ms: u64, masked: bool, visible: bool, now_ms: u64) -> bool {
+        what == SHOW && !masked && !visible && said_ms > followed_ms && now_ms >= said_ms && now_ms - said_ms >= LOST_SHOW_MS
+    }
+    pub const fn may_put_back(put_back: u32, put_back_ms: u64, now_ms: u64) -> bool {
+        put_back < PUT_BACK_MOST && (put_back_ms == 0 || (now_ms >= put_back_ms && now_ms - put_back_ms >= PUT_BACK_EVERY_MS))
+    }
+    /// A hidden place's show lost: Some((how long ago it was asked, the how-manyth put back)), the put back counted.
+    pub fn lost(place: Option<&Place>, masked: bool, visible: bool, now_ms: u64) -> Option<(u64, u32)> {
+        let p = place?;
+        let said = p.said.load(Relaxed);
+        let (what, said_ms) = (said & 3, said >> 2);
+        if !show_was_lost(what, said_ms, p.followed_ms.load(Relaxed), masked, visible, now_ms) || !may_put_back(p.put_back.load(Relaxed), p.put_back_ms.load(Relaxed), now_ms) {
+            return None;
+        }
+        p.put_back_ms.store(now_ms, Relaxed);
+        Some((now_ms - said_ms, p.put_back.fetch_add(1, Relaxed) + 1))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn a_show_is_lost_only_when_nothing_else_explains_the_hidden_place() {
+            assert!(show_was_lost(SHOW, 1000, 500, false, false, 1300));
+            assert!(!show_was_lost(SHOW, 1000, 500, false, false, 1299), "not before 300 ms");
+            assert!(!show_was_lost(HIDE, 1000, 500, false, false, 5000), "the game hid it");
+            assert!(!show_was_lost(SHOW, 1000, 500, true, false, 5000), "a mask of ours holds it");
+            assert!(!show_was_lost(SHOW, 1000, 500, false, true, 5000), "it is shown");
+            assert!(!show_was_lost(SHOW, 400, 500, false, false, 5000), "asked before it was followed");
+            assert!(may_put_back(0, 0, 10) && may_put_back(2, 1000, 3000) && !may_put_back(2, 1000, 2999) && !may_put_back(3, 0, 10));
+        }
+        #[test]
+        fn the_table_follows_and_hears() {
+            let w = 0x7ff0_1234_5670usize;
+            assert!(!near(w));
+            let p = follow(w, 7, 1, 2, 100).unwrap();
+            assert!(near(w));
+            said(w, true, 200);
+            assert_eq!(lost(Some(p), false, false, 499), None);
+            assert_eq!(lost(Some(p), false, false, 500), Some((300, 1)));
+            assert_eq!(lost(Some(p), false, false, 600), None, "two seconds apart");
+            assert_eq!(lost(Some(p), false, false, 2500), Some((2300, 2)));
+            let again = follow(w, 7, 1, 3, 3000).unwrap();
+            assert_eq!(lost(Some(again), false, false, 9000), None, "another texture: a new place, nothing heard");
+            forget();
+            assert!(!near(w));
+        }
     }
 }

@@ -47,6 +47,8 @@ const BEHIND_GAP: f32 = 0.03;
 /// ...this long, asked as well
 const BEHIND_MS: u64 = 250;
 pub static mut far_since: [u64; 2] = [0; 2];
+/// MEL-21 (r82): the hands not put back because their weapon would be inside someone (for the script's line)
+pub static STEADY_REFUSED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut stuck_asked: [u64; 2] = [0; 2];
 static mut STUCK_TOLD_AT: [u64; 2] = [0; 2];
 
@@ -146,6 +148,10 @@ pub unsafe fn unstick(side: usize, to: &PxTransform, origin: &[f32; 3], holding:
     }
     if palm_in_loose(side, to) {
         return refuse("tracking's place is in a loose thing");
+    }
+    if super::melee::melee_meet_on[side] && cvr_settings::melee_force::corpse_steady_on() && super::melee::weapon_in_person_at(side, to, 0.0).is_some() {
+        STEADY_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return refuse("its melee weapon would be inside someone there (MEL-21)");
     }
     {
         // from 6 cm out of the shoulder: the shoulder is inside the player, and a wall V stands with its back to met the

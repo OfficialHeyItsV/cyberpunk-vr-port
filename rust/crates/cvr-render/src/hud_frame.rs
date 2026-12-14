@@ -100,7 +100,11 @@ fn v(p: xr::Vector3f) -> Vec3 {
 struct Shown {
     panel: Panel,
     canvas: Arc<CanvasFrame>,
+    /// The part of the canvas on the panel (u0, v0, u1, v1): all of it, but SCN-01c's cut.
+    uv: [f32; 4],
 }
+/// All of a canvas.
+const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// One frame's HUD.
 pub struct Plan {
     head: xr::Posef,
@@ -132,7 +136,8 @@ fn settings() -> place::Settings {
         interaction_fov: lc!(xrInteractionFov),
         fov: lc!(xrHudFov),
         distance: lc!(xrHudDistance),
-        interaction_anchor: read(&raw const CyberpunkVR_InteractionAnchor) != 0,
+        // HUD-01: the clean HUD always puts the prompt at its object's depth.
+        interaction_anchor: read(&raw const CyberpunkVR_InteractionAnchor) != 0 || cvr_settings::hud_layout::hud_clean() != 0,
         clearance: read(&raw const CyberpunkVR_HudClearance) != 0,
         clearance_grow: read(&raw const CyberpunkVR_HudClearanceGrow),
         clearance_hands: !cvr_xr::hud_natives::hud_preview() && read(&raw const CyberpunkVR_HudClearanceHands) != 0,
@@ -215,16 +220,28 @@ fn plan(head: &xr::Posef, finished: bool) -> Plan {
         let Some(panel) = panel.filter(Panel::drawable) else { continue };
         if channel == place::MAIN {
             main = Some(panel);
+            main_gaze(&frame, &panel); // HUD-01
         }
         if !canvas.empty && canvas.masked {
             if channel == place::MAIN {
                 out.main = true;
                 note_main(&out.head, &panel, placer, &canvas, &frame);
             }
-            out.shown.push(Shown { panel, canvas });
+            // SCN-01c: the scanner's pieces are placed in this panel's canvas units (reticle_ink_offset); the port's
+            // circle, when it is up, is cut out of the panel and drawn at the target.
+            if channel == place::SURVEILLANCE {
+                scan::publish_canvas(height as f32);
+                if let Some(crop) = reticle_crop(width, height) {
+                    scanner_with_circle(&mut out, &s, &frame, panel, canvas, crop, (width, height));
+                    continue;
+                }
+            }
+            out.shown.push(Shown { panel, canvas, uv: FULL });
         }
     }
     CyberpunkVR_VehicleMinimapProjected.store(projected_map, Relaxed);
+    drop(state);
+    hand_panels(&mut out, &frame, finished); // HUD-02, HUD-03, HUD-05
     out
 }
 /// The vehicle's map, where its picture belongs: the windshield's on the anchor the wheel publishes, the HUD's at its
@@ -257,7 +274,7 @@ fn map_panel(out: &mut Plan, frame: &place::Frame, canvas: Arc<CanvasFrame>, mai
     if !panel.drawable() || !canvas.masked {
         return false;
     }
-    out.shown.push(Shown { panel, canvas });
+    out.shown.push(Shown { panel, canvas, uv: FULL });
     projected
 }
 /// The main panel's read-out (CyberpunkVR_HudPoseDebug), with the runtime diagnostics on.
@@ -299,7 +316,8 @@ fn note_main(head: &xr::Posef, panel: &Panel, placer: &Placer, canvas: &CanvasFr
 /// afresh after it. `one_picture`: the game shows its own HUD in that picture, so its slots must not stay masked.
 pub fn pause(one_picture: bool) {
     let mut state = lock(&STATE);
-    for channel in 0..place::CHANNELS as u32 {
+    // r90: every channel, the hands' (HUD-02, HUD-05, HUD-03) included.
+    for channel in 0..hud_panel::CHANNELS as u32 {
         if one_picture || !switched_on(channel) {
             hud_panel::cvr_hud_panel_drop_consumer(channel);
         } else {
@@ -307,13 +325,271 @@ pub fn pause(one_picture: bool) {
         }
         state.placer.rest(channel);
     }
+    if let Some(o) = lock(&OURS).as_mut() {
+        o.rest();
+    }
     CyberpunkVR_VehicleMinimapProjected.store(0, Relaxed);
 }
 /// The headset still gets frames with their HUD in them while the game makes none (a hitch): the channels stay primed.
 pub fn alive() {
-    for channel in 0..place::CHANNELS as u32 {
+    for channel in 0..hud_panel::CHANNELS as u32 {
         hud_panel::consumer_alive(channel);
     }
+}
+
+// ---- ours on 0.2.7's panels (r90): HUD-01's gaze on the main panel, SCN-01c's scanner circle, and the hands'
+// channels -- HUD-02's ammo counter, HUD-05's phone, HUD-03's watch -- formerly OpenXR quads of cvr-xr's hud_quad.rs
+// (gone in 0.2.7), drawn into the frame now as 0.2.7 draws its own panels. Where they stand is cvr-xr's hud_hands and
+// hud_watch, as before.
+
+use cvr_camera::scanner_gaze as scan;
+use cvr_xr::hud_hands::{clean_gaze, on_hand, phone_place};
+use cvr_xr::hud_watch;
+
+extern "C" {
+    /// HUD-02: cvr-rig weapon_arm.rs: the weapon is drawn in the left hand (the counter by the gun goes there).
+    fn cvr_anim_weapon_in_left_hand() -> bool;
+    /// HUD-03: whether the watch's hand is on the gun (our fork's HudQuad.cpp): the two-handed hold, a gun out (class
+    /// 5 is a melee weapon).
+    static CyberpunkVR_TwoHandActive: i32;
+    static g_hasWeaponEquipped: bool;
+    static CyberpunkVR_WeaponClass: i32;
+}
+
+/// What our panels keep from frame to frame.
+struct Ours {
+    /// HUD-02: the ammo counter's wrist face shown last frame (on_hand::wrist_shown).
+    ammo_on_wrist: bool,
+    /// HUD-03, MAP-01: when the watch shows, and when its last change was logged (ms).
+    watch_reveal: hud_watch::Reveal,
+    watch_logged_ms: u64,
+    /// SCN-01c: the largest cut-out drawn so far (logged as it grows); frames the circle was shown since the last
+    /// report, and when that was.
+    reticle_side: u32,
+    reticle_frames: u64,
+    reticle_report_at: u64,
+}
+impl Ours {
+    fn new() -> Ours {
+        Ours { ammo_on_wrist: false, watch_reveal: hud_watch::Reveal::default(), watch_logged_ms: 0, reticle_side: 0, reticle_frames: 0, reticle_report_at: 0 }
+    }
+    /// A menu or a loading screen: the hands' panels start afresh.
+    fn rest(&mut self) {
+        self.ammo_on_wrist = false;
+        self.watch_reveal.reset();
+    }
+}
+static OURS: Mutex<Option<Ours>> = Mutex::new(None);
+
+fn panel_at(position: Vec3, orientation: Quat, width: f32, height: f32) -> Panel {
+    Panel { orientation, position, width, height, infinity: false }
+}
+fn hand_pose(side: i32) -> Option<cvr_xr::tracking::HeadPose> {
+    let mut hand = cvr_xr::tracking::HeadPose::EMPTY;
+    // SAFETY: a local pose.
+    unsafe { cvr_xr::tracking::cvr_xr_get_hand_pose(side, &mut hand) }.then_some(hand)
+}
+
+/// HUD-01: the clean HUD: where the eyes meet the main panel, so an element fades in when they rest on it (FOV-01's
+/// eye gaze while fresh, the head's otherwise).
+fn main_gaze(frame: &place::Frame, panel: &Panel) {
+    let gaze = if cvr_settings::hud_layout::hud_clean() != 0 { clean_gaze::view_direction() } else { None };
+    match gaze.and_then(|view| clean_gaze::on_panel(frame.position, frame.orientation, view, panel.position, panel.orientation, panel.width, panel.height)) {
+        Some((u, v)) => clean_gaze::publish(u, v, tick_ms()),
+        None => clean_gaze::clear(),
+    }
+}
+
+/// SCN-01c: the square to cut out of the scanner's canvas (crop_for): the game circle's measured half extent with a
+/// margin, or a fallback before the scanner HUD has measured it, at the canvas's design scale times the player's size.
+/// None with the key off, and none while the scanner is down: the same panel shows a camera's HUD (camera_hud) or a
+/// sniper nest's briefing then, which keep their middle.
+fn reticle_crop(canvas_w: u32, canvas_h: u32) -> Option<scan::Crop> {
+    let keys = cvr_settings::scanner_gaze::keys();
+    if keys.own_reticle == 0 || !scan::circle_up(tick_ms()) {
+        return None;
+    }
+    let measured = scan::reticle_extent();
+    let half = if measured > 40.0 && measured < 1500.0 { measured * 1.15 } else { 300.0 };
+    let size = keys.reticle_size.clamp(50, 200) as f32 / 100.0;
+    scan::crop_for(canvas_w, canvas_h, half, scan::canvas_design_scale(), size)
+}
+/// SCN-01c: THE PORT'S OWN SCANNER CIRCLE (formerly an OpenXR quad of its own, cut out of the scanner's window): the
+/// scanner's panel drawn round a hole where the game's circle is, at home in the middle of its canvas, and that square
+/// drawn on its own at the target, at its depth -- along its ray at its distance, the selected object's, else the last
+/// one; or, "off-target: follow gaze" without a ray of its own, at home. Placed from the head the picture is drawn for,
+/// so the circle stays on the target instead of swimming against it. Off-target and hidden: the hole alone.
+#[allow(clippy::too_many_arguments)]
+fn scanner_with_circle(out: &mut Plan, s: &place::Settings, frame: &place::Frame, panel: Panel, canvas: Arc<CanvasFrame>, c: scan::Crop, size: (u32, u32)) {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let cut = [c.x as f32 / w, c.y as f32 / h, (c.x + c.width) as f32 / w, (c.y + c.height) as f32 / h];
+    // The panel round the hole: above it, below it, left and right of it.
+    for [u0, v0, u1, v1] in [[0.0, 0.0, 1.0, cut[1]], [0.0, cut[3], 1.0, 1.0], [0.0, cut[1], cut[0], cut[3]], [cut[2], cut[1], 1.0, cut[3]]] {
+        if u1 > u0 && v1 > v0 {
+            out.shown.push(Shown { panel: panel.part([u0, v0, u1 - u0, v1 - v0]), canvas: canvas.clone(), uv: [u0, v0, u1, v1] });
+        }
+    }
+    let now = tick_ms();
+    let keys = cvr_settings::scanner_gaze::keys();
+    let (aim, distance) = scan::reticle_aim(now);
+    let mut guard = lock(&OURS);
+    let o = guard.get_or_insert_with(Ours::new);
+    if c.width.max(c.height) > o.reticle_side {
+        o.reticle_side = c.width.max(c.height);
+        cvr_host::log!("[scanner-reticle] own circle layer ready {}x{} (drawn into the frame, 0.2.7)\n", c.width, c.height);
+    }
+    if now.saturating_sub(o.reticle_report_at) >= 60_000 {
+        if o.reticle_report_at != 0 && o.reticle_frames != 0 {
+            cvr_host::vlog!("[scanner-reticle] own circle: {} frames shown in the last minute; cut {}x{}\n", o.reticle_frames, c.width, c.height);
+        }
+        (o.reticle_report_at, o.reticle_frames) = (now, 0);
+    }
+    if aim.is_none() && keys.reticle_idle == 0 {
+        return;
+    }
+    let ray = aim.unwrap_or(scan::GazeTangents { x: 0.0, y: frame.gaze_y });
+    let fov = s.fov.clamp(30.0, 120.0);
+    let Some(p) = scan::place(frame.position, frame.orientation, ray.x, ray.y, distance, c.width as f32, c.height as f32, h, fov) else {
+        return;
+    };
+    let circle = panel_at(p.position, p.orientation, p.width, p.height);
+    if circle.drawable() {
+        out.shown.push(Shown { panel: circle, canvas, uv: cut });
+        o.reticle_frames += 1;
+    }
+}
+
+/// HUD-02, HUD-03, HUD-05: the hands' panels, over the others (in the old layers' order: the ammo counter, the watch,
+/// the phone). One panel each at its real depth, none while it has nothing to show; the channel stays ready all the
+/// while, so the game's own slots stay hidden. Off (the HUD's panels off; the ammo counter in the HUD; the phone where
+/// the game shows it): the channel is dropped and the game's slots come back.
+fn hand_panels(out: &mut Plan, frame: &place::Frame, finished: bool) {
+    let mut guard = lock(&OURS);
+    let o = guard.get_or_insert_with(Ours::new);
+    for channel in [hud_panel::AMMO, hud_panel::WATCH, hud_panel::PHONE] {
+        let off = !switched_on(channel)
+            || (channel == hud_panel::AMMO && cvr_settings::hud_layout::ammo_place() == 0)
+            || (channel == hud_panel::PHONE && cvr_settings::hud_layout::phone_hand() == 0);
+        if off {
+            hud_panel::cvr_hud_panel_drop_consumer(channel);
+            if channel == hud_panel::AMMO {
+                o.ammo_on_wrist = false;
+            }
+            continue;
+        }
+        let Some(canvas) = hud_panel::latest(channel, finished) else {
+            hud_panel::cvr_hud_panel_set_consumer_ready(false, channel);
+            continue;
+        };
+        hud_panel::cvr_hud_panel_set_consumer_ready(true, channel);
+        if canvas.empty {
+            continue;
+        }
+        let (width, height) = canvas_size(&canvas);
+        if !canvas.masked || width == 0 || height == 0 {
+            match channel {
+                hud_panel::AMMO => o.ammo_on_wrist = false,
+                hud_panel::WATCH => o.watch_reveal.reset(),
+                _ => {}
+            }
+            continue;
+        }
+        let aspect = width as f32 / height as f32;
+        let placed = match channel {
+            hud_panel::AMMO => ammo_panel(o, frame, aspect),
+            hud_panel::WATCH => watch_panel(o, frame, aspect),
+            _ => phone_panel(frame, aspect),
+        };
+        if let Some(panel) = placed.filter(Panel::drawable) {
+            out.shown.push(Shown { panel, canvas, uv: FULL });
+        }
+    }
+}
+/// HUD-02: the ammo counter. On the right wrist: flush on the back of the wrist (on the skin, as the left forearm's
+/// readout is) while that side faces the eyes; by the gun: our old counter above the weapon hand, turned to the eyes
+/// (the HUD natives show it only down the sights).
+fn ammo_panel(o: &mut Ours, frame: &place::Frame, aspect: f32) -> Option<Panel> {
+    let wrist = cvr_settings::hud_layout::ammo_place() == 1;
+    // SAFETY: cvr-rig's own export.
+    let side = if wrist || !unsafe { cvr_anim_weapon_in_left_hand() } { 1 } else { 0 };
+    let Some(hand) = hand_pose(side) else {
+        o.ammo_on_wrist = false;
+        return None;
+    };
+    let at = Vec3 { x: hand.pos[0], y: hand.pos[1], z: hand.pos[2] };
+    let placed = if wrist {
+        let grip = Quat { x: hand.ori[0], y: hand.ori[1], z: hand.ori[2], w: hand.ori[3] };
+        let p = on_hand::on_wrist(frame.position, frame.orientation, at, grip, false, true, on_hand::WRIST_AMMO_WIDTH, aspect);
+        o.ammo_on_wrist = p.valid && on_hand::wrist_shown(o.ammo_on_wrist, p.facing);
+        if !o.ammo_on_wrist {
+            return None;
+        }
+        p
+    } else {
+        on_hand::by_the_gun(frame.position, frame.orientation, at, aspect)
+    };
+    placed.valid.then(|| panel_at(placed.position, placed.orientation, placed.width, placed.height))
+}
+/// HUD-03, MAP-01: THE WATCH (our fork's HudQuad.cpp, Channel::Watch): above the free hand while its wrist is raised,
+/// turned to the face and the palm rolled up 45 degrees (closed under 35), or while the eyes rest on it (FOV-01's eye
+/// gaze while fresh, the head's otherwise, as HUD-01's reveal); none on a hand that is on the gun.
+fn watch_panel(o: &mut Ours, frame: &place::Frame, aspect: f32) -> Option<Panel> {
+    // The free hand: the left, or the right while the gun is in the left.
+    // SAFETY: cvr-rig's own export.
+    let side = if unsafe { cvr_anim_weapon_in_left_hand() } { 1 } else { 0 };
+    let Some(hand) = hand_pose(side) else {
+        o.watch_reveal.reset();
+        return None;
+    };
+    let apart = hand_pose(1 - side).map_or(-1.0, |gun_hand| {
+        let d = [gun_hand.pos[0] - hand.pos[0], gun_hand.pos[1] - hand.pos[1], gun_hand.pos[2] - hand.pos[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    });
+    let two_hand = read(&raw const CyberpunkVR_TwoHandActive) != 0;
+    let gun_out = read(&raw const g_hasWeaponEquipped) && read(&raw const CyberpunkVR_WeaponClass) != 5;
+    let shared = cvr_xr::switches::SWITCHES.shared_hands.load(Relaxed);
+    // SAFETY: the present's 256-float block; its grip slots, the right hand's 49 and the left's 155.
+    let grip_closed = !shared.is_null() && unsafe { *shared.add(if side == 1 { 49 } else { 155 }) } > 0.5;
+    if hud_watch::on_the_gun(two_hand, gun_out, grip_closed, apart) {
+        o.watch_reveal.reset();
+        return None;
+    }
+    let at = Vec3 { x: hand.pos[0], y: hand.pos[1], z: hand.pos[2] };
+    let grip = Quat { x: hand.ori[0], y: hand.ori[1], z: hand.ori[2], w: hand.ori[3] };
+    let p = hud_watch::above(frame.position, frame.orientation, at, grip, side == 0, clean_gaze::view_direction(), aspect);
+    if !p.valid {
+        o.watch_reveal.reset();
+        return None;
+    }
+    let now = tick_ms();
+    let was = o.watch_reveal.shown();
+    let (shown, scale) = o.watch_reveal.step(p.facing, p.in_view, p.gaze_on, now, p.palm_up);
+    if shown != was && now.wrapping_sub(o.watch_logged_ms) >= 500 {
+        o.watch_logged_ms = now;
+        cvr_host::vlog!( // LOG-02 (r101): only with the launcher's DEBUG
+            "[hud-quad] watch {}: the palm rolled up {:.0} degrees (it opens from 45 and closes under 35), the wrist facing {:.2}, in view {:.2}, looked at {}\n",
+            if shown { "shown" } else { "hidden" },
+            p.palm_up,
+            p.facing,
+            p.in_view,
+            p.gaze_on
+        );
+    }
+    shown.then(|| panel_at(p.position, p.orientation, p.width * scale, p.height * scale))
+}
+/// HUD-05: the phone (our fork's HudQuad.cpp Channel::Phone): its screens in the right hand (phone_place::in_hand), in
+/// front of the eyes while that hand is not tracked (phone_place::in_front). A list of the game's (the car list, the
+/// radio list) is as high as what it holds; the phone's own screens are the phone's height.
+fn phone_panel(frame: &place::Frame, aspect: f32) -> Option<Panel> {
+    let list = phone_place::hand_list_height();
+    let placed = match hand_pose(1) {
+        Some(hand) => {
+            let at = Vec3 { x: hand.pos[0], y: hand.pos[1], z: hand.pos[2] };
+            phone_place::in_hand(frame.position, frame.orientation, at, aspect, if list > 0.0 { list } else { phone_place::HAND_HEIGHT })
+        }
+        None => phone_place::in_front(frame.position, frame.orientation, aspect),
+    };
+    placed.valid.then(|| panel_at(placed.position, placed.orientation, placed.width, placed.height))
 }
 
 // ---- the panels drawn
@@ -351,7 +627,7 @@ fn draw(quads: &mut SpaceQuads, device: &ID3D12Device, list: &ID3D12GraphicsComm
             },
             width: panel.width,
             height: panel.height,
-            uv: [0.0, 0.0, 1.0, 1.0],
+            uv: shown.uv,
         };
         quads.draw(
             Some(device),
@@ -654,7 +930,7 @@ impl XrPlan {
 /// The manager's shutdown (its GPU work drained): the channels let go, nothing drawn until the next Present locates.
 pub fn shutdown() {
     *lock(&LOCATED) = None;
-    for channel in 0..place::CHANNELS as u32 {
+    for channel in 0..hud_panel::CHANNELS as u32 {
         hud_panel::cvr_hud_panel_drop_consumer(channel);
     }
     lock(&HELD).1.clear();

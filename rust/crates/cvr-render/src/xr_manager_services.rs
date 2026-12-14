@@ -35,7 +35,8 @@ pub extern "C" fn cvr_cpp_xr_bake_camera_offset() {
 /// The game's device and queue.
 #[no_mangle]
 pub unsafe extern "C" fn cvr_cpp_xr_hud_capture(device: *mut c_void, queue: *mut c_void) {
-    for channel in 0..6u32 {
+    // HUD-02: every channel, Ammo too (it was 0..6).
+    for channel in 0..cvr_gpu::hud_panel::CHANNELS as u32 {
         // SAFETY: the game's device and queue; the live controls block, alive for the process.
         unsafe {
             if channel == 0 {

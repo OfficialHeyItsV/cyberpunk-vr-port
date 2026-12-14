@@ -1177,6 +1177,29 @@ impl Blit {
         blur_axis: i32,
         black_point: f32,
     ) -> bool {
+        self.record_overlay_clipped(list, src, dst, mode, pixel_exact, offset, size, tint, source_mip, target_mip, blur_axis, black_point, None)
+    }
+
+    /// HUD-03: record_overlay with `clip` (x, y, width, height on the target) cut out of the scissor, as our fork's
+    /// RecordOverlay took it for the watch's buttons column (each button of the window drawn by itself); a clip with
+    /// no area left draws nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_overlay_clipped(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        src: &ID3D12Resource,
+        dst: &ID3D12Resource,
+        mode: i32,
+        pixel_exact: bool,
+        offset: [f32; 2],
+        size: [f32; 2],
+        tint: Option<[f32; 4]>,
+        source_mip: u32,
+        target_mip: u32,
+        blur_axis: i32,
+        black_point: f32,
+        clip: Option<[f32; 4]>,
+    ) -> bool {
         let mut s = self.lock();
         let Some(st) = s.as_mut() else { return false };
         let pso = match mode {
@@ -1222,6 +1245,22 @@ impl Blit {
                 top: 0,
                 right: mip_extent(dd.Width, target_mip) as i32,
                 bottom: mip_extent(dd.Height as u64, target_mip) as i32,
+            };
+            // HUD-03: the clip, within the target.
+            let scissor = match clip {
+                Some(c) if c[2] > 0.0 && c[3] > 0.0 => {
+                    let cut = RECT {
+                        left: scissor.left.max(c[0].floor() as i32),
+                        top: scissor.top.max(c[1].floor() as i32),
+                        right: scissor.right.min((c[0] + c[2]).ceil() as i32),
+                        bottom: scissor.bottom.min((c[1] + c[3]).ceil() as i32),
+                    };
+                    if cut.right <= cut.left || cut.bottom <= cut.top {
+                        return true;
+                    }
+                    cut
+                }
+                _ => scissor,
             };
             list.RSSetViewports(&[vp]);
             list.RSSetScissorRects(&[scissor]);

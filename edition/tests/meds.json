@@ -1,0 +1,384 @@
+[
+ {
+  "id": 217,
+  "idx": 234,
+  "key": "inhaler_1_royce_blacklace",
+  "slug": "rx_inhaler_1_royce_blacklace",
+  "names": [
+   "Black Lace"
+  ],
+  "records": [
+   "Items.BlackLaceV0",
+   "Items.BlackLaceV1"
+  ],
+  "ids": [
+   "0x11eaa5927e",
+   "0x119da2a2e8"
+  ],
+  "atlas": "item_icons21",
+  "box": [
+   111,
+   329,
+   216,
+   489
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 218,
+  "idx": 235,
+  "key": "ol_donkey",
+  "slug": "rx_ol_donkey",
+  "names": [
+   "Ol' Donkey"
+  ],
+  "records": [
+   "Items.Blackmarket_CarryCapacityBooster"
+  ],
+  "ids": [
+   "0x26a3f3d7b5"
+  ],
+  "atlas": "item_icons20",
+  "box": [
+   580,
+   1805,
+   690,
+   1965
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 219,
+  "idx": 236,
+  "key": "asskick",
+  "slug": "rx_asskick",
+  "names": [
+   "AssKick"
+  ],
+  "records": [
+   "Items.Blackmarket_HealthBooster"
+  ],
+  "ids": [
+   "0x1fa92fdca9"
+  ],
+  "atlas": "item_icons1",
+  "box": [
+   1255,
+   322,
+   1305,
+   482
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 220,
+  "idx": 237,
+  "key": "oxygen_booster",
+  "slug": "rx_oxygen_booster",
+  "names": [
+   "Oxy Booster"
+  ],
+  "records": [
+   "Items.OxyBooster"
+  ],
+  "ids": [
+   "0x107f736e1b"
+  ],
+  "atlas": "item_icons18",
+  "box": [
+   929,
+   821,
+   1056,
+   981
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 221,
+  "idx": 238,
+  "key": "ram_nugs",
+  "slug": "rx_ram_nugs",
+  "names": [
+   "RAM Nugs"
+  ],
+  "records": [
+   "Items.Blackmarket_MemoryBooster"
+  ],
+  "ids": [
+   "0x1f96260e41"
+  ],
+  "atlas": "item_icons13",
+  "box": [
+   302,
+   329,
+   448,
+   489
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 222,
+  "idx": 239,
+  "key": "stamina_tube",
+  "slug": "rx_stamina_tube",
+  "names": [
+   "Jellytricity"
+  ],
+  "records": [
+   "Items.Blackmarket_StaminaBooster"
+  ],
+  "ids": [
+   "0x201a462dc3"
+  ],
+  "atlas": "item_icons9",
+  "box": [
+   670,
+   1816,
+   714,
+   1965
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 223,
+  "idx": 240,
+  "key": "carry_capacity_booster",
+  "slug": "rx_carry_capacity_booster",
+  "names": [
+   "Capacity Booster"
+  ],
+  "records": [
+   "Items.CarryCapacityBooster"
+  ],
+  "ids": [
+   "0x1a9710018f"
+  ],
+  "atlas": "item_icons11",
+  "box": [
+   1805,
+   1518,
+   1910,
+   1675
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 224,
+  "idx": 241,
+  "key": "memory_booster",
+  "slug": "rx_memory_booster",
+  "names": [
+   "RAM Jolt"
+  ],
+  "records": [
+   "Items.MemoryBooster"
+  ],
+  "ids": [
+   "0x130c0c64ad"
+  ],
+  "atlas": "item_icons13",
+  "box": [
+   600,
+   1477,
+   698,
+   1634
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 225,
+  "idx": 242,
+  "key": "stamina_booster",
+  "slug": "rx_stamina_booster",
+  "names": [
+   "Stamina Booster"
+  ],
+  "records": [
+   "Items.StaminaBooster"
+  ],
+  "ids": [
+   "0x14b360a9fa"
+  ],
+  "atlas": "item_icons14",
+  "box": [
+   853,
+   1485,
+   959,
+   1622
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ },
+ {
+  "id": 226,
+  "idx": 243,
+  "key": "health_booster",
+  "slug": "rx_health_booster",
+  "names": [
+   "Health Booster"
+  ],
+  "records": [
+   "Items.HealthBooster"
+  ],
+  "ids": [
+   "0x133305b645"
+  ],
+  "atlas": "item_icons11",
+  "box": [
+   153,
+   1182,
+   313,
+   1291
+  ],
+  "frame": "pouch",
+  "kind": "medication",
+  "box3": [
+   [
+    -0.05,
+    -0.04,
+    0
+   ],
+   [
+    0.05,
+    0.04,
+    0.15
+   ]
+  ],
+  "look": "default",
+  "mode": "P"
+ }
+]

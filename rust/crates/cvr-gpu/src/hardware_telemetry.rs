@@ -6,10 +6,13 @@
 //! the process's working set and commit, the GPU's process budget (IDXGIAdapter3::QueryVideoMemoryInfo) and its load,
 //! memory and temperature through NVML (NVIDIA) or ADL (AMD). The vendor device is matched at the adapter's PCI
 //! address (D3DKMT); when that lookup fails a unique vendor device is still unambiguous, but an arbitrary one of
-//! several is never taken.
+//! several is never taken. Every NVML call is made inside the SEH adapter (cvr_engine::code::guarded_call4x): when one
+//! faults, as nvml.dll did two seconds after the driver reset the GPU (Dec 4 2026, 5:08 PM), the monitor keeps running
+//! without NVML for the rest of the session and calls it never again, not even to shut it down (GPU-01).
 #![allow(unsafe_op_in_unsafe_fn)]
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use cvr_engine::code::guarded_call4x;
 use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -245,6 +248,28 @@ struct AdapterAddress {
 }
 /// KMTQAITYPE_ADAPTERADDRESS.
 const ADAPTER_ADDRESS: u32 = 6;
+/// An NVML call faulted (GPU-01): nvml.dll is not loaded or called again in this process, its state after the fault
+/// unknown.
+static NVML_FAULTED: AtomicBool = AtomicBool::new(false);
+/// `f(args)` inside the SEH adapter: NVML's status (0 = success), or `None` when `f` is absent, NVML faulted before or
+/// this call faulted (then one line in the port's log, and never another call).
+///
+/// # Safety
+/// `f` is an NVML function of up to four integer or pointer arguments, and the arguments what it expects.
+unsafe fn nvml_call(f: Option<usize>, args: [u64; 4]) -> Option<i32> {
+    if NVML_FAULTED.load(Acquire) {
+        return None;
+    }
+    match guarded_call4x(f?, args) {
+        Some((status, _)) => Some(status as u32 as i32),
+        None => {
+            if !NVML_FAULTED.swap(true, AcqRel) {
+                cvr_host::log!("[telemetry] NVML faulted inside nvml.dll (the GPU driver reset?): the overlay's NVIDIA load, memory and temperature are off until the game restarts; nothing else changes (GPU-01, from Rust)\n");
+            }
+            None
+        }
+    }
+}
 /// Query an adapter's PCI bus/device/function from its DXGI LUID via D3DKMT.
 unsafe fn pci_address(luid: LUID) -> Option<AdapterAddress> {
     let gdi = GetModuleHandleW(wide("gdi32.dll").as_ptr());
@@ -515,7 +540,7 @@ impl Nvml {
             memory: None,
             temperature: None,
         };
-        if module.is_null() {
+        if module.is_null() || NVML_FAULTED.load(Acquire) {
             return n;
         }
         let init: Option<unsafe extern "C" fn() -> i32> = symbol(module, c"nvmlInit_v2");
@@ -526,7 +551,7 @@ impl Nvml {
         n.usage = symbol(module, c"nvmlDeviceGetUtilizationRates");
         n.memory = symbol(module, c"nvmlDeviceGetMemoryInfo");
         n.temperature = symbol(module, c"nvmlDeviceGetTemperature");
-        n.initialized = init.is_some_and(|init| init() == 0);
+        n.initialized = nvml_call(init.map(|f| f as usize), [0; 4]) == Some(0);
         n
     }
     unsafe fn select(&self, luid: LUID) -> NvDevice {
@@ -539,15 +564,19 @@ impl Nvml {
                 address.bus, address.device, address.function
             );
             let mut selected: NvDevice = core::ptr::null_mut();
-            if by_pci(pci.as_ptr().cast(), &mut selected) == 0 {
+            let args = [pci.as_ptr() as u64, &mut selected as *mut NvDevice as u64, 0, 0];
+            if nvml_call(Some(by_pci as usize), args) == Some(0) {
                 return selected;
             }
         }
         // A unique NVIDIA device is unambiguous; never an arbitrary GPU of several.
-        let (mut n, mut selected) = (0u32, core::ptr::null_mut());
+        let (mut n, mut selected): (u32, NvDevice) = (0, core::ptr::null_mut());
         match (self.count, self.by_index) {
             (Some(count), Some(by_index))
-                if count(&mut n) == 0 && n == 1 && by_index(0, &mut selected) == 0 =>
+                if nvml_call(Some(count as usize), [&mut n as *mut u32 as u64, 0, 0, 0]) == Some(0)
+                    && n == 1
+                    && nvml_call(Some(by_index as usize), [0, &mut selected as *mut NvDevice as u64, 0, 0])
+                        == Some(0) =>
             {
                 selected
             }
@@ -557,14 +586,16 @@ impl Nvml {
 }
 impl Drop for Nvml {
     fn drop(&mut self) {
+        // After a fault (GPU-01) NVML is neither shut down nor unloaded: its state is unknown, and the module stays.
+        if NVML_FAULTED.load(Acquire) {
+            return;
+        }
         // SAFETY: the library this loaded.
         unsafe {
             if self.initialized {
-                if let Some(shutdown) = self.shutdown {
-                    shutdown();
-                }
+                let _ = nvml_call(self.shutdown.map(|f| f as usize), [0; 4]);
             }
-            if !self.module.is_null() {
+            if !self.module.is_null() && !NVML_FAULTED.load(Acquire) {
                 FreeLibrary(self.module);
             }
         }
@@ -734,26 +765,22 @@ impl Sampler {
                 out.gpu_process_budget = video.Budget;
             }
         }
-        if !self.nv.is_null() {
+        if !self.nv.is_null() && !NVML_FAULTED.load(Acquire) {
             let (mut usage, mut memory, mut temperature) =
                 (NvUsage::default(), NvMemory::default(), 0u32);
-            if self.nvml.usage.is_some_and(|f| f(self.nv, &mut usage) == 0) {
+            let nv = self.nv as u64;
+            let usage_args = [nv, &mut usage as *mut NvUsage as u64, 0, 0];
+            if nvml_call(self.nvml.usage.map(|f| f as usize), usage_args) == Some(0) {
                 out.gpu_usage = usage.gpu as f64;
             }
-            if self
-                .nvml
-                .memory
-                .is_some_and(|f| f(self.nv, &mut memory) == 0)
-            {
+            let memory_args = [nv, &mut memory as *mut NvMemory as u64, 0, 0];
+            if nvml_call(self.nvml.memory.map(|f| f as usize), memory_args) == Some(0) {
                 out.gpu_memory_valid = true;
                 out.gpu_memory_used = memory.used;
                 out.gpu_memory_total = memory.total;
             }
-            if self
-                .nvml
-                .temperature
-                .is_some_and(|f| f(self.nv, 0, &mut temperature) == 0)
-            {
+            let temperature_args = [nv, 0, &mut temperature as *mut u32 as u64, 0];
+            if nvml_call(self.nvml.temperature.map(|f| f as usize), temperature_args) == Some(0) {
                 out.gpu_temperature = temperature as f64;
             }
         } else if self.amd_adapter >= 0 {

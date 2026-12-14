@@ -1,0 +1,608 @@
+{
+ "w_handgun__arasaka_kenshin": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0545,
+    "z": -0.0143
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_02",
+    "y": 0.0545,
+    "z": -0.0143
+   }
+  ]
+ },
+ "w_handgun__arasaka_tamayura": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.06,
+    "z": -0.0173
+   }
+  ]
+ },
+ "w_handgun__arasaka_yukimura": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0545,
+    "z": -0.0168
+   }
+  ]
+ },
+ "w_handgun__budget_slaughtomatic": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.056,
+    "z": -0.0158
+   }
+  ]
+ },
+ "w_handgun__constitutional_liberty": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0595,
+    "z": -0.0163
+   }
+  ]
+ },
+ "w_handgun__constitutional_unity": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0595,
+    "z": -0.0163
+   }
+  ]
+ },
+ "w_handgun__kangtao_chao": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.05,
+    "z": -0.0158
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_02",
+    "y": 0.0505,
+    "z": -0.0143
+   }
+  ]
+ },
+ "w_handgun__krausser_grit": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.056,
+    "z": -0.0158
+   }
+  ]
+ },
+ "w_handgun__malorian_silverhand": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.055,
+    "z": -0.0108
+   }
+  ]
+ },
+ "w_handgun__militech_lexington": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0565,
+    "z": -0.0178
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_01_dying_night",
+    "y": 0.0565,
+    "z": -0.0178
+   }
+  ]
+ },
+ "w_handgun__militech_omaha": {
+  "bodies": [
+   {
+    "how": "by eye on the model",
+    "mesh": "base1_01",
+    "y": 0.0535,
+    "z": -0.0185
+   }
+  ]
+ },
+ "w_handgun__militech_ticon": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0555,
+    "z": -0.0183
+   }
+  ]
+ },
+ "w_handgun__tsunami_kappa": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.053,
+    "z": -0.0103
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_01_skin_01",
+    "y": 0.055,
+    "z": -0.0093
+   }
+  ]
+ },
+ "w_handgun__tsunami_nue": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.06,
+    "z": -0.0203
+   }
+  ]
+ },
+ "w_lmg__constitutional_defender": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0565,
+    "z": -0.0223
+   }
+  ]
+ },
+ "w_lmg__midnight_ma70hb": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.056,
+    "z": -0.0203
+   }
+  ]
+ },
+ "w_revolver__darra_nova": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.044,
+    "z": -0.0318
+   }
+  ]
+ },
+ "w_revolver__darra_quasar": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01_stock_01",
+    "y": 0.047,
+    "z": -0.0343
+   }
+  ]
+ },
+ "w_revolver__malorian_overture": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.047,
+    "z": -0.0443
+   }
+  ]
+ },
+ "w_revolver__militech_crusher": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0465,
+    "z": -0.0433
+   }
+  ]
+ },
+ "w_revolver__techtronika_burya": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.049,
+    "z": -0.0118
+   }
+  ]
+ },
+ "w_revolver__techtronika_metel": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.071,
+    "z": -0.0267
+   }
+  ]
+ },
+ "w_rifle_assault__arasaka_masamune": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.056,
+    "z": -0.0158
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_02",
+    "y": 0.0565,
+    "z": -0.0203
+   }
+  ]
+ },
+ "w_rifle_assault__darra_umbra": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.0545,
+    "z": -0.0188
+   }
+  ]
+ },
+ "w_rifle_assault__militech_ajax": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.041,
+    "z": -0.0378
+   }
+  ]
+ },
+ "w_rifle_assault__nokota_copperhead": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.056,
+    "z": -0.0118
+   }
+  ]
+ },
+ "w_rifle_assault__nokota_sidewinder": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.056,
+    "z": -0.0118
+   }
+  ]
+ },
+ "w_rifle_assault__tsunami_kyubi": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0415,
+    "z": -0.0383
+   }
+  ]
+ },
+ "w_rifle_precision__midnight_sor22": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01_stock_01",
+    "y": 0.059,
+    "z": -0.0213
+   }
+  ]
+ },
+ "w_rifle_precision__militech_achilles": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.0535,
+    "z": -0.0148
+   }
+  ]
+ },
+ "w_rifle_precision__rostovic_kolac": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.064,
+    "z": -0.0163
+   }
+  ]
+ },
+ "w_rifle_precision__techtronika_pozhar": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.059,
+    "z": -0.0193
+   }
+  ]
+ },
+ "w_rifle_sniper__nokota_osprey": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0555,
+    "z": 0.0002
+   }
+  ]
+ },
+ "w_rifle_sniper__techtronika_grad": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0455,
+    "z": -0.0168
+   }
+  ]
+ },
+ "w_rifle_sniper__tsunami_ashura": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.065,
+    "z": -0.0173
+   }
+  ]
+ },
+ "w_rifle_sniper__tsunami_nekomata": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.065,
+    "z": -0.0173
+   }
+  ]
+ },
+ "w_rifle_sniper__tsunami_rasetsu": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.059,
+    "z": -0.0158
+   }
+  ]
+ },
+ "w_shotgun__budget_carnage": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.046,
+    "z": -0.0153
+   }
+  ]
+ },
+ "w_shotgun__constitutional_tactician": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.051,
+    "z": -0.0213
+   }
+  ]
+ },
+ "w_shotgun_dual__rostovic_igla": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.073,
+    "z": -0.0133
+   }
+  ]
+ },
+ "w_shotgun_dual__rostovic_palica": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.073,
+    "z": -0.0133
+   }
+  ]
+ },
+ "w_shotgun_dual__rostovic_satara": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.073,
+    "z": -0.0133
+   }
+  ]
+ },
+ "w_shotgun_dual__rostovic_testera": {
+  "bodies": [
+   {
+    "how": "by eye on the model",
+    "mesh": "base1_01",
+    "y": 0.0575,
+    "z": -0.014
+   }
+  ]
+ },
+ "w_smg__arasaka_shingen": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.059,
+    "z": -0.0118
+   }
+  ]
+ },
+ "w_smg__budget_guillotine": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.064,
+    "z": -0.0257
+   }
+  ]
+ },
+ "w_smg__darra_pulsar": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.058,
+    "z": -0.0247
+   }
+  ]
+ },
+ "w_smg__krausser_warden": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.057,
+    "z": -0.0108
+   }
+  ]
+ },
+ "w_smg__lerus_teaseher": {
+  "bodies": [],
+  "none": true
+ },
+ "w_smg__midnight_borg": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0295,
+    "z": -0.0178
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_01_legendary",
+    "y": 0.0295,
+    "z": -0.0178
+   }
+  ]
+ },
+ "w_smg__militech_saratoga": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.064,
+    "z": -0.0262
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_02",
+    "y": 0.064,
+    "z": -0.0252
+   }
+  ]
+ },
+ "w_smg__senkoh_lx": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.0595,
+    "z": -0.0198
+   },
+   {
+    "how": "measured",
+    "mesh": "base1_02",
+    "y": 0.0595,
+    "z": -0.0198
+   }
+  ]
+ },
+ "w_special__kangtao_dian": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.0545,
+    "z": -0.0173
+   }
+  ]
+ },
+ "w_special__kangtao_zhuo": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.068,
+    "z": -0.0113
+   }
+  ]
+ },
+ "w_special__krausser_authority": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.054,
+    "z": 0.0032
+   }
+  ]
+ },
+ "w_special__militech_hercules": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "base1_01",
+    "y": 0.051,
+    "z": -0.0063
+   }
+  ]
+ },
+ "w_special__militech_hmg": {
+  "bodies": [
+   {
+    "how": "measured",
+    "mesh": "rcv1_01",
+    "y": 0.046,
+    "z": -0.0188
+   }
+  ]
+ },
+ "w_special__techtronika_uragan": {
+  "bodies": [],
+  "none": true
+ }
+}

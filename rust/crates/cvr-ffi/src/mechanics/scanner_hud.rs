@@ -559,6 +559,8 @@ pub(super) fn tick(dt: f64) {
         apply_all();
     }
     self_test(dt);
+    // SCN-01c: the scanner circle (its pieces, their extent and offset).
+    reticle_tick();
 }
 
 /// A development check (CVR_SCAN_TEST, inherited by the game from the probe session): 45 s into the loaded save the
@@ -599,4 +601,149 @@ fn self_test(dt: f64) {
     apply_all();
     say("Scanner self-test");
     log!("[scanner-hud] self-test done (from Rust)\n");
+}
+
+// ---------------------------------------------------------------- SCN-01c: the scanner circle
+// (formerly the script's VRPortScannerReticleTick, VRPortCollectReticle and VRPortReticleHalfExtent, which
+// CyberpunkVRPort_Stereo/modules/scanner_gaze.lua called every frame, with the natives they called,
+// VRScannerReticleExtent and VRScannerReticleOffset; the circle itself is cvr_camera::scanner_gaze's.) THE SQUARE AND THE
+// PROGRESS RING MOVE, NOT THE SCANNER ROOT: the HUD draws the scanner in its own head-locked window, cropped round the
+// root's scanner_overlay and re-centred on it every frame (hud_natives.rs, ROOT_SCANNER), so a moved root would only move
+// the crop with it. The reticle pieces are the root's own children beside the overlay: moving them moves the circle
+// inside the window. Their authored places are remembered once and the offset (in the root's design units) is added to
+// them; with no offset they go back. With the port's own circle (xr_scanner_own_reticle, the default) they stay home and
+// only their extent is measured: the HUD quad cuts the square that holds them out of the window and shows it at the
+// target (cvr-xr hud_quad.rs).
+use cvr_camera::scanner_gaze as scan;
+const RETICLE_PARTS: [&str; 7] = ["crossDot", "crossLine", "crossCircle", "outerCircle", "innercircle", "loadingBar", "scanner_busy"];
+/// The circles only (the cross line may run wide): the square the port cuts out must hold them.
+const RETICLE_CIRCLES: [&str; 4] = ["outerCircle", "crossCircle", "innercircle", "loadingBar"];
+/// What the tick did, logged on change (the script's return value, the Lua's STATUS).
+const RETICLE_STATUS: [&str; 5] =
+    ["no scanner root yet", "scanner root found, reticle pieces NOT found", "reticle put back", "reticle following the ray", "reticle at home"];
+/// With no pieces found the root is searched again at most this often (a search walks the whole scanner HUD).
+const RETICLE_SEARCH_MS: u64 = 1000;
+#[allow(non_upper_case_globals)]
+extern "C" {
+    /// The HUD root's size (cvr-render used_moved_exports_rest.rs, written by hud_natives.rs each frame).
+    static mut CyberpunkVR_HudRootWidth: f32;
+    static mut CyberpunkVR_HudRootHeight: f32;
+}
+#[derive(Default)]
+struct Reticle {
+    /// The pieces under the scanner frame's root: each with its authored place, and whether it is one of the circles.
+    parts: Vec<(WeakHandle, [f64; 2], bool)>,
+    moved: bool,
+    status: Option<usize>,
+    next_search: u64,
+}
+// SAFETY: as Scan's: the handles are made, used and dropped on the game's main thread (the mechanics' tick).
+unsafe impl Send for Reticle {}
+static RETICLE: Mutex<Option<Reticle>> = Mutex::new(None);
+
+/// VRPortReticleHalfExtent: how far a piece reaches from the root's middle, in design units.
+fn half_extent(w: &Handle) -> f64 {
+    let v = |name: &str| ink::get::<[f32; 2]>(w, name, &[]).map_or([0.0; 2], |v| [f64::from(v[0]), f64::from(v[1])]);
+    let (t, s, k) = (v("GetTranslation"), v("GetSize"), v("GetScale"));
+    (t[0].abs() + 0.5 * s[0] * k[0].abs()).max(t[1].abs() + 0.5 * s[1] * k[1].abs())
+}
+/// VRPortCollectReticle: the pieces found under the root, with their authored places.
+fn collect_reticle(root: &Handle) -> Vec<(WeakHandle, [f64; 2], bool)> {
+    RETICLE_PARTS
+        .iter()
+        .filter_map(|n| {
+            let w = find_by_name(root, name_hash(n), 0);
+            if w.is_null() {
+                return None;
+            }
+            let t = ink::get::<[f32; 2]>(&w, "GetTranslation", &[]).unwrap_or([0.0; 2]);
+            Some((WeakHandle::from_handle(&w), [f64::from(t[0]), f64::from(t[1])], RETICLE_CIRCLES.contains(n)))
+        })
+        .collect()
+}
+/// The scanner canvas's pixels per design unit: the HUD root's design scale (the root fits the 3840 x 2160 design), and
+/// under the engine's stereo one eye's -- the canvas is then one eye's root, every window scaled by the design ratio
+/// (hud_natives.rs to_eye_root).
+fn canvas_design_scale() -> f32 {
+    // SAFETY: exports of the C++ half, plain floats.
+    let (w, h) = unsafe { (core::ptr::read_volatile(&raw const CyberpunkVR_HudRootWidth), core::ptr::read_volatile(&raw const CyberpunkVR_HudRootHeight)) };
+    if !(w > 0.0) || !(h > 0.0) {
+        return 0.0;
+    }
+    (w / 3840.0).min(h / 2160.0) * cvr_render::engine_stereo::cvr_engine_stereo_hud_design_ratio(w, h)
+}
+/// VRPortScannerReticleTick, every frame: the pieces' extent while the scanner is open, the circle's step, and the
+/// game's pieces moved by its offset (the port's own circle off) or put back.
+fn reticle_tick() {
+    // SAFETY: a plain OS call.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    let keys = cvr_settings::scanner_gaze::keys();
+    let open = cvr_rig::vrik::xinput::cvr_input_scanner_vision() == 1;
+    let root = root(0);
+    let mut guard = RETICLE.lock().unwrap_or_else(|p| p.into_inner());
+    let r = guard.get_or_insert_with(Reticle::default);
+    let mut status = 0;
+    if !root.is_null() {
+        // collected again when the scanner HUD was rebuilt (a load): the old pieces went with it
+        let gone = r.parts.first().is_none_or(|p| p.0.lock().is_null());
+        if gone && now >= r.next_search {
+            r.parts = collect_reticle(&root);
+            r.moved = false;
+            if r.parts.is_empty() {
+                r.next_search = now + RETICLE_SEARCH_MS;
+            }
+        }
+        status = if r.parts.is_empty() { 1 } else { 4 };
+        if open && !r.parts.is_empty() {
+            let half = r.parts.iter().filter(|p| p.2).map(|p| half_extent(&p.0.lock())).fold(0.0, f64::max);
+            scan::publish_reticle_extent(half as f32);
+        }
+    }
+    let input = scan::CircleInput {
+        open,
+        own: keys.own_reticle != 0,
+        follow_gaze: keys.reticle_idle != 0,
+        gaze_on: keys.gaze != 0,
+        offset_x: keys.reticle_offset_x,
+        offset_y: keys.reticle_offset_y,
+        scale: keys.reticle_scale,
+        smoothing: keys.smoothing,
+        eye_view: cvr_xr::eye_gaze_fov::view_direction(100).map(|v| [v.x, v.y, v.z]),
+        centre_y: cvr_xr::gaze::read().0,
+        hud_fov_deg: cvr_settings::lc!(xrHudFov),
+        design_scale: canvas_design_scale(),
+    };
+    let step = scan::scanner_reticle(&input, now);
+    for line in &step.lines {
+        log!("{line}");
+    }
+    if !r.parts.is_empty() {
+        match step.ink {
+            Some(o) => {
+                for (w, home, _) in &r.parts {
+                    let w = w.lock();
+                    if !w.is_null() {
+                        ink::v2(&w, "SetTranslation", home[0] + f64::from(o.x), home[1] + f64::from(o.y));
+                    }
+                }
+                r.moved = true;
+                status = 3;
+            }
+            None if r.moved => {
+                for (w, home, _) in &r.parts {
+                    let w = w.lock();
+                    if !w.is_null() {
+                        ink::v2(&w, "SetTranslation", home[0], home[1]);
+                    }
+                }
+                r.moved = false;
+                status = 2;
+            }
+            None => {}
+        }
+    }
+    if r.status != Some(status) {
+        r.status = Some(status);
+        cvr_host::vlog!("[scanner-gaze] reticle: {} (from Rust)\n", RETICLE_STATUS[status]);
+    }
 }

@@ -21,12 +21,21 @@
 //! lens windows MAIN's outer degrees lay outside it, so each view's fit is given the UNION of the two eyes' windows,
 //! on a copy of its descriptor; the descriptor itself keeps the eye's own window.
 //!
+//! EVERY SUN CASCADE IS FITTED FROM THE CAMERA ON (SUN-01, r67). The engine fits cascade k + 1 to the slice of view
+//! DEPTH from range k * (1 - blend k) to range k + 1, draws it only inside that slice's rectangle of the map (a
+//! scissor) and with the casters of that slice alone, and clears the rest to "no caster". Its own shader picks the
+//! cascade by view depth, so it never looks outside. The port's mask twin picks it by DISTANCE (so the hand-overs do
+//! not follow the head), and a point off the view axis is then nearer in depth than the slice starts: it read the
+//! cleared part and stood in sunlight -- a building's face lit when looked at from the side, sunlight through a roof
+//! at the edge of view. The fit is given a blend that starts every later slice near the camera, and its records get
+//! the engine's blend back for the shader's dither band.
+//!
 //! The exports, OpenXR's eye windows and the view tests stay in the C++ half, which attaches them here; the detours are
 //! registered there (CVR_DETOUR) with these functions. The engine-stereo bookkeeping is `engine_stereo`.
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::Mutex;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use cvr_body::cmath::{atan, tan};
 use cvr_camera::projection::{EngineProjection, EyeWindow, to_engine};
@@ -752,8 +761,189 @@ fn cascade_window(rt: &Runtime, camera: usize, side: usize) -> Result<Option<[f3
     Ok(cascade_union(&own, &w, d))
 }
 
+// ---- every sun cascade fitted from the camera on (SUN-01, r67)
+
+/// The fit's second argument is the render environment. Its four cascade settings are 16 bytes each from +0xA6C:
+/// range, filter size, blend range, depth bias (sub_140490CF4 fills them from CascadeRange0..3, CascadeBlendRange0..3).
+const ENV_CASCADES: usize = 0xA6C;
+const ENV_CASCADE_STRIDE: usize = 0x10;
+const ENV_CASCADE_BLEND: usize = 0x8;
+/// The fit's records: the cascade count (u16) at +0x30 and, per cascade of 0x490 bytes, the blend it was given at
+/// +0x424 -- which sub_1405A7BE4 turns into the shader's dither band (b13 rows 22..25 .y).
+const REC_COUNT: usize = 0x30;
+const REC_STRIDE: usize = 0x490;
+const REC_BLEND: usize = 0x424;
+const CASCADES: usize = 4;
+/// Where a later slice starts, as a part of the range before it (the engine's own is 1 - blend, 0.85).
+const SLICE_START: f32 = 0.02;
+/// The camera descriptor's near plane.
+const DESC_NEAR: usize = 0x40;
+
+/// The blends the fit is given, so that slice k + 1 starts at `SLICE_START` of range k -- never under twice the
+/// camera's near plane, never later than the engine's own start -- and so holds every point of the view up to its
+/// range, whatever the head's direction. `None` when the settings are not four growing ranges with blends the engine
+/// could mean: nothing is changed then.
+pub fn fit_blends(range: &[f32; CASCADES], blend: &[f32; CASCADES], near: f32) -> Option<[f32; CASCADES]> {
+    let mut last = 0.0f32;
+    for k in 0..CASCADES {
+        if !(range[k].is_finite() && range[k] > last && range[k] <= 1.0e5) {
+            return None;
+        }
+        if !(blend[k].is_finite() && (0.0..=0.9).contains(&blend[k])) {
+            return None;
+        }
+        last = range[k];
+    }
+    let near = if near.is_finite() && near > 0.0 { near } else { 0.0 };
+    let mut given = [0.0f32; CASCADES];
+    for k in 0..CASCADES {
+        let start = SLICE_START.max(2.0 * near / range[k]).min(1.0 - blend[k]);
+        given[k] = 1.0 - start;
+    }
+    Some(given)
+}
+
+/// Every blend the fit is given carries this mark in the low twelve bits of its value (a change of under 0.00025;
+/// none of the thousandths, 1024ths or 255ths has it): a blend read with the mark is one of ours left standing --
+/// in a copy the engine took of the environment while a fit ran -- whichever fit wrote it and whatever the near
+/// plane and the ranges were then.
+const OURS_MASK: u32 = 0xFFF;
+const OURS_MARK: u32 = 0x5A7;
+
+pub fn marked(blend: f32) -> f32 {
+    f32::from_bits((blend.to_bits() & !OURS_MASK) | OURS_MARK)
+}
+
+pub fn is_marked(blend: f32) -> bool {
+    blend.to_bits() & OURS_MASK == OURS_MARK && blend > 0.0 && blend < 1.0
+}
+
+/// One fit at a time holds the environment's blends changed.
+static FIT: Mutex<()> = Mutex::new(());
+/// The engine's blends as last read (its defaults until then), as bits: a read that finds one of ours standing is
+/// answered with the engine's.
+static ENGINE_BLEND: [AtomicU32; CASCADES] = [const { AtomicU32::new(0x3E19_999A) }; CASCADES];
+static NEAR_SLICES_OFF: AtomicBool = AtomicBool::new(false);
+static NEAR_SLICES_SAID: AtomicBool = AtomicBool::new(false);
+static NEAR_SLICES_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The environment's blends while a fit runs with ours.
+struct NearSlices {
+    env: usize,
+    engine: [f32; CASCADES],
+    given: [f32; CASCADES],
+    _one_fit: MutexGuard<'static, ()>,
+}
+
+fn env_blend(env: usize, k: usize) -> usize {
+    env + ENV_CASCADES + k * ENV_CASCADE_STRIDE + ENV_CASCADE_BLEND
+}
+
+/// Before the fit: the environment's four blends replaced by `fit_blends`, each with the mark. `None` leaves the fit
+/// as the engine's -- and where one of ours was left standing, the engine's own is put back first.
+fn near_slices_begin(env: usize, camera: usize) -> Option<NearSlices> {
+    if env == 0 {
+        return None;
+    }
+    let one_fit = FIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut range = [0.0f32; CASCADES];
+    let mut engine = [0.0f32; CASCADES];
+    let mut standing = [false; CASCADES];
+    for k in 0..CASCADES {
+        range[k] = read_f32(env + ENV_CASCADES + k * ENV_CASCADE_STRIDE)?;
+        let read = read_f32(env_blend(env, k))?;
+        // One of ours still standing (a copy of the environment taken while a fit ran): the engine's is the one
+        // last read.
+        standing[k] = is_marked(read);
+        engine[k] = if standing[k] { f32::from_bits(ENGINE_BLEND[k].load(Ordering::Relaxed)) } else { read };
+    }
+    let given = if NEAR_SLICES_OFF.load(Ordering::Relaxed) {
+        None
+    } else {
+        let near = if camera == 0 { 0.0 } else { read_f32(camera + DESC_NEAR).unwrap_or(0.0) };
+        let given = fit_blends(&range, &engine, near);
+        if given.is_none() && !NEAR_SLICES_REFUSED.swap(true, Ordering::Relaxed) {
+            log!(
+                "[asym] sun cascades: ranges {:?} with blends {:?} are left as the engine fits them (SUN-01 idle)\n",
+                range,
+                engine
+            );
+        }
+        given
+    };
+    let Some(given) = given else {
+        for k in 0..CASCADES {
+            if standing[k] {
+                code::write::<f32>(env_blend(env, k), engine[k]);
+            }
+        }
+        return None;
+    };
+    let given = given.map(marked);
+    for k in 0..CASCADES {
+        ENGINE_BLEND[k].store(engine[k].to_bits(), Ordering::Relaxed);
+    }
+    for k in 0..CASCADES {
+        if !code::write::<f32>(env_blend(env, k), given[k]) {
+            for back in 0..k {
+                code::write::<f32>(env_blend(env, back), engine[back]);
+            }
+            return None;
+        }
+    }
+    Some(NearSlices {
+        env,
+        engine,
+        given,
+        _one_fit: one_fit,
+    })
+}
+
+/// After the fit: the environment's blends as the engine had them, and in the records of the cascades it fitted the
+/// engine's blend in place of ours, so the shader's dither band is the engine's. A record that holds neither one of
+/// ours nor the engine's means the records are not laid out as read: SUN-01 goes off for the session.
+fn near_slices_end(held: Option<NearSlices>, records: usize) {
+    let Some(held) = held else { return };
+    for k in 0..CASCADES {
+        code::write::<f32>(env_blend(held.env, k), held.engine[k]);
+    }
+    if records == 0 {
+        return;
+    }
+    let count = (code::read::<u16>(records + REC_COUNT).unwrap_or(0) as usize).min(CASCADES);
+    let mut strange = false;
+    for k in 0..count {
+        let at = records + k * REC_STRIDE + REC_BLEND;
+        match read_f32(at) {
+            // Ours: this fit's, or one left standing that the engine copied in while it ran.
+            Some(v) if is_marked(v) => {
+                code::write::<f32>(at, held.engine[k]);
+            }
+            Some(v) if v.to_bits() == held.engine[k].to_bits() => {}
+            _ => strange = true,
+        }
+    }
+    if strange {
+        if !NEAR_SLICES_OFF.swap(true, Ordering::Relaxed) {
+            log!(
+                "[asym] sun cascades: the fit's records do not hold the blend it was given; left as the engine fits \
+                 them from here on (SUN-01 off)\n"
+            );
+        }
+    } else if count > 0 && !NEAR_SLICES_SAID.swap(true, Ordering::Relaxed) {
+        log!(
+            "[asym] sun cascades: each range is fitted from the camera on ({} of them; blend {:?} given to the fit as \
+             {:?}, the shader keeps the engine's) (SUN-01)\n",
+            count,
+            held.engine,
+            held.given
+        );
+    }
+}
+
 /// Detour_CascadeFit: the fit of each eye's sun cascades given the union of both eyes' windows, on a copy of the
-/// descriptor (the fit copies it before use and reads nothing else of it but the cascade count).
+/// descriptor (the fit copies it before use and reads nothing else of it but the cascade count). Every fit, of any
+/// view and in any mode, is given the blends that start its later slices near the camera (SUN-01, `fit_blends`).
 ///
 /// # Safety
 /// Called by the engine in place of sub_1402A23AC.
@@ -809,8 +999,9 @@ pub unsafe extern "C" fn cvr_asym_cascade_fit(
             put(counter, get(counter) + 1);
         }
     }
+    let near_slices = near_slices_begin(a2 as usize, use_camera as usize);
     // SAFETY: the engine's own function, through MinHook's trampoline.
-    unsafe {
+    let fitted = unsafe {
         let f: unsafe extern "C" fn(
             *mut c_void,
             *mut c_void,
@@ -819,7 +1010,9 @@ pub unsafe extern "C" fn cvr_asym_cascade_fit(
             *mut u8,
         ) -> i64 = core::mem::transmute(original(rt, 2));
         f(records, a2, a3, use_camera, a5)
-    }
+    };
+    near_slices_end(near_slices, records as usize);
+    fitted
 }
 
 /// cvr::projection::ViewWindowOf: the window a side was given, for the passes that map between the eyes.
@@ -1058,5 +1251,56 @@ mod tests {
         .unwrap();
         assert!(zoomed[0] < u[0]);
         assert!((zoomed[1] - u[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_given_blend_is_known_again_by_its_mark() {
+        for blend in [0.98f32, 0.95, 0.9333, 0.5, 0.15, 0.02] {
+            let m = marked(blend);
+            assert!(is_marked(m) && (m - blend).abs() < 2.5e-4, "{blend} as {m}");
+            assert_eq!(marked(m).to_bits(), m.to_bits());
+        }
+        // The engine's own default and every thousandth do not carry it; nor does anything outside 0..1.
+        assert!(!is_marked(0.15));
+        for k in 1..1000 {
+            assert!(!is_marked(k as f32 / 1000.0), "{k}/1000");
+        }
+        assert!(!is_marked(0.0) && !is_marked(1.0) && !is_marked(f32::NAN) && !is_marked(-marked(0.5)));
+    }
+
+    #[test]
+    fn every_later_slice_starts_near_the_camera() {
+        // The engine's own settings (CascadeRange0..3, CascadeBlendRange0..3) and a near plane of 5 cm.
+        let range = [6.0, 20.0, 50.0, 100.0];
+        let blend = [0.15; CASCADES];
+        let given = fit_blends(&range, &blend, 0.05).unwrap();
+        for k in 0..CASCADES {
+            let start = range[k] * (1.0 - given[k]);
+            assert!((start - SLICE_START * range[k]).abs() < 1e-4, "slice {} starts at {start}", k + 1);
+            assert!(start >= 2.0 * 0.05, "not under twice the near plane");
+            // A point picked for the next cascade by DISTANCE, from the start of the dither band on (85% of this
+            // range), at the corner of a window of tan 2 x 2 (cos 1/3): its view depth is in the slice.
+            assert!(0.85 * range[k] / 3.0 > start);
+            // And never later than the engine starts it.
+            assert!(start <= range[k] * (1.0 - blend[k]));
+        }
+        // A far near plane moves the start out, to twice it, and never past the engine's own start.
+        let far_near = fit_blends(&range, &blend, 0.5).unwrap();
+        assert!((range[0] * (1.0 - far_near[0]) - 1.0).abs() < 1e-4);
+        assert!((range[3] * (1.0 - far_near[3]) - 2.0).abs() < 1e-4);
+        let absurd = fit_blends(&range, &blend, 40.0).unwrap();
+        assert!((absurd[0] - blend[0]).abs() < 1e-6 && (absurd[1] - blend[1]).abs() < 1e-6);
+        // No near plane read: the part alone.
+        assert_eq!(fit_blends(&range, &blend, f32::NAN), fit_blends(&range, &blend, 0.0));
+        // The widest blend taken for the engine's (0.9: its slice starts at 10%) still gets the nearer start.
+        let wide = fit_blends(&range, &[0.9, 0.15, 0.15, 0.15], 0.0).unwrap();
+        assert!((wide[0] - 0.98).abs() < 1e-6);
+        // Settings that are not four growing ranges with blends in 0..0.9: nothing is given.
+        assert!(fit_blends(&[6.0, 20.0, 20.0, 100.0], &blend, 0.05).is_none());
+        assert!(fit_blends(&[0.0, 20.0, 50.0, 100.0], &blend, 0.05).is_none());
+        assert!(fit_blends(&[6.0, 20.0, 50.0, f32::INFINITY], &blend, 0.05).is_none());
+        assert!(fit_blends(&range, &[0.15, 0.98, 0.15, 0.15], 0.05).is_none());
+        assert!(fit_blends(&range, &[0.15, -0.1, 0.15, 0.15], 0.05).is_none());
+        assert!(fit_blends(&range, &[0.15, f32::NAN, 0.15, 0.15], 0.05).is_none());
     }
 }

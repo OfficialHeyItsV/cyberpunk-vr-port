@@ -518,6 +518,16 @@ pub extern "C" fn cvr_anim_grasp_holding(side: i32) -> bool {
     (0..=1).contains(&side) && grasp_holding(side as usize)
 }
 
+/// GRASP-HOLD (our r31, GraspPose.cpp GraspHoldsThing): whether that grasp is on a thing in the hand's slot -- set by
+/// VRGraspSet and still pinned there (not a holster's weapon, VRGraspPin false), not a person's part. Finger tracking
+/// leaves those fingers to the grasp (gestures.rs cvr_gestures_apply_gloves).
+pub fn grasp_holds_thing(side: usize) -> bool {
+    side <= 1 && {
+        let st = lock(side);
+        st.active && st.pin && !st.person
+    }
+}
+
 /// GraspTake: a hand (0 left, 1 right) takes a thing -- `shape` 0 box, 1 sphere, 2 cylinder, 3 cone, `half` its half
 /// sizes, at `p`, `q` (x y z w) in the HAND bone's frame -- the way it came to it: where the thing lies for its grasp,
 /// in the hand bone's frame, and the grasp's kind; its fingers close on it from the next pass, at the blend grasp_ease

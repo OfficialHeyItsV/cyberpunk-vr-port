@@ -181,10 +181,11 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
         out.action_set = set.into_raw();
         out.hand_paths = [paths[0].into_raw(), paths[1].into_raw()];
 
-        let suggest = |profile: &CStr, list: &[(u64, &CStr)]| {
+        // FRAME-HAPTICS (our r31): the call's result is returned, so that the Frame's can be tried again (below).
+        let suggest = |profile: &CStr, list: &[(u64, &CStr)]| -> i32 {
             let mut profile_path = xr::Path::NULL;
             if xrStringToPath(instance, profile.as_ptr(), &mut profile_path).into_raw() < 0 {
-                return;
+                return xr::Result::ERROR_PATH_INVALID.into_raw();
             }
             let mut v: Vec<xr::ActionSuggestedBinding> = Vec::with_capacity(list.len());
             for &(action, path) in list {
@@ -208,6 +209,7 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
             };
             let r = xrSuggestInteractionProfileBindings(instance, &sb);
             cvr_host::vlog!("OpenXRManager[Input]: suggest bindings {} -> {} (count={})\n", profile.to_str().unwrap_or(""), r.into_raw(), v.len());
+            r.into_raw()
         };
 
         let pose = out.hand_pose;
@@ -233,9 +235,7 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
         let f = out.steam_frame;
         // Frame: all four face buttons on the right, a left D-pad, separate bumpers; grips stay the VR gestures'.
         if steam_frame {
-            suggest(
-                STEAM_FRAME_PROFILE,
-                &[
+            let frame = [
                     (pose, c"/user/hand/left/input/grip/pose"),
                     (pose, c"/user/hand/right/input/grip/pose"),
                     (aim, c"/user/hand/left/input/aim/pose"),
@@ -264,8 +264,15 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
                     // profile. Both paths are on Valve's Steam Frame input page.
                     (haptic, c"/user/hand/left/output/haptic"),
                     (haptic, c"/user/hand/right/output/haptic"),
-                ],
-            );
+            ];
+            // FRAME-HAPTICS (our r31, kept on 0.2.7's own list, which binds the same two outputs): a runtime that refuses
+            // them refuses the whole call, so the controls are then suggested again without them (the last two).
+            if suggest(STEAM_FRAME_PROFILE, &frame) < 0 {
+                log!("OpenXRManager[Input]: the Steam Frame's haptic outputs were refused: its controls again without them\n");
+                suggest(STEAM_FRAME_PROFILE, &frame[..frame.len() - 2]);
+            } else {
+                log!("OpenXRManager[Input]: the Steam Frame's haptic outputs are bound (both hands)\n");
+            }
         }
         // Oculus Touch (Quest/Rift): X/Y on the left, A/B on the right, menu = the left menu button.
         suggest(

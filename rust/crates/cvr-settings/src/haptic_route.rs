@@ -96,6 +96,16 @@ pub fn set_vehicle_audio_require_grip(enabled: bool) {
 pub fn vehicle_audio_require_grip() -> bool {
     VEHICLE_REQUIRE_GRIP.load(Relaxed)
 }
+/// The crash and bump knocks while driving (r34; cvr-rig haptics.rs vehicle_jolt, read from the car's own motion by the
+/// driving mechanic): their strength, ini xr_vehicle_impact_haptic_gain, 0..2; 0 switches them off. On by default, and
+/// separate from the sound-made road/engine rumble (vehicle_gain).
+static VEHICLE_IMPACT_GAIN: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
+pub fn set_vehicle_impact_gain(gain: f32) {
+    VEHICLE_IMPACT_GAIN.store(safe_gain(gain, 1.0).to_bits(), Relaxed);
+}
+pub fn vehicle_impact_gain() -> f32 {
+    f32::from_bits(VEHICLE_IMPACT_GAIN.load(Relaxed))
+}
 
 /// The vehicle audio's per-hand levels (0..1) and when they came (GetTickCount64, 0: none): written by the loopback
 /// capture's thread, read by the haptics' tick.

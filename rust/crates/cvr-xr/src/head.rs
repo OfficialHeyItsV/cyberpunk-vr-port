@@ -63,12 +63,15 @@ pub unsafe extern "C" fn cvr_xr_capture_base(head: *const Pose, out: *mut Pose) 
     *out = base;
     // up.y: about +1 for a level space, about -1 for one upside down (the tracking space in InitGraphics).
     let up = rotate_vector(head.orientation, Vec3 { x: 0.0, y: 1.0, z: 0.0 });
-    log!(
-        "OpenXRManager: Base pose captured (yaw-only, {:.1} deg; head up.y {:.2}, y {:.2} m).\n",
-        yaw * 57.29578,
-        up.y,
-        head.position.y
-    );
+    // LOG-02 (r101): only with the launcher's DEBUG
+    if cvr_host::log::verbose() {
+        log!(
+            "OpenXRManager: Base pose captured (yaw-only, {:.1} deg; head up.y {:.2}, y {:.2} m).\n",
+            yaw * 57.29578,
+            up.y,
+            head.position.y
+        );
+    }
 }
 
 /// OpenXRManager::TrackingPoseFilterState.

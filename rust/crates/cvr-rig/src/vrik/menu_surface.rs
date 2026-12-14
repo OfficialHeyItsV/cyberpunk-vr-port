@@ -358,6 +358,8 @@ unsafe extern "C" fn update(entry: *mut c_void, context: *mut c_void) -> usize {
     let entry_address = entry as usize;
     let component = component_of(entry_address);
     let own = size_of(component.instance as usize)[0] != 0;
+    // CMP-04 (r105): the one screen a script asked to keep painted (kept_entry: one atomic read while none is kept)
+    let kept = !own && kept_entry(entry_address);
     let enable_wrapper = || {
         let wrapper = wrapper_of(entry_address);
         if wrapper != 0 {
@@ -366,6 +368,10 @@ unsafe extern "C" fn update(entry: *mut c_void, context: *mut c_void) -> usize {
     };
     if own {
         // Streaming enables the wrapper only when its mesh becomes visible: keep it active while preparing.
+        enable_wrapper();
+    }
+    if kept {
+        // CMP-04: as for the port's own screens, the wrapper enabled before the game updates the entry
         enable_wrapper();
     }
     let result = core::mem::transmute::<*mut c_void, UpdateFn>(ORIGINAL_UPDATE)(entry, context);
@@ -382,7 +388,59 @@ unsafe extern "C" fn update(entry: *mut c_void, context: *mut c_void) -> usize {
         // for a few frames every ~7 s.
         invalidate(at::<usize>(entry_address + ENTRY_WINDOW));
     }
+    if kept && at::<usize>(entry_address + ENTRY_WINDOW) != 0 {
+        // CMP-04: after the game's update the entry counts as painted at coverage 100, the finest level of its atlas
+        // slot -- the slot stays the game's (no texture of its own, no fit, no rebind: `add` is not touched), so an
+        // entry out of view is not emptied and one in view is not coarsened
+        enable_wrapper();
+        set(entry_address + ENTRY_PAINT_DISTANCE, 100.0f32);
+        (*((entry_address + ENTRY_PAINT) as *const core::sync::atomic::AtomicI32)).swap(1, Ordering::SeqCst);
+        KEPT_UPDATES.fetch_add(1, Ordering::Relaxed);
+    }
     result
+}
+
+/// CMP-04 (r105): the world screen kept painted for a script (VRComputerScreenKeep, through cvr-ffi's
+/// mechanics/computer_pointer.rs): its WorldWidgetComponent's address, 0 none; the clock of the mechanic's last word
+/// for it (told again every tick while a Computer is in use and the script asks; a keep not told again for
+/// KEPT_STALE_MS is dropped here, so a mechanic that stopped keeps nothing); and how many of its entry's updates were
+/// held so far (the mechanic's log).
+static KEPT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static KEPT_STAMP: AtomicU64 = AtomicU64::new(0);
+static KEPT_UPDATES: AtomicU64 = AtomicU64::new(0);
+const KEPT_STALE_MS: u64 = 1000;
+/// CMP-04: whether `entry` is the native world entry of the kept component -- false at once while none is kept.
+unsafe fn kept_entry(entry: usize) -> bool {
+    let kept = KEPT.load(Ordering::Acquire);
+    if kept == 0 || entry == 0 || at::<usize>(entry) != image_base() + WORLD_ENTRY_VTABLE {
+        return false;
+    }
+    if super::env::GetTickCount64().wrapping_sub(KEPT_STAMP.load(Ordering::Acquire)) > KEPT_STALE_MS {
+        return false;
+    }
+    let wrapper = wrapper_of(entry);
+    wrapper != 0 && (*((wrapper + WRAPPER_COMPONENT) as *const WeakHandle)).alive_instance() as usize == kept
+}
+/// CMP-04: the component whose screen stays painted for the next second (0: none, at once). False, and nothing
+/// kept, when the two hooks are not in.
+pub fn keep_painted(component: usize) -> bool {
+    let ready = INSTALLED.load(Ordering::SeqCst);
+    if ready && component != 0 {
+        // SAFETY: the system clock.
+        KEPT_STAMP.store(unsafe { super::env::GetTickCount64() }, Ordering::Release);
+        KEPT.store(component, Ordering::Release);
+    } else {
+        KEPT.store(0, Ordering::Release);
+    }
+    ready
+}
+/// CMP-04: the two hooks are in, so a screen can be kept.
+pub fn keep_ready() -> bool {
+    INSTALLED.load(Ordering::SeqCst)
+}
+/// CMP-04: the kept screen's updates held painted so far.
+pub fn kept_updates() -> u64 {
+    KEPT_UPDATES.load(Ordering::Relaxed)
 }
 
 /// The two hooks (src/Natives/MenuSurface.cpp registers them at Boot, order 83), with the three engine functions

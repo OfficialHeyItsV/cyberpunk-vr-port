@@ -39,6 +39,68 @@ const _: () = assert!(
         && core::mem::offset_of!(FrameHost, heartbeat) == 32
 );
 
+/// PACE (r118): with the launcher's DEBUG, a line every ten seconds on who holds the game and how its frames went out
+/// (LOG-03: nothing without DEBUG). Called once an XR cycle.
+fn pace_line() {
+    if !cvr_host::log::verbose() {
+        return;
+    }
+    static LAST: std::sync::Mutex<(f64, u64, [u64; 14])> = std::sync::Mutex::new((0.0, 0, [0; 14]));
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    last.1 += 1;
+    let now = cvr_xr::tracking::now_ms();
+    if last.0 == 0.0 || now < last.0 {
+        last.0 = now;
+    }
+    if now - last.0 < 10_000.0 {
+        return;
+    }
+    let (pace, port_paces) = core_fg::pace_counts();
+    let aim = cvr_xr::frame::aim_step_counts();
+    let mut c = [0u64; 14];
+    c[..6].copy_from_slice(&pace);
+    c[6..10].copy_from_slice(&aim);
+    c[10] = crate::xr_capture_state::CyberpunkVR_XrCaptureBuffered.load(Relaxed);
+    c[11] = crate::xr_capture_state::CyberpunkVR_XrCaptureNotDone.load(Relaxed);
+    c[12] = crate::xr_capture_state::CyberpunkVR_XrCapturePrevious.load(Relaxed);
+    c[13] = crate::used_moved_exports::CyberpunkVR_XrResubmits.load(Relaxed);
+    let d: [u64; 14] = core::array::from_fn(|i| c[i].wrapping_sub(last.2[i]));
+    let each = |us: u64, n: u64| if n != 0 { us as f64 / n as f64 / 1000.0 } else { 0.0 };
+    cvr_host::vlog!(
+        "[pace] {:.1} s: display {:.3} Hz, the game's FPS lock {} (PACE-01: the port holds the game {}); frame generation's pacing held {} of {} frames, {:.2} ms each; the refresh cap {} of {}, {:.2} ms; aims stepped in whole periods (PACE-02) {} of {} ticks, {} over a race at the cycle's edge, {} given up; frames taken in order (PACE-03) {} of {} cycles, {} not finished, {} the one before, {} sent again\n",
+        (now - last.0) / 1000.0,
+        core_fg::display_hz(),
+        (core_fg::game_lock_hz() + 0.5).floor(),
+        port_paces,
+        d[1],
+        d[0],
+        each(d[2], d[1]),
+        d[4],
+        d[3],
+        each(d[5], d[4]),
+        d[7],
+        d[6],
+        d[8],
+        d[9],
+        d[10],
+        last.1,
+        d[11],
+        d[12],
+        d[13]
+    );
+    // PACE-04 (r119): the frame queue's drain, in a line of its own (totals since the launch)
+    let q = cvr_host::pace::queue_counts();
+    cvr_host::vlog!(
+        "[pace] the frame queue drained (PACE-04) {} times in {} steps, {} game ticks moved with them; a whole finished frame waiting in {} cycles, left alone after too many drains {} times\n",
+        q[1],
+        q[2],
+        cvr_xr::frame::aim_moved_count(),
+        q[0],
+        q[3]
+    );
+    *last = (now, 0, c);
+}
+
 /// cvr::vrui::Tracking (include/Overlay/VrInteraction.hpp): this cycle's head and hands for the overlay.
 #[repr(C)]
 struct UiTracking {
@@ -198,7 +260,9 @@ unsafe fn cycle(h: &FrameHost, shared: &cvr_xr::events::SessionShared) {
             submission.predicted_display_period_ns.store(frame.display_period, Relaxed);
             // The headset's refresh and the game's FPS lock target for the VRIK mechanic (shared [225], [226]).
             crate::cpp_services::cvr_cpp_xr_set_shared_slot(225, core_fg::display_hz() as f32);
-            crate::cpp_services::cvr_cpp_xr_set_shared_slot(226, core_fg::target_game_hz() as f32);
+            // PACE-01 (r118): with headroom while the port holds the game itself (framegen_core's game_lock_hz).
+            crate::cpp_services::cvr_cpp_xr_set_shared_slot(226, core_fg::game_lock_hz() as f32);
+            pace_line();
         }
         cvr_xr::cycle::cvr_xr_begin_frame();
         cvr_xr::xr_trace::stage(cvr_xr::xr_trace::STAGE_BEGUN);
@@ -303,6 +367,8 @@ unsafe fn cycle(h: &FrameHost, shared: &cvr_xr::events::SessionShared) {
                 ui_hands: hands_ptr,
             };
             cvr_xr::cycle::cvr_xr_cycle_hands(&hands_in);
+            // FOV-01's readers (r90): 0.2.7's eye gaze, just sampled after the actions' sync, kept for them (the XR thread).
+            cvr_xr::eye_gaze_fov::pull(hand_locate_time, frame.display_time);
             const LINEAR: u64 = 1;
             const ANGULAR: u64 = 2;
             cvr_xr::tracking::cvr_xr_publish_head_velocity(

@@ -388,6 +388,12 @@ fn detach_before(call: &mut Call) {
             return;
         }
     }
+    // MEL-33 (r94): V's own leave (a partner's body is a PlayerPuppet too): the melee and wheel objects let go of
+    // r102: before 0.2.8.5's own detach_session_handles below, which drops what is left (and forgets the co-op props).
+    let pl = super::belt::player();
+    if pl.is_null() || pl.instance == call.this().instance {
+        super::weapon_combat::let_go_of_the_world(false);
+    }
     super::arm_b::player_detach();
     super::force_fpp::attach(false);
     super::hands_only::detach();

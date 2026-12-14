@@ -636,6 +636,15 @@ unsafe extern "C" fn metrics_enabled() -> bool {
     cvr_framegen_metrics_enabled()
 }
 
+/// The optical flow's size in percent of the display; 0 = none (the engine's vectors alone), anything else 50.
+pub fn flow_scale(value: i32) -> i32 {
+    if matches!(value, 100 | 75 | 50 | 25 | 0) {
+        value
+    } else {
+        50
+    }
+}
+
 fn bounded(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if v.is_finite() {
         cvr_body::cmath::clamp(v, lo, hi)
@@ -657,12 +666,7 @@ pub unsafe extern "C" fn cvr_framegen_set_settings(value: *const Settings) {
     let _settings_lock = SETTINGS_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     value.backend = clamp_backend(value.backend);
     value.quality = value.quality.clamp(0, 2);
-    // 0 = no optical flow: frame interpolation on the engine's vectors alone.
-    value.flow_scale = if matches!(value.flow_scale, 100 | 75 | 0) {
-        value.flow_scale
-    } else {
-        50
-    };
+    value.flow_scale = flow_scale(value.flow_scale);
     value.overlay_corner = value.overlay_corner.clamp(0, 8);
     value.overlay_layout = value.overlay_layout.clamp(0, 2);
     value.overlay_follow = i32::from(value.overlay_follow != 0);
@@ -1057,6 +1061,36 @@ pub fn target_game_hz() -> f64 {
         now_ms(),
     )
 }
+/// PACE-01 (r118): who holds the game after its Present -- frame generation's pacing while it runs, the refresh cap
+/// (xr_fps_cap) otherwise; neither: the game's own Maximum FPS is its only limiter, as before.
+fn port_paces() -> bool {
+    (cvr_framegen_enabled() && AUTO_PACE.load(Ordering::Relaxed) && PACING_READY.load(Ordering::Relaxed)) || FPS_CAP.load(Ordering::Relaxed)
+}
+/// PACE-01 (r118): the game's Maximum FPS the VRIK mechanic sets (shared [226]): the rate the game should render at,
+/// and a tenth more while the port holds the game itself (cvr_host::pace::game_lock_hz). At the rate itself the
+/// game's limiter, which knows nothing of the display cycle and on a headset whose refresh is not a whole number (the
+/// Steam Frame: 120.0048 Hz) is the slower one, was the one that waited, and the frames drifted through the cycle.
+pub fn game_lock_hz() -> f64 {
+    cvr_host::pace::game_lock_hz(target_game_hz(), port_paces())
+}
+/// The stable display period (0 before one), nanoseconds.
+pub fn display_period_ns() -> i64 {
+    DISPLAY_PERIOD.load(Ordering::Relaxed)
+}
+/// PACE (r118), for the DEBUG line: frames frame generation's pacing saw, those it held and for how long (us); the
+/// same of the refresh cap.
+pub static PACE_COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+fn count_hold(first: usize, held_ms: f64) {
+    PACE_COUNTS[first].fetch_add(1, Ordering::Relaxed);
+    if held_ms > 0.0 {
+        PACE_COUNTS[first + 1].fetch_add(1, Ordering::Relaxed);
+        PACE_COUNTS[first + 2].fetch_add((held_ms * 1000.0) as u64, Ordering::Relaxed);
+    }
+}
+/// PACE (r118): the counts, and whether the port holds the game now.
+pub fn pace_counts() -> ([u64; 6], bool) {
+    (core::array::from_fn(|i| PACE_COUNTS[i].load(Ordering::Relaxed)), port_paces())
+}
 #[no_mangle]
 pub extern "C" fn cvr_framegen_fps_cap() -> bool {
     FPS_CAP.load(Ordering::Relaxed)
@@ -1141,7 +1175,8 @@ fn cap_to_display(period: i64) {
         }
     }
     let mut wait_ms = 0.0;
-    if s.work > 0.0 && s.work < per * 0.9 {
+    // PACE-01 (r118): 0.98 of the period (0.9 before): the game's own limiter's wait is part of this time
+    if s.work > 0.0 && s.work < per * cvr_host::pace::CAP_WORK_SHARE {
         // The first mid-cycle instant at least half a period away: one period on from a Present already there.
         if have_cycle {
             let next = cycle + per * (0.5 + ((now - cycle) / per).ceil());
@@ -1151,6 +1186,7 @@ fn cap_to_display(period: i64) {
         }
     }
     let rt = runtime();
+    count_hold(3, if wait_ms > 0.2 { wait_ms } else { 0.0 });
     if wait_ms > 0.2 {
         wait(&mut s.timer, wait_ms);
         // SAFETY: the C++ half's export.
@@ -1315,7 +1351,13 @@ impl PhaseLockedPacing {
     }
     /// `now`: the end of this Present; `cycle`: the latest xrWaitFrame return; all in ms. How long to hold the producer
     /// before releasing it (released() with the actual release time afterwards).
+    #[cfg(test)]
     fn hold(&mut self, now: f64, cycle: f64, period: f64, interval: f64) -> f64 {
+        self.hold_moved(now, cycle, period, interval, 0.0, 0.0)
+    }
+    /// PACE-04 (r119): `hold` for a frame the frame queue's drain moves: released `later` display periods after its
+    /// interval, the grid `offset` display periods after mid-cycle (cvr_host::pace::QueueDrain; both 0: as before).
+    fn hold_moved(&mut self, now: f64, cycle: f64, period: f64, interval: f64, later: f64, offset: f64) -> f64 {
         if !now.is_finite() || !period.is_finite() || period <= 0.0 || !interval.is_finite() {
             self.reset();
             return 0.0;
@@ -1331,7 +1373,7 @@ impl PhaseLockedPacing {
         let earliest = now + self.work;
         // a schedule that fell more than two real frames behind (a load, a menu) starts again from now
         let desired = if self.target > 0.0 && earliest - self.target < interval * 2.0 {
-            (self.target + interval).max(earliest)
+            (self.target + interval + period * later).max(earliest)
         } else {
             earliest
         };
@@ -1339,7 +1381,7 @@ impl PhaseLockedPacing {
         if cycle.is_finite() && now >= cycle && now - cycle <= 500.0 {
             // the first mid-cycle instant at or after the wanted one, a quarter period of slack for a cycle measured
             // again since the previous frame
-            let start = cycle + period * 0.5;
+            let start = cycle + period * (0.5 + offset);
             next = start + period * ((desired - start) / period - 0.25).ceil();
         }
         self.target = next;
@@ -1424,6 +1466,8 @@ pub extern "C" fn cvr_framegen_pace_rendered_frame() {
     if !cvr_framegen_enabled() || !AUTO_PACE.load(Ordering::Relaxed) || !PACING_READY.load(Ordering::Relaxed) || period == 0 {
         timer.phase.reset();
         timer.cadence.reset();
+        // PACE-04 (r119): no drain of the frame queue without this pacing
+        cvr_host::pace::queue_stop();
         f64_store(&PACING_INTERVAL_MS, 0.0);
         CyberpunkVR_FramegenThreePeriods.store(0, Ordering::Relaxed);
         cap_to_display(period);
@@ -1447,8 +1491,14 @@ pub extern "C" fn cvr_framegen_pace_rendered_frame() {
     // no grid from a loop that does not keep its period (CycleClock): the plain interval then
     let cycle = if CYCLE_STEADY.load(Ordering::Relaxed) { f64_load(&DISPLAY_CYCLE_MS) } else { f64::NAN };
     let previous_target = timer.phase.target();
-    let hold = timer.phase.hold(now, cycle, per, interval);
+    // PACE-04 (r119): while the XR thread keeps finding a whole finished frame waiting behind the one it takes, eight
+    // frames in a row are released an eighth of a display period later each and the grid goes with them: the frames'
+    // wait for their cycle goes down by one period, no step of it to be seen (cvr_host::pace::QueueDrain). Only on
+    // the display's grid at two periods a frame.
+    let (later, offset) = if cycle.is_finite() && !lock_cadence { cvr_host::pace::queue_step(period) } else { (0.0, 0.0) };
+    let hold = timer.phase.hold_moved(now, cycle, per, interval, later, offset);
     let wait_start = if entered != 0.0 { now_ms() } else { 0.0 };
+    count_hold(0, hold);
     if hold > 0.0 {
         wait(&mut timer.handle, hold);
     }
@@ -1503,6 +1553,39 @@ mod pacing_tests {
         let target = ph.target();
         assert!(((target - (cycle + p * 0.5)) / p).fract().abs() < 1e-9, "{target}");
         assert!(h2 >= 0.0 && h2 <= 3.0 * p);
+    }
+
+    #[test]
+    fn a_drain_moves_the_release_an_eighth_of_a_period_a_frame() {
+        // PACE-04: eight frames, each an eighth later on a grid moved with it, land a whole period on, mid-cycle again
+        let mut ph = PhaseLockedPacing::default();
+        let p = 8.0;
+        let mut now = 1003.0;
+        let mut cycle = 1000.0;
+        let frame = |ph: &mut PhaseLockedPacing, now: &mut f64, cycle: &mut f64, later: f64, offset: f64| {
+            let h = ph.hold_moved(*now, *cycle, p, 2.0 * p, later, offset);
+            ph.released(*now + h);
+            let target = ph.target();
+            // the next Present ends 6 ms after the release; the XR loop has gone on two cycles
+            *now = *now + h + 6.0;
+            *cycle += 2.0 * p;
+            target
+        };
+        let mut last = 0.0;
+        for _ in 0..6 {
+            last = frame(&mut ph, &mut now, &mut cycle, 0.0, 0.0);
+        }
+        assert!(((last - (1000.0 + p * 0.5)) / p).fract().abs() < 1e-9, "{last}");
+        for step in 1..=8u32 {
+            let offset = f64::from(step % 8) / 8.0;
+            let t = frame(&mut ph, &mut now, &mut cycle, 0.125, offset);
+            assert!((t - last - 2.125 * p).abs() < 1e-9, "step {step}: {}", t - last);
+            last = t;
+        }
+        // on the unmoved grid again, a whole period later than without the drain
+        assert!(((last - (1000.0 + p * 0.5)) / p).fract().abs() < 1e-9, "{last}");
+        let t = frame(&mut ph, &mut now, &mut cycle, 0.0, 0.0);
+        assert!((t - last - 2.0 * p).abs() < 1e-9);
     }
 
     #[test]
@@ -1734,6 +1817,16 @@ mod tests {
             assert!(parse_setting(line.as_bytes(), &mut back), "{line}");
         }
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn flow_scale_keeps_its_steps() {
+        for v in [100, 75, 50, 25, 0] {
+            assert_eq!(flow_scale(v), v);
+        }
+        for v in [-1, 1, 10, 33, 60, 101, i32::MIN, i32::MAX] {
+            assert_eq!(flow_scale(v), 50);
+        }
     }
 
     #[test]

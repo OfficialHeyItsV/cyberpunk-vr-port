@@ -874,7 +874,7 @@ unsafe extern "C" fn detour_mesh_post_load(mesh: *mut c_void, params: *mut c_voi
             if let Some(resource) = ready(patch).filter(|&r| type_is(r, "CMesh")) {
                 // SAFETY: both meshes, the target still in its post-load.
                 unsafe { merge_appearances(mesh, resource, patch) };
-                log!(
+                cvr_host::vlog!(
                     "[archive] appearances of {} added to a mesh it patches ({} appearances now)\n",
                     patch.name,
                     unsafe { rt_mesh_appearance_count(mesh) }

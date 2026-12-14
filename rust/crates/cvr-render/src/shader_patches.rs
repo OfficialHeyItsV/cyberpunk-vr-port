@@ -224,6 +224,47 @@ pub unsafe extern "C" fn cvr_shader_patches_attach(
 
 // ---- the groups
 
+/// PUD-02b (r64): one group's switch and counters, for F10's test section (Stereo tab, PER-EYE SHADER FIXES).
+pub struct GroupState {
+    pub enabled: bool,
+    pub loaded: u32,
+    pub built: u32,
+    pub failed: u32,
+    pub binds: u64,
+}
+/// The groups F10 can show, in their folder order.
+pub fn group_count() -> usize {
+    GROUPS
+}
+/// A group's folder under shaders\.
+pub fn group_folder(group: usize) -> &'static str {
+    FOLDERS.get(group).map_or("?", |f| f.0)
+}
+pub fn group_state(group: usize) -> GroupState {
+    let Some(g) = counters().groups.get(group) else {
+        return GroupState { enabled: false, loaded: 0, built: 0, failed: 0, binds: 0 };
+    };
+    GroupState {
+        enabled: a32(g.enabled).load(Ordering::Relaxed) != 0,
+        loaded: a32(g.loaded).load(Ordering::Relaxed),
+        built: a32(g.built).load(Ordering::Relaxed),
+        failed: a32(g.failed).load(Ordering::Relaxed),
+        binds: a64(g.binds).load(Ordering::Relaxed),
+    }
+}
+/// PUD-02b: a group's live switch (the export the old check scripts set), for this session only: a launch starts with
+/// every group on again. Its pipelines go back to the game's own at their next bind, and to the twin when it is on.
+pub fn set_group_enabled(group: usize, on: bool) {
+    let Some(g) = counters().groups.get(group) else { return };
+    a32(g.enabled).store(on as u32, Ordering::Relaxed);
+    cvr_host::log!(
+        "[shader-twins] {}: switched {} from F10 for a test (PUD-02b); used {} times so far\n",
+        group_folder(group),
+        if on { "ON" } else { "OFF" },
+        a64(g.binds).load(Ordering::Relaxed)
+    );
+}
+
 const GROUPS: usize = 18;
 const STEREO_RT: usize = 15;
 const LIGHT_MERGE: usize = 16;
@@ -238,7 +279,9 @@ const FOLDERS: [(&str, bool); GROUPS] = [
     ("asym_expo", false),
     ("asym_shadow", false),
     ("view_dir", true),
-    ("screen_fx", false),
+    // GLS-02 (r66): eager since r65 put ReFRACT's and Blur Begone's 162 glass twins here: built at its first bind, each
+    // kind of glass cost one long frame the first time it was drawn.
+    ("screen_fx", true),
     ("stereo_merge", false),
     ("stereo_eye", false),
     ("stereo_bloom", false),
@@ -411,11 +454,17 @@ fn library() -> &'static FastMap<u64, Patch> {
         a32(c.ham_loaded).store(l.len() as u32, Ordering::Relaxed);
         // Fixed patches: a signed container, nothing appended. The alternate group goes last: it attaches to the fixed
         // twin already loaded for its shader.
+        // PUD-02a (r64): what each folder gave, logged once (the loader said nothing, so a twin rejected or shadowed by
+        // another folder's was invisible): files / taken, the rest invalid or unsigned (bad) or a shader already twinned.
+        let mut said = String::new();
         for (group, (folder, _)) in FOLDERS.iter().enumerate() {
             let alternate = is_alternate(group);
             let mut count = 0u32;
+            let (mut files, mut bad) = (0u32, 0u32);
             for (name, bytes) in dxil_files(&root.join(folder)) {
+                files += 1;
                 if bytes.len() < 32 || &bytes[..4] != b"DXBC" || word(&bytes, 24) as usize != bytes.len() || !signed(&bytes) {
+                    bad += 1;
                     continue;
                 }
                 let key = hex_key(&name);
@@ -442,7 +491,32 @@ fn library() -> &'static FastMap<u64, Patch> {
                 count += 1;
             }
             a32(c.groups[group].loaded).store(count, Ordering::Relaxed);
+            if files != 0 {
+                said.push_str(&format!(" {folder} {files}/{count}"));
+                if bad != 0 {
+                    said.push_str(&format!(" ({bad} bad)"));
+                }
+                said.push(',');
+            }
         }
+        cvr_host::log!(
+            "[shader-twins] loaded from {} (folder files/taken): hidden_area {},{} (PUD-02a)\n",
+            root.display(),
+            a32(c.ham_loaded).load(Ordering::Relaxed),
+            said.trim_end_matches(',')
+        );
+        // GLS-02 (r66): the folders whose twins are created with their pipelines (no build at a first draw), said once,
+        // so a play log shows which this build has: the eager ones and the alternate (create_alternate, from register).
+        let mut early = String::new();
+        for (group, (folder, eager)) in FOLDERS.iter().enumerate() {
+            if (*eager || group == LIGHT_MERGE) && a32(c.groups[group].loaded).load(Ordering::Relaxed) != 0 {
+                early.push_str(&format!(" {folder},"));
+            }
+        }
+        cvr_host::log!(
+            "[shader-twins] built with their pipelines, not at a first draw:{} (GLS-02)\n",
+            early.trim_end_matches(',')
+        );
         l
     })
 }
@@ -887,6 +961,7 @@ fn fixed_twin(e: &Entry, container: &[u8], group: usize) -> *mut c_void {
     TWIN_HR.set(None);
     let twin = inner.create.as_ref().map_or(core::ptr::null_mut(), |c| c.create(container));
     count_twin(group, twin);
+    said_built(group, !twin.is_null(), inner.create.is_some());
     e.fixed_twin.store(twin, Ordering::Release);
     e.fixed_done.store(1, Ordering::Release);
     twin
@@ -905,6 +980,7 @@ fn create_alternate(e: &Entry) -> *mut c_void {
             TWIN_HR.set(None);
             let twin = create.create(&e.patch.alternate);
             count_twin(group, twin);
+            said_built(group, !twin.is_null(), true);
             e.alternate_twin.store(twin, Ordering::Release);
         }
     }
@@ -924,6 +1000,7 @@ fn bind_fixed(e: &Entry, container: &[u8], group: usize, pso: *mut c_void) -> *m
         FAST_FIXED.insert(pso as usize, twin, group);
     }
     a64(counters().groups[group].binds).fetch_add(1, Ordering::Relaxed);
+    said_bound(group);
     twin
 }
 fn bind_alternate(e: &Entry) -> Option<*mut c_void> {
@@ -936,7 +1013,43 @@ fn bind_alternate(e: &Entry) -> Option<*mut c_void> {
         return None;
     }
     a64(counters().groups[group].binds).fetch_add(1, Ordering::Relaxed);
+    said_bound(group);
     Some(twin)
+}
+// PUD-02a (r64): each group's first twin built, its first five failures, and its first bind, logged once a session, so
+// a play log shows which twins the game really draws with (the counters are exports no one reads in the headset).
+const SAID_BUILT: u32 = 1;
+const SAID_BOUND: u32 = 2;
+const SAID_FAIL_ONE: u32 = 4;
+const SAID_FAILS: u32 = 5;
+static SAID: [AtomicU32; GROUPS] = [const { AtomicU32::new(0) }; GROUPS];
+fn said_built(group: usize, ok: bool, could: bool) {
+    let Some(s) = SAID.get(group) else { return };
+    let (folder, _) = FOLDERS[group];
+    if ok {
+        if s.fetch_or(SAID_BUILT, Ordering::Relaxed) & SAID_BUILT == 0 {
+            cvr_host::log!("[shader-twins] {folder}: first twin built (PUD-02a)\n");
+        }
+    } else {
+        let before = s.fetch_add(SAID_FAIL_ONE, Ordering::Relaxed);
+        let n = before / SAID_FAIL_ONE + 1;
+        if n <= SAID_FAILS {
+            cvr_host::log!(
+                "[shader-twins] {folder}: a twin FAILED to build ({}; {n} of the first {SAID_FAILS} logged) (PUD-02a)\n",
+                if could { "the engine refused the pipeline" } else { "its description was already dropped" }
+            );
+        }
+    }
+}
+fn said_bound(group: usize) {
+    let Some(s) = SAID.get(group) else { return };
+    if s.load(Ordering::Relaxed) & SAID_BOUND != 0 {
+        return;
+    }
+    if s.fetch_or(SAID_BOUND, Ordering::Relaxed) & SAID_BOUND == 0 {
+        let (folder, _) = FOLDERS[group];
+        cvr_host::log!("[shader-twins] {folder}: first twin bound, engine stereo {} (PUD-02a)\n", if engine_stereo() { "on" } else { "off" });
+    }
 }
 fn fallback(e: Option<&Entry>, pso: *mut c_void) -> *mut c_void {
     match (e, e.and_then(|e| e.patch.fallback_group)) {

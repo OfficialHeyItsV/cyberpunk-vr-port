@@ -47,6 +47,8 @@ fn classes() -> Vec<&'static ClassDef> {
     v.extend(crate::mechanics::journal_watch::CLASSES.iter());
     v.extend(crate::mechanics::engine_services::CLASSES.iter());
     v.extend(crate::mechanics::arm_b::CLASSES.iter());
+    // SHD-06 (our r33): the data shard's scroll listener
+    v.extend(crate::mechanics::data_shard::CLASSES.iter());
     v
 }
 fn added() -> Vec<&'static Added> {

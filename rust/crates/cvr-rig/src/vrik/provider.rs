@@ -735,6 +735,8 @@ pub unsafe extern "C" fn SetVRMuzzlePos(_this: *mut c_void, frame: *mut Frame, _
     }
     MUZZLE_POS.set([x, y, z]);
     MUZZLE_POS_SEQ.fetch_add(1, Ordering::Relaxed);
+    // DOT-01: this tick's barrel, kept as this tick's camera sees it, for the laser (camera_link.rs, overlay_crosshair.rs)
+    super::camera_link::laser_sample_keep([x, y, z], MUZZLE_Q.get());
     if have_shared() {
         set_shared(200, x);
         set_shared(201, y);
@@ -776,6 +778,15 @@ pub unsafe extern "C" fn SetVRAimHit(_this: *mut c_void, frame: *mut Frame, _out
     AIM_NORMAL.set([nx, ny, nz]);
     AIM_HIT_SEQ.fetch_add(1, Ordering::Relaxed);
     AIM_HIT_STAMP_MS.store(tick_ms(), Ordering::Relaxed);
+}
+/// DOT-01: the aim line's last hit, for the laser's dot (overlay_crosshair.rs): the point into `out`, and when it was said
+/// (GetTickCount64 ms; 0: never).
+#[no_mangle]
+pub unsafe extern "C" fn cvr_provider_aim_hit(out: *mut [f32; 3]) -> u64 {
+    if !out.is_null() {
+        *out = AIM_HIT.get();
+    }
+    AIM_HIT_STAMP_MS.load(Ordering::Relaxed)
 }
 /// SetVRWeaponName(name): the weapon family in hand, as a file-name-safe lower-case key.
 #[no_mangle]
@@ -853,6 +864,13 @@ pub unsafe extern "C" fn VRHapticEvent(_this: *mut c_void, frame: *mut Frame, _o
     let (mut kind, mut hands) = (0i32, 0i32);
     params!(frame, kind, hands);
     cvr_haptics_play(kind, hands);
+}
+/// SetVRHapticPulse(hand, amplitude, durationMs) (r57): one pulse on one hand (0 left, 1 right), as 0.2.45 had it.
+#[no_mangle]
+pub unsafe extern "C" fn SetVRHapticPulse(_this: *mut c_void, frame: *mut Frame, _out: *mut c_void, _unused: i64) {
+    let (mut hand, mut amplitude, mut ms) = (-1i32, 0.0f32, 0i32);
+    params!(frame, hand, amplitude, ms);
+    super::haptics::scripted_pulse(hand, amplitude, ms);
 }
 macro_rules! state_setter {
     ($name:ident, $doc:literal, $v:ident: $t:ty = $init:expr, $body:block) => {

@@ -84,7 +84,8 @@ impl Flights {
         }
         None
     }
-    fn ray_first_hard(&mut self, cfg: &Cfg, a: V3, b: V3) -> Option<(V3, V3, String)> {
+    // SMK-01 (ours, r36 toss.lua): also the thrown cigarette's and lighter's (smoke_toss.rs), with the defaults
+    pub(super) fn ray_first_hard(&mut self, cfg: &Cfg, a: V3, b: V3) -> Option<(V3, V3, String)> {
         let s = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let len = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
         if len < 1e-6 {
@@ -105,7 +106,8 @@ impl Flights {
         }
         None
     }
-    fn floor_holds(&mut self, cfg: &Cfg, x: f64, y: f64, fz: f64) -> bool {
+    // SMK-01 (ours, r36 toss.lua): also the thrown cigarette's and lighter's (smoke_toss.rs), with the defaults
+    pub(super) fn floor_holds(&mut self, cfg: &Cfg, x: f64, y: f64, fz: f64) -> bool {
         let drop = cfg.f("grenade_flight_floor_drop", 0.05);
         let depth = cfg.f("grenade_flight_floor_probe", 50.0);
         let ground = |s: &mut Flights, gx: f64, gy: f64| s.ray_first_hard(cfg, [gx, gy, fz + 0.1], [gx, gy, fz - depth]).map(|h| h.0[2]);

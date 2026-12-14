@@ -68,9 +68,18 @@ const ENVELOPE0: Envelope = Envelope { amp: [0.0; SEGS], start: [0; SEGS], end: 
 struct State {
     hand: [Envelope; 2],
     pulse: [PulseRequest; 2],
+    /// MEL-40 (r113): the hand's pulse waits behind a block's buzz
+    waiting: [bool; 2],
 }
 /// 0 left, 1 right.
-static STATE: Mutex<State> = Mutex::new(State { hand: [ENVELOPE0; 2], pulse: [PULSE0; 2] });
+static STATE: Mutex<State> = Mutex::new(State { hand: [ENVELOPE0; 2], pulse: [PULSE0; 2], waiting: [false; 2] });
+/// MEL-40 (r113): pulses that waited behind a block's buzz, and pulses that went stale waiting, this launch.
+static PULSES_HELD: AtomicU32 = AtomicU32::new(0);
+static PULSES_LOST: AtomicU32 = AtomicU32::new(0);
+/// MEL-40: (pulses that waited behind a block's buzz, pulses lost waiting) this launch.
+pub fn pulse_counts() -> (u32, u32) {
+    (PULSES_HELD.load(Relaxed), PULSES_LOST.load(Relaxed))
+}
 static mut QPC_FREQ: i64 = 0;
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -158,12 +167,76 @@ pub unsafe fn pulse(hand: i32, amplitude: f32, duration_ms: i32) {
     state().pulse[hand as usize].merge(amplitude, duration_ms, GetTickCount64());
 }
 
+/// One pulse a script asks for (SetVRHapticPulse, r57, as 0.2.45's Natives/Registration.cpp PublishVRHaptic had it):
+/// `hand` 0 left, 1 right, `amplitude` 0 to 1, `duration_ms` 1 to 1000. Through OpenXR it is merged with a pending pulse,
+/// as a round's is; through the Toolkit bridge it goes scaled, as 0.2.45 sent it. The Link's and the perk-shard box's
+/// add-ons pulse with it (payout ticks, seat, hum, pop: LNK-11, LNK-13, SHR-08), and so do the car's doors.
+///
+/// # Safety
+/// Reads the haptics' exports.
+pub unsafe fn scripted_pulse(hand: i32, amplitude: f32, duration_ms: i32) {
+    if !HAPTIC_ROUTE.toolkit() {
+        pulse(hand, amplitude, duration_ms);
+    } else if (0..=1).contains(&hand)
+        && CyberpunkVR_Haptics != 0
+        && super::xr_calls::session_running()
+        && amplitude.is_finite()
+        && amplitude > 0.0
+        && amplitude <= 1.0
+    {
+        cvr_cpp_psvr2_pulse(hand, (amplitude * scale()).clamp(0.0, 1.0), duration_ms.clamp(1, 1000));
+    }
+}
+
+/// A JOLT OF THE CAR the player drives (r34, our Runtimes/Haptics.cpp VehicleJolt, which VRHapticEvent's kinds 100 to 299
+/// reached): `size` is the change in its velocity that its driving could not have made, m/s, read by cvr-ffi's driving
+/// mechanic from the car's own motion -- a crash, a kerb, a landing, never the engine. One knock in both hands, harder
+/// and longer as the jolt is: both grow with its root, as a shot's do with its kick. Before the gun/swing/road gain and
+/// the scale (the tick): 0.4 m/s, a kerb taken slowly, is a light 0.27 for 45 ms; 3 m/s, another car at a junction, 0.49
+/// for 71 ms; 8 m/s and more, a wall, 0.71 and up for 97 ms and more. Only while the player drives, at the "Driving crash
+/// and bump strength" (ini xr_vehicle_impact_haptic_gain; 0 switches it off).
+///
+/// # Safety
+/// Reads the haptics' exports.
+pub unsafe fn vehicle_jolt(size: f32) {
+    CyberpunkVR_HapticStats[7] += 1;
+    if !size.is_finite() || !(size > 0.0) {
+        return;
+    }
+    let gain = haptic_route::vehicle_impact_gain();
+    if !(gain > 0.0) || !g_isDriving.load(Relaxed) {
+        // Once each, so a log shows why a drive's knocks were not felt.
+        static TOLD_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        static TOLD_PASSENGER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        let off = !(gain > 0.0);
+        if !(if off { &TOLD_OFF } else { &TOLD_PASSENGER }).swap(true, Relaxed) {
+            cvr_host::log!(
+                "OpenXRManager[VehicleHaptics]: a crash/bump knock of {size:.1} m/s not played: {}.\n",
+                if off { "Driving crash and bump haptics is off" } else { "the player is not the driver" }
+            );
+        }
+        return;
+    }
+    let root = size.min(20.0).sqrt();
+    let amplitude = ((0.14 + 0.2 * root) * gain).min(1.0);
+    let ms = ((30.0 + 24.0 * root) as i32).clamp(30, 140);
+    pulse(0, amplitude, ms);
+    pulse(1, amplitude, ms);
+    static TOLD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !TOLD.swap(true, Relaxed) {
+        cvr_host::log!(
+            "OpenXRManager[VehicleHaptics]: first crash/bump knock from the car's motion: {size:.1} m/s, amplitude {amplitude:.2} for {ms} ms (strength {gain:.2}, before the gun/swing/road gain).\n"
+        );
+    }
+}
+
 /// Everything pending or playing dropped (the switch off, the session's end).
 #[no_mangle]
 pub unsafe extern "C" fn cvr_haptics_clear() {
     let mut s = state();
     s.hand = [ENVELOPE0; 2];
     s.pulse = [PULSE0; 2];
+    s.waiting = [false; 2];
     drop(s);
     haptic_route::clear_vehicle_haptics();
 }
@@ -309,7 +382,16 @@ pub unsafe extern "C" fn cvr_haptics_tick() {
         let (vehicle, vehicle_ms) = haptic_route::vehicle_haptics();
         for h in 0..2usize {
             let pulse = s.pulse[h];
-            s.pulse[h] = PULSE0;
+            // MEL-40 (r113): a pulse that comes while a block's, parry's, deflect's or pin's buzz runs waits for it to end
+            // (while fresh, 100 ms) instead of being lost; one under a melee hit's own buzz goes as before
+            let waits = pulse.fresh(now_ms) && gain > 0.0 && now < s.hand[h].done && s.hand[h].priority > 2 && s.hand[h].row != 14;
+            if waits && !s.waiting[h] {
+                PULSES_HELD.fetch_add(1, Relaxed);
+            } else if !waits && s.waiting[h] && !pulse.fresh(now_ms) {
+                PULSES_LOST.fetch_add(1, Relaxed);
+            }
+            s.waiting[h] = waits;
+            s.pulse[h] = if waits { pulse } else { PULSE0 };
             let e = &mut s.hand[h];
             // A block/parry takes precedence. Merge simultaneous swings/impacts, and keep their lifetime intact instead
             // of overwriting with engine rumble.

@@ -71,7 +71,7 @@ pub(crate) fn claim_on_init(ctrl: &Handle) -> bool {
     });
     st.ctrl = ctrl.clone();
     st.polished = false;
-    cvr_host::log!("[VRGameSettings] claimed embedded SettingsMainGameController {:016X}\n", ctrl.instance as usize);
+    cvr_host::vlog!("[VRGameSettings] claimed embedded SettingsMainGameController {:016X}\n", ctrl.instance as usize);
     true
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn release_on_uninit(ctrl: &Handle) -> bool {
     if let Some(st) = shared_lock().as_mut() {
         st.ctrl = Handle::null();
     }
-    cvr_host::log!("[VRGameSettings] released embedded SettingsMainGameController\n");
+    cvr_host::vlog!("[VRGameSettings] released embedded SettingsMainGameController\n");
     true
 }
 
@@ -106,7 +106,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = true;
         }
-        cvr_host::log!("[VRGameSettings] time paused (TimeDilation=0.0 + Invulnerable)\n");
+        cvr_host::vlog!("[VRGameSettings] time paused (TimeDilation=0.0 + Invulnerable)\n");
     } else {
         if !ts.is_null() {
             rt::call(&ts, "UnsetTimeDilation", &[A::Name(cname("VRSettings"))]);
@@ -119,7 +119,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = false;
         }
-        cvr_host::log!("[VRGameSettings] time resumed (TimeDilation unset)\n");
+        cvr_host::vlog!("[VRGameSettings] time resumed (TimeDilation unset)\n");
     }
 }
 
@@ -608,7 +608,7 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
     let n_dir = cross(r, u);
     let (p, q) = pose(add(c, mul(n_dir, -BACK_DEPTH)), r, u);
     m.gsettings.surf = spawn(m, SETTINGS_ENT, p, q);
-    cvr_host::log!("[VRGameSettings] spawned embedded {SETTINGS_ENT} id={:?}\n", m.gsettings.surf.id);
+    cvr_host::vlog!("[VRGameSettings] spawned embedded {SETTINGS_ENT} id={:?}\n", m.gsettings.surf.id);
 }
 
 /// Leave embedded Game Settings mode: flush/save immediate changes (or reject unconfirmed), despawn entity, resume time.
@@ -636,7 +636,7 @@ pub(super) fn leave(m: &mut Menu) {
     EMBED_CTRL_PTR.store(0, Ordering::Release);
     *shared_lock() = None;
     m.gsettings = GSettingsState::default();
-    cvr_host::log!("[VRGameSettings] left embedded Game Settings cleanly\n");
+    cvr_host::vlog!("[VRGameSettings] left embedded Game Settings cleanly\n");
 }
 
 fn hud_icon(host: &Handle, part: &str, x: f64, y: f64, size: f64, col: [f64; 3]) -> Handle {

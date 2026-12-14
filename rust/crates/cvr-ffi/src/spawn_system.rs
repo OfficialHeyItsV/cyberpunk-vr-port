@@ -876,6 +876,37 @@ pub(crate) fn spawned(id: u64) -> Handle {
 pub(crate) fn delete_spawned(id: u64) -> bool {
     present() && delete(id)
 }
+/// For the holsters (mechanics/holster.rs: their pieces under a tag of their own, with Cyber Engine Tweaks installed
+/// too): an entity of a template at a place under `tags` (VRSpawnTemplate's), its id, 0 none; whether one is still kept
+/// here (VRSpawnManaged's); the ids with a tag (VRSpawnTaggedIDs'); every one with a tag let go (VRSpawnDeleteTagged's).
+pub(crate) fn spawn_template_tagged(path: &str, appearance: u64, position: &[f32; 4], orientation: &[f32; 4], tags: &[u64]) -> u64 {
+    if !present() {
+        return 0;
+    }
+    // SAFETY: ResourceDepot::Get()->ResourceExists.
+    if unsafe { !crate::archive_ext::rt_depot_exists(crate::archive_ext::rt_depot_get(), resource_path(path)) } {
+        log!("[spawn] {path} is in no archive\n");
+        return 0;
+    }
+    spawn(template_record(path), appearance, position, orientation, tags)
+}
+pub(crate) fn managed(id: u64) -> bool {
+    present() && with(|s| s.by_id.get(&id).is_some_and(|sp| !sp.deleted))
+}
+pub(crate) fn tagged_ids(tag: u64) -> Vec<u64> {
+    if present() {
+        tagged(tag)
+    } else {
+        Vec::new()
+    }
+}
+pub(crate) fn delete_tagged(tag: u64) {
+    if present() {
+        for id in tagged(tag) {
+            delete(id);
+        }
+    }
+}
 /// VRSpawnDelete(id): the entity let go.
 ///
 /// # Safety

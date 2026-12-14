@@ -207,6 +207,9 @@ struct GloveState {
 const GLOVE0: GloveState =
     GloveState { pose: Targets { closed: [0.0; 5], straight: [0.0; 5] }, splay: [0.5; 4], splay_valid: false, epoch: !0, stamp: 0 };
 static mut GLOVES: [GloveState; 2] = [GLOVE0; 2];
+/// MNT-02 (r74): when the gloves' layer last posed each hand (now_ms), 0 when its last pass left the hand alone: the
+/// arm cyberware's passes put the same tracked fingers on (tracked_fingers_on_cyberware).
+static GLOVES_AT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 fn byte(v: f32) -> u64 {
     (clamp(if v.is_finite() { v } else { 0.0 }, 0.0, 1.0) * 255.0 + 0.5) as u64
@@ -483,6 +486,25 @@ pub unsafe extern "C" fn cvr_gestures_apply(buffer: *mut u8) {
     }
 }
 
+// SMK-01 (our r36, HandGestures.cpp SmokePoseHolds and ApplyGloves): THE SMOKING POSE'S HOLD ON A HAND, with a pose
+// captured for it -- the left hand's (side 0) lighter or, held there, the cigarette; the right hand's cigarette or,
+// left-handed, the lighter. A hand holding the cigarette or the lighter keeps that pose: the cigarette between two
+// straight fingers like a smoker's, the lighter in the hand with its thumb on the wheel (with finger tracking on, the
+// player's own fingers, round the controller, were drawn over both). They come back as that hand lets go.
+extern "C" {
+    static mut g_VRSmokeFingerHave: i32;
+    static mut g_VRSmokeFingerHaveL: i32;
+    static mut g_VRSmokeLeftUseCig: i32;
+    static mut g_VRSmokeRightLighter: i32;
+    static mut g_VRSmokeCigLHave: i32;
+}
+unsafe fn smoke_pose_holds(side: i32) -> bool {
+    if side == 0 {
+        return g_VRSmokeFingerActiveL != 0 && if g_VRSmokeLeftUseCig != 0 { g_VRSmokeCigLHave != 0 } else { g_VRSmokeFingerHaveL != 0 };
+    }
+    g_VRSmokeFingerActive != 0 && if g_VRSmokeRightLighter != 0 { g_VRSmokeFingerHaveL != 0 } else { g_VRSmokeFingerHave != 0 }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cvr_gestures_apply_gloves(buffer: *mut u8) {
     if buffer.is_null() || g_VRBind != 4 || CyberpunkVR_FingerBones == 0 {
@@ -492,9 +514,25 @@ pub unsafe extern "C" fn cvr_gestures_apply_gloves(buffer: *mut u8) {
     let epoch = g_VrikFrameEpoch.load(Ordering::Relaxed);
     for side in 0..2i32 {
         let s = side as usize;
+        // GRASP-HOLD (our r31, HandGestures.cpp ApplyGloves): A HAND HOLDING A THING keeps the grasp's fingers (a data
+        // shard in play, the lobby's things, a physics hand's prop). The player's own are round the controller, and over
+        // the grasp they left the thing hanging before an open hand (2026-11-21, Steam Frame finger tracking). They come
+        // back as the grasp lets go (VRGraspClear).
+        if super::grasp::grasp_holds_thing(s) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[gestures] finger tracking leaves a hand whose grasp holds a thing to the grasp (first this session: the {} hand)\n",
+                    if side == 0 { "left" } else { "right" }
+                );
+            }
+            GLOVES_AT[s].store(0, Ordering::Release);
+            continue;
+        }
         let mut curl = [0.0f32; 5];
         if !super::fingergrip::cvr_fingergrip_tracked_curl(side, curl.as_mut_ptr()) {
             GLOVES[s] = GLOVE0;
+            GLOVES_AT[s].store(0, Ordering::Release);
             continue;
         }
         // A hand on a weapon -- the gun in it, the support hand of a two-handed grip, or something the port puts in it
@@ -502,6 +540,13 @@ pub unsafe extern "C" fn cvr_gestures_apply_gloves(buffer: *mut u8) {
         // handle are not round the gun's grip, and laid over the hold they went through it (issue #313).
         if weapon_held(side, now) || cvr_gestures_port_holds(side) || core::ptr::read_volatile(&raw const CyberpunkVR_TwoHandActive) != 0 {
             GLOVES[s] = GLOVE0;
+            GLOVES_AT[s].store(0, Ordering::Release);
+            continue;
+        }
+        // SMK-01: a hand the smoking pose holds keeps it (smoke_pose_holds, above)
+        if smoke_pose_holds(side) {
+            GLOVES[s] = GLOVE0;
+            GLOVES_AT[s].store(0, Ordering::Release);
             continue;
         }
         let g = &mut GLOVES[s];
@@ -532,7 +577,37 @@ pub unsafe extern "C" fn cvr_gestures_apply_gloves(buffer: *mut u8) {
         } else {
             g.splay_valid = false;
         }
+        GLOVES_AT[s].store(now.max(1), Ordering::Release);
     }
+}
+
+pub unsafe fn tracked_fingers_on_cyberware(buffer: *mut u8, side: i32) -> bool {
+    if buffer.is_null() || !(0..2).contains(&side) || CyberpunkVR_FingerBones == 0 || !cvr_settings::mantis::fingers_on() {
+        return false;
+    }
+    let s = side as usize;
+    let at = GLOVES_AT[s].load(Ordering::Acquire);
+    let now = now_ms();
+    if at == 0 || now < at || now - at > 250 {
+        return false;
+    }
+    let mut posed = [0i32; 5];
+    let pose = GLOVES[s].pose;
+    pose_digits(buffer, side, &pose, None, &mut posed, true, 0);
+    let (splay, splay_valid) = (GLOVES[s].splay, GLOVES[s].splay_valid);
+    if splay_valid && CyberpunkVR_FingerSpreadOn != 0 && CyberpunkVR_FingerSpread > 0.0 {
+        spread_digits(buffer, side, &splay, min(CyberpunkVR_FingerSpread, 2.0));
+    }
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Ordering::Relaxed) {
+        cvr_host::log!(
+            "[gestures] finger tracking poses the Mantis Blades' hands (MNT-02) (first this session: the {} hand, {} finger joints)\n",
+            if side == 0 { "left" } else { "right" },
+            posed.iter().sum::<i32>()
+        );
+    }
+    cvr_settings::mantis::note_fingers(s);
+    true
 }
 
 #[no_mangle]

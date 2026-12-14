@@ -507,9 +507,15 @@ unsafe fn player_pass_work(a1: *mut u8, pose_desc: *mut u8, bone_buf: *mut u8, t
         cvr_anim_two_hand_fingers(bone_buf);
     }
     cvr_anim_grasp_fingers(bone_buf);
+    // THE GRIP KEPT THROUGH A QUICK SWAP (our r44; weapon_grip.rs): the reload layer's whole-hand poses are the free
+    // hand's. A hand that holds a firearm has its fingers taken here...
+    super::weapon_grip::guard(bone_buf, false);
     if g_VRReloadFingerActive[0] != 0 || g_VRReloadFingerActive[1] != 0 {
         cvr_anim_reload_finger_pose(bone_buf);
     }
+    // ...and put back here, if that layer wrote a whole hand's pose over them. In every pass, the layer run or not:
+    // what each hand holds is counted from these calls.
+    super::weapon_grip::guard(bone_buf, true);
     cvr_anim_wheel_fingers(bone_buf);
     if g_VRSmokeFingerCount > 0 || g_VRSmokeCigIdx >= 0 {
         cvr_anim_smoking_cig_pose(bone_buf);
@@ -545,8 +551,15 @@ unsafe fn player_pass_work(a1: *mut u8, pose_desc: *mut u8, bone_buf: *mut u8, t
             }
         }
     }
+    // THE HAND ON THE WEAPON (our r43; weapon_grip.rs): the fingers as every layer above left them are taken here,
+    // before the gloves write the player's own over them...
+    super::weapon_grip::before(bone_buf);
     // GLOVES LAST.
     cvr_gestures_apply_gloves(bone_buf);
+    // ...and given back to a hand that holds a weapon (its fist was the player's fingers round the controller, the
+    // gun's grip through it), the index finger laid on the trigger. Before finger_contact, which publishes the
+    // fingers as drawn.
+    super::weapon_grip::after(bone_buf);
     // FINGERS ON THE WORLD, over every layer: a hand whose body stopped at a table bends its fingers on it
     // (finger_contact). Not a hand whose fingers a carried body or a reload's hand-off owns.
     {
@@ -556,6 +569,9 @@ unsafe fn player_pass_work(a1: *mut u8, pose_desc: *mut u8, bone_buf: *mut u8, t
     cvr_anim_note_finger_flex(bone_buf, true);
 
     camera_bone_freeze(bone_buf);
+    // THE VIEW HELD STILL THROUGH A SHOT (shot_camera_hold.rs, r68): the camera's bone where it stood before the
+    // round while the shot's animation plays (a revolver's camera recoil moves the bone above the frozen five).
+    super::shot_camera_hold::apply(bone_buf, vrik_now_ms(), super::recoil::RecoilLastShotMs(), pose_mounted, pose_ladder);
 
     // VRIK FULL-ARM IK (mode 4), not while head aim owns the weapon.
     if is_controller_vrik_enabled(g_VRBind, head_aim_work) && !g_pSharedHands.is_null() && g_VRBoneCount > 0
@@ -1287,7 +1303,17 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 && CyberpunkVR_CarryLeft == 0
                 && !super::xinput::HAND_EMPTY.load(core::sync::atomic::Ordering::Relaxed);
             // the drawn weapon's own wrist turn (weapon_wrist), only while this hand actually holds it
-            let wrist_r: Q = if right_holds_weapon { super::weapon_wrist::apply_hand(1, wrist_r_base) } else { wrist_r_base };
+            // (our r44: not where the hand's turn is the rifles' line's, weapon_grip::align_covers: no gun turned twice;
+            // r102: 0.2.8.5's per-weapon grip offset below goes by the same answer)
+            let wrist_covered_r = super::weapon_grip::align_covers(1);
+            let wrist_r: Q = if right_holds_weapon && !wrist_covered_r {
+                super::weapon_wrist::apply_hand(1, wrist_r_base)
+            } else {
+                wrist_r_base
+            };
+            // EVERY GUN ON THE RIFLES' LINE (our r44; weapon_grip.rs): the wrist's calibration turned by what the gun in
+            // this hand is off that line, before anything is built from it. No gun, or a rifle: as it was.
+            let wrist_r: Q = super::weapon_grip::align_wrist(1, wrist_r);
             let off_r: V3 = [g_VROffRX, g_VROffRY, g_VROffRZ];
             let shoulder_body_r: V3 = [g_VRShoulderRX, g_VRShoulderRY, g_VRShoulderRZ];
             let mut shoulder_model_r: V3 = [0.0; 3];
@@ -1302,6 +1328,11 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             }
             VRIK_BuildHandTarget(shoulder_model_r.as_ptr(), shoulder_body_r.as_ptr(), hmd_rel.as_ptr(), vr_pos.as_ptr(),
                 vr_quat.as_ptr(), wrist_r.as_ptr(), g_VRScaleR, off_r.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
+            // MNT-05 (r79): the real hand's distance from this shoulder, for the Mantis Blades' reach (cyberware.rs)
+            super::cyberware::note_real_hand(1, &shoulder_body_r, &hmd_rel, &vr_pos);
+            // our r44: ...and the wrist's target moved so that the gun's grip stays where the unturned hand had it. Where
+            // the hand is built again below, from the view, its target is moved again there.
+            super::weapon_grip::align_shift(1, &hand_rot, &mut target);
             // HAND == GIZMO.
             let mut vr_view_pos_m: V3 = [0.0; 3];
             let mut vr_view_rot_m: Q = ID;
@@ -1332,8 +1363,11 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     let mut hm: Q = [0.0; 4];
                     VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), g_VRScaleR,
                         off_r.as_ptr(), target.as_mut_ptr(), hm.as_mut_ptr());
+                    // our r44: the gun's grip kept where the unturned hand had it (weapon_grip::align_shift). BEFORE the
+                    // kick, the carry's return and the two-hand hold, which all go by the wrist and the gun on it.
+                    super::weapon_grip::align_shift(1, &qmul_n(&hm, &wrist_r), &mut target);
                     super::weapon_wrist::note_bare_gun_world(1, qmul_n(&m2w, &recoil_weapon_frame(hm, Some(wrist_r_base), false)));
-                    if right_holds_weapon {
+                    if right_holds_weapon && !wrist_covered_r {
                         if let Some(goff) = super::weapon_wrist::offset_hand(1) {
                             let gr = recoil_weapon_frame(hm, Some(wrist_r), false);
                             let d = qrot(&gr, &goff);
@@ -1360,6 +1394,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 } else {
                     base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, g_VRScaleR, &cam_model_hand_rot,
                         &hand_anchor, &off_r, &wrist_r, &mut target, &mut hand_rot);
+                    super::weapon_grip::align_shift(1, &hand_rot, &mut target); // our r44: the gun's grip kept where it was
                 }
             }
             if dbg_hand_diag {
@@ -1368,7 +1403,10 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 let sz = target[2] - dbg_target_pre_stop[2];
                 CyberpunkVR_DebugHandMissMm = sqrt(sx * sx + sy * sy + sz * sz) * 1000.0;
             }
-            rh_wrist_model = target;
+            // our r44: the controller's own wrist, without the turn onto the rifles' line (weapon_grip::align_plain). The
+            // holster's zones, the wheel and the menus' pointer are measured from the player's hand, not from the gun's.
+            let (plain_target_r, plain_rot_r) = super::weapon_grip::align_plain(1, &target, &hand_rot);
+            rh_wrist_model = plain_target_r;
             // SHAKE, MEASURED AT FIVE LEVELS (second differences of consecutive fresh solves).
             {
                 let mut av: V3 = [0.0; 3];
@@ -1402,8 +1440,8 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             if CyberpunkVR_XrDeepDiag != 0 {
                 VRIK_NoteShake(1, 2, target.as_ptr());
             }
-            cvr_anim_wheel_store_target(0, target.as_ptr());
-            VRIK_NoteHandAim(0, target.as_ptr(), hand_rot.as_ptr());
+            cvr_anim_wheel_store_target(0, plain_target_r.as_ptr());
+            VRIK_NoteHandAim(0, plain_target_r.as_ptr(), plain_rot_r.as_ptr());
             if left_firearm && solved_support && !arm_to_anim_r {
                 apply_firearm_support_stop(1, &mut target, &mut hand_rot);
             } else {
@@ -1526,7 +1564,13 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             let mut hand_rot: Q = [0.0; 4];
             let wrist_l_base: Q = [g_VRWristL_I, g_VRWristL_J, g_VRWristL_K, g_VRWristL_R];
             // Applies to single left-handed weapon OR dual-wield left weapon (no-op when left hand holds no weapon).
-            let wrist_l: Q = super::weapon_wrist::apply_hand(0, wrist_l_base);
+            // (our r44: weapon_wrist's turn not where the hand's turn is the rifles' line's, weapon_grip::align_covers;
+            // r102: 0.2.8.5's per-weapon grip offset below goes by the same answer)
+            let wrist_covered_l = super::weapon_grip::align_covers(0);
+            let wrist_l: Q = if wrist_covered_l { wrist_l_base } else { super::weapon_wrist::apply_hand(0, wrist_l_base) };
+            // EVERY GUN ON THE RIFLES' LINE (our r44; weapon_grip.rs): the wrist's calibration turned by what the gun in
+            // this hand is off that line, before anything is built from it. No gun, or a rifle: as it was.
+            let wrist_l: Q = super::weapon_grip::align_wrist(0, wrist_l);
             let off_l: V3 = [g_VROffLX, g_VROffLY, g_VROffLZ];
             let shoulder_body_l: V3 = [g_VRShoulderLX, g_VRShoulderLY, g_VRShoulderLZ];
             let mut shoulder_model_l: V3 = [0.0; 3];
@@ -1541,6 +1585,11 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             }
             VRIK_BuildHandTarget(shoulder_model_l.as_ptr(), shoulder_body_l.as_ptr(), hmd_rel.as_ptr(), vr_pos.as_ptr(),
                 vr_quat.as_ptr(), wrist_l.as_ptr(), g_VRScaleL, off_l.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
+            // MNT-05 (r79): the real hand's distance from this shoulder, for the Mantis Blades' reach (cyberware.rs)
+            super::cyberware::note_real_hand(0, &shoulder_body_l, &hmd_rel, &vr_pos);
+            // our r44: ...and the wrist's target moved so that the gun's grip stays where the unturned hand had it. Where
+            // the hand is built again below, from the view, its target is moved again there.
+            super::weapon_grip::align_shift(0, &hand_rot, &mut target);
             if cam_model_valid {
                 let mut vp_view: V3 = [0.0; 3];
                 if resolve_view_world(&mut vp_view) {
@@ -1550,10 +1599,14 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     let mut hm: Q = [0.0; 4];
                     VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), g_VRScaleL,
                         off_l.as_ptr(), target.as_mut_ptr(), hm.as_mut_ptr());
+                    // our r44: the gun's grip kept where the unturned hand had it (weapon_grip::align_shift). BEFORE the
+                    // kick, the carry's return and the two-hand hold, which all go by the wrist and the gun on it.
+                    super::weapon_grip::align_shift(0, &qmul_n(&hm, &wrist_l), &mut target);
                     super::weapon_wrist::note_bare_gun_world(0, qmul_n(&m2w, &recoil_weapon_frame(hm, Some(wrist_l_base), true)));
+                    // LEFT-HANDED THIS IS THE WEAPON HAND.
                     // Apply per-weapon + global 3D grip offset on left hand when holding a weapon (LH or dual-wield).
                     let weapon_hand_l = cvr_anim_weapon_in_left_hand();
-                    if weapon_hand_l || super::weapon_arm::cvr_anim_two_guns_in_hand() || CyberpunkVR_TwoHandActive == 0 {
+                    if (weapon_hand_l || super::weapon_arm::cvr_anim_two_guns_in_hand() || CyberpunkVR_TwoHandActive == 0) && !wrist_covered_l {
                         if let Some(goff) = super::weapon_wrist::offset_hand(0) {
                             let gr = recoil_weapon_frame(hm, Some(wrist_l), true);
                             let d = qrot(&gr, &goff);
@@ -1600,15 +1653,19 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 } else {
                     base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, g_VRScaleL, &cam_model_hand_rot,
                         &hand_anchor, &off_l, &wrist_l, &mut target, &mut hand_rot);
+                    super::weapon_grip::align_shift(0, &hand_rot, &mut target); // our r44: the gun's grip kept where it was
                 }
             }
             if CyberpunkVR_XrDeepDiag != 0 {
                 VRIK_NoteShake(0, 2, target.as_ptr());
             }
-            lh_wrist_model = target;
+            // our r44: the controller's own wrist, without the turn onto the rifles' line (weapon_grip::align_plain). The
+            // holster's zones, the wheel and the menus' pointer are measured from the player's hand, not from the gun's.
+            let (plain_target_l, plain_rot_l) = super::weapon_grip::align_plain(0, &target, &hand_rot);
+            lh_wrist_model = plain_target_l;
             lh_wrist_valid = true;
-            cvr_anim_wheel_store_target(1, target.as_ptr());
-            VRIK_NoteHandAim(1, target.as_ptr(), hand_rot.as_ptr());
+            cvr_anim_wheel_store_target(1, plain_target_l.as_ptr());
+            VRIK_NoteHandAim(1, plain_target_l.as_ptr(), plain_rot_l.as_ptr());
             if !left_firearm && solved_support && !arm_to_anim_l {
                 apply_firearm_support_stop(0, &mut target, &mut hand_rot);
                 CarryRecordLeft(target.as_ptr(), hand_rot.as_ptr());

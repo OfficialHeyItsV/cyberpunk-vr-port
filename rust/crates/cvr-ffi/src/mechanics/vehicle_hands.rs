@@ -774,7 +774,7 @@ fn take(s: &mut State, _pl: &Handle, side: usize, v: &Handle, part: i32, slot: u
     log!("[vehicle-hands] panel {part} ({}) taken by hand {side}, {} (from Rust)\n", CName(slot).text(), if was_open { "open" } else { "opening" });
 }
 fn haptic(side: usize, strength: f32, ms: f32) {
-    native::<()>("SetVRHapticPulse", &[Value::Int32(side as i32), Value::Float(strength), Value::Float(ms)]);
+    native::<()>("SetVRHapticPulse", &[Value::Int32(side as i32), Value::Float(strength), Value::Int32(ms.round() as i32)]);
 }
 /// The mechanics' frame (the Driving mod's onUpdate).
 pub(in crate::mechanics) fn tick(dt: f32) {

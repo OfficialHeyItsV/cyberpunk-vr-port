@@ -553,3 +553,200 @@ pub unsafe extern "C" fn cvr_camera_body_anchor_yaw(fallback: f32) -> f32 {
     }
     2.0 * atan2(z, w)
 }
+
+// ---- DOT-01: THE LASER, TIED TO THE PICTURE IT IS DRAWN ON (our 0.2.45 include/Overlay/LaserFrames.hpp, and the sample its
+// SetVRMuzzle kept, src/Natives/OrientationProvider.cpp)
+//
+// The laser is painted over a finished picture, and from numbers of three moments: the camera's turn of the frame being
+// shown (the barrel frame above), the muzzle the weapon mechanic said last (a tick or two newer than that frame), and the
+// head's place as last located (newer again). Standing still they agree. Turning the head, walking, turning by the stick or
+// moving the gun they do not: the line was put where the barrel is NOW over a picture of where it WAS, and it left the gun
+// in the picture by as much as had moved in between -- a beam that slides off its barrel and follows the head.
+//
+// So each time the weapon mechanic says the muzzle (SetVRMuzzlePos, just after SetVRMuzzleQuat), the barrel is kept AS THAT
+// TICK'S CAMERA SEES IT -- the muzzle from the located eye and the barrel's direction, in the camera's own axes (x right,
+// y forward, z up) -- with that camera's turn beside it. The frame being shown knows the turn it was drawn with
+// (BarrelFrame::cam_quat, read off the render camera), and that turn is the one its tick located: the sample with the same
+// turn is the gun exactly as it stands in this picture. Nothing of another moment is mixed in, so the line cannot leave the
+// barrel, whatever moves.
+//
+// One writer (the muzzle native, the game thread), one reader (the crosshair, at Present): a lock round sixteen copies.
+
+extern "C" {
+    // vrcore_exports.rs: the camera hook's last located camera (locate_camera.rs writes them), as the old SetVRMuzzle read it
+    static g_lastLocateQuat: [f32; 4];
+    static g_lastLocatePosFP: [i32; 3];
+}
+
+/// cvr::laser::Sample: one tick's barrel, as that tick's camera saw it (overlay_crosshair.rs declares the same layout).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaserSample {
+    /// That tick's camera, the game's world (x y z w).
+    pub cam: [f32; 4],
+    /// The muzzle from the located eye, in the camera's axes (x right, y forward, z up), world metres.
+    pub at: [f32; 3],
+    /// The barrel's direction, the same axes.
+    pub along: [f32; 3],
+    /// When it was said (GetTickCount64 ms).
+    pub ms: u64,
+    /// 1, 2, 3...: the order they were said in (0: none).
+    pub seq: u32,
+}
+const LASER_NONE: LaserSample = LaserSample { cam: [0.0, 0.0, 0.0, 1.0], at: [0.0; 3], along: [0.0, 1.0, 0.0], ms: 0, seq: 0 };
+/// cvr::laser::Found: the sample kept for a camera (overlay_crosshair.rs declares the same layout).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaserFound {
+    pub sample: LaserSample,
+    /// Its camera is the one asked for (within 0.16 degrees), not merely the nearest.
+    pub exact: bool,
+    /// How many newer samples there are.
+    pub behind: i32,
+    /// How far its camera is turned from the one asked for, degrees.
+    pub off_deg: f32,
+}
+const LASER_KEPT: usize = 16;
+const LASER_FRESH_MS: u64 = 300;
+/// A frame is shown at most this many ticks after its tick was said.
+const LASER_BACK: u32 = 5;
+/// Cameras this near (in 1 - |dot|) are one camera: the head stood still.
+const LASER_SAME: f64 = 2e-7;
+/// Within this, the camera asked for (0.16 degrees).
+const LASER_EXACT: f64 = 1e-6;
+/// Within this, near enough to stand for it (2 degrees).
+const LASER_NEAR: f64 = 1.5e-4;
+struct LaserFrames {
+    kept: [LaserSample; LASER_KEPT],
+    said: u32,
+    /// How many ticks behind the newest the frame shown was, at the last clear answer.
+    depth: u32,
+}
+static LASER_FRAMES: Mutex<LaserFrames> = Mutex::new(LaserFrames { kept: [LASER_NONE; LASER_KEPT], said: 0, depth: 1 });
+
+fn laser_fresh(s: &LaserSample, now_ms: u64) -> bool {
+    s.seq != 0 && now_ms >= s.ms && now_ms - s.ms <= LASER_FRESH_MS
+}
+fn laser_newer(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+/// |dot| of two turns: 1 when they are the same turn (-1 for one that is no turn).
+fn laser_agree(a: &[f32; 4], b: &[f32; 4]) -> f64 {
+    let d = a[0] as f64 * b[0] as f64 + a[1] as f64 * b[1] as f64 + a[2] as f64 * b[2] as f64 + a[3] as f64 * b[3] as f64;
+    let na = a[0] as f64 * a[0] as f64 + a[1] as f64 * a[1] as f64 + a[2] as f64 * a[2] as f64 + a[3] as f64 * a[3] as f64;
+    let nb = b[0] as f64 * b[0] as f64 + b[1] as f64 * b[1] as f64 + b[2] as f64 * b[2] as f64 + b[3] as f64 * b[3] as f64;
+    if !(na > 1e-12) || !(nb > 1e-12) || !(d + na + nb).is_finite() {
+        return -1.0;
+    }
+    d.abs() / (na * nb).sqrt()
+}
+impl LaserFrames {
+    fn push(&mut self, mut s: LaserSample) {
+        self.said = self.said.wrapping_add(1);
+        if self.said == 0 {
+            self.said = 1;
+        }
+        s.seq = self.said;
+        self.kept[s.seq as usize % LASER_KEPT] = s;
+    }
+    /// The sample of the tick this camera belongs to, among the last few ticks: a head that comes back to where it was a
+    /// moment ago (a nod, a shake) has the same camera as an old tick, and that tick's gun is not this frame's. With the head
+    /// still several ticks have the same camera: then the one as far behind the newest as the last clear answer was (frames
+    /// are shown about that many ticks after they are said). A camera none of them is near (a scene's, a sight's) gets the
+    /// newest, `exact` false. None when nothing fresh is kept.
+    fn find(&mut self, cam: &[f32; 4], now_ms: u64) -> Option<LaserFound> {
+        let mut newest: Option<usize> = None;
+        for (i, s) in self.kept.iter().enumerate() {
+            if laser_fresh(s, now_ms) && newest.is_none_or(|n| laser_newer(s.seq, self.kept[n].seq)) {
+                newest = Some(i);
+            }
+        }
+        let newest = newest?;
+        let last = self.kept[newest].seq;
+        let recent = |s: &LaserSample| laser_fresh(s, now_ms) && last.wrapping_sub(s.seq) <= LASER_BACK;
+        let mut best = -1.0f64;
+        for s in &self.kept {
+            if recent(s) {
+                best = best.max(laser_agree(&s.cam, cam));
+            }
+        }
+        if !(best >= 0.0) || !best.is_finite() {
+            return None;
+        }
+        let miss = 1.0 - best;
+        let mut pick = newest;
+        if miss <= LASER_NEAR {
+            let wanted = last.wrapping_sub(self.depth);
+            let (mut alike, mut latest, mut at_depth) = (0u32, None::<usize>, None::<usize>);
+            for (i, s) in self.kept.iter().enumerate() {
+                if !recent(s) || laser_agree(&s.cam, cam) < best - LASER_SAME {
+                    continue;
+                }
+                alike += 1;
+                if latest.is_none_or(|l| laser_newer(s.seq, self.kept[l].seq)) {
+                    latest = Some(i);
+                }
+                if s.seq == wanted {
+                    at_depth = Some(i);
+                }
+            }
+            pick = match at_depth {
+                Some(d) if alike > 1 => d,
+                _ => latest.unwrap_or(newest),
+            };
+            if alike == 1 && miss <= LASER_EXACT {
+                self.depth = last.wrapping_sub(self.kept[pick].seq).min(4);
+            }
+        }
+        let sample = self.kept[pick];
+        Some(LaserFound {
+            sample,
+            exact: miss <= LASER_EXACT,
+            behind: last.wrapping_sub(sample.seq) as i32,
+            off_deg: (2.0 * laser_agree(&sample.cam, cam).min(1.0).acos() * 57.29577951308232) as f32,
+        })
+    }
+}
+
+/// DOT-01: keep the muzzle the weapon mechanic has just said, as this tick's camera sees it (SetVRMuzzlePos calls it):
+/// `muzzle` its world position, `q` its world orientation (+Y the barrel) as SetVRMuzzleQuat gave it. Nothing is kept
+/// without a located camera, and not for the identity's +Y, which is no barrel (final_camera.rs latches past it too).
+pub fn laser_sample_keep(muzzle: [f32; 3], q: [f32; 4]) {
+    // SAFETY: the camera hook's exported words, read as weapon_aim.rs reads them.
+    let (cam, eye) = unsafe { (core::ptr::read_volatile(&raw const g_lastLocateQuat), core::ptr::read_volatile(&raw const g_lastLocatePosFP)) };
+    let eye = eye.map(|v| v as f32 / 131072.0);
+    let n = cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2] + cam[3] * cam[3];
+    if !(n > 1e-12) || !n.is_finite() || !(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2] > 1.0) {
+        return;
+    }
+    let cam = cam.map(|v| v / n.sqrt());
+    let (i, j, k, r) = (q[0], q[1], q[2], q[3]);
+    let fwd = [2.0 * (i * j - k * r), 1.0 - 2.0 * (i * i + k * k), 2.0 * (j * k + i * r)];
+    if fwd == [0.0, 1.0, 0.0] || !(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2] > 0.25) {
+        return;
+    }
+    let to_camera = [-cam[0], -cam[1], -cam[2], cam[3]];
+    let at = cvr_camera::overlay_projection::rotate([muzzle[0] - eye[0], muzzle[1] - eye[1], muzzle[2] - eye[2]], to_camera);
+    let along = cvr_camera::overlay_projection::rotate(fwd, to_camera);
+    if !at.iter().chain(along.iter()).all(|v| v.is_finite()) {
+        return;
+    }
+    // SAFETY: a plain clock read.
+    let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    LASER_FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push(LaserSample { cam, at, along, ms, seq: 0 });
+}
+/// DOT-01: the sample kept for the camera `cam` (a shown frame's BarrelFrame::cam_quat) at `now_ms` (GetTickCount64). False
+/// when no fresh one is kept; `out` is then untouched.
+#[no_mangle]
+pub unsafe extern "C" fn cvr_camera_laser_sample_find(cam: *const [f32; 4], now_ms: u64, out: *mut LaserFound) -> bool {
+    if cam.is_null() || out.is_null() {
+        return false;
+    }
+    match LASER_FRAMES.lock().unwrap_or_else(|e| e.into_inner()).find(&*cam, now_ms) {
+        Some(found) => {
+            *out = found;
+            true
+        }
+        None => false,
+    }
+}

@@ -34,6 +34,8 @@ extern "C" {
     /// GetShotShared (src/Core/VrCore.cpp).
     fn cvr_cpp_shot_shared() -> *mut f32;
     fn cvr_cpp_verbose_log() -> i32;
+    /// The menu's mode (cvr-render cpp_services.rs): 0 in gameplay.
+    fn cvr_cpp_menu_mode() -> i32;
 }
 
 /// PlayerPuppet's properties read here and whether VehicleComponent::IsDriver exists; looked up once.
@@ -242,7 +244,78 @@ pub extern "C" fn cvr_cpp_refresh_player_camera_state() {
         } else if p.is_null() {
             g_sceneTier.store(0, Relaxed);
         }
+        // VEH-01 (r97): the view recentred on the seat; VEH-01b (r98): as V starts getting in.
+        seat_recenter(mounted_identity, vehicle_state, g_sceneTier.load(Relaxed), mounted_bike);
     }
+}
+
+struct SeatRecenter {
+    /// The vehicle V is mounted to (0: none), when V was first seen settled in it, and whether it was recentred.
+    mount: usize,
+    since: Option<std::time::Instant>,
+    done: bool,
+}
+static SEAT: Mutex<SeatRecenter> = Mutex::new(SeatRecenter { mount: 0, since: None, done: false });
+/// The head turning faster than this (deg/s) waits (a glance about is not "ahead"), at most this long (s): well inside
+/// the enter animation (about 2 to 3 s), so the recenter still lands under its move.
+const SEAT_STILL_DEG_S: f32 = 45.0;
+const SEAT_TURNING_CAP_S: f32 = 1.0;
+
+fn seat_recenter(mounted: usize, vehicle_state: i32, tier: i32, bike: bool) {
+    // SAFETY: the XR half's head block, a static of the DLL.
+    let head = unsafe { &*cvr_xr::tracking::cvr_xr_head_shared() };
+    let held = {
+        let mut s = SEAT.lock().unwrap_or_else(|e| e.into_inner());
+        if mounted != s.mount {
+            // Got in (or out, or into another): this mount starts afresh.
+            *s = SeatRecenter { mount: mounted, since: None, done: false };
+        }
+        if mounted == 0 || s.done {
+            return;
+        }
+        // From the mount's start (getting in, or already seated after a load), but not a passenger's window combat: the
+        // game's lean-out camera rules there.
+        let window_combat = cvr_body::policy::is_passenger_window_combat(vehicle_state);
+        // SAFETY: the plugin's menu flag.
+        let menu = unsafe { cvr_cpp_menu_mode() } != 0;
+        if window_combat || tier >= 4 || menu || !head.pose_valid.load(Relaxed) {
+            s.since = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let held = now.duration_since(*s.since.get_or_insert(now)).as_secs_f32();
+        let w = [head.ang_vel[0].load(), head.ang_vel[1].load(), head.ang_vel[2].load()];
+        let turning = head.vel_valid.load(Relaxed) && (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().to_degrees() > SEAT_STILL_DEG_S;
+        if turning && held < SEAT_TURNING_CAP_S {
+            return;
+        }
+        s.done = true;
+        held
+    };
+    // What the seat would have shown without it: the head against the last recenter, less what the capsule took up.
+    let p = [head.pos[0].load(), head.pos[1].load(), head.pos[2].load()];
+    let q = [head.ori[0].load(), head.ori[1].load(), head.ori[2].load(), head.ori[3].load()];
+    // SAFETY: the room-scale state's read, as LocateCamera makes it every frame.
+    let taken = unsafe { cvr_rig::vrik::roomscale_move::cvr_roomscale_camera_consumed() };
+    let (right, ahead, up) = (p[0] - taken.x, -p[2] - taken.y, p[1]);
+    let left_deg = (2.0 * (q[0] * q[2] + q[3] * q[1])).atan2(1.0 - 2.0 * (q[0] * q[0] + q[1] * q[1])).to_degrees();
+    cvr_xr::tracking::cvr_xr_request_recenter();
+    log::write(&format!(
+        "[vehicle] V gets into the {} ({}), as the enter animation starts (VEH-01b): the view recentred on the seat, as F7 does (VEH-01, from Rust); the head had been {:.2} m right, {:.2} m ahead, {:.2} m up and {:.0} deg left of the last recenter ({:.1} s after the mount)\n",
+        if bike { "bike" } else { "vehicle" },
+        match vehicle_state {
+            1 => "driving".to_string(),
+            3 => "a passenger".to_string(),
+            4 => "getting in".to_string(),
+            6 => "driver combat".to_string(),
+            n => format!("vehicle state {n}"),
+        },
+        right,
+        ahead,
+        up,
+        left_deg,
+        held
+    ));
 }
 
 /// VehicleComponent::IsDriver(GameInstance, player) (formerly src/Camera/PlayerCameraState.cpp's): 1 or 0, -1 without

@@ -1958,9 +1958,10 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         changed |= ui::combo_z(
             c"Peripheral quality",
             &mut foveated.mode,
-            b"Off\0Quality\0Balanced\0Performance\0\0",
+            b"Off\0Quality\0Balanced\0Performance\0Ultra performance\0Extreme\0\0",
         );
-        ui::tooltip(c"The center follows game DLSS/DLAA. Peripheral DLAA uses 100%% / 75%% / 50%% of the game's render resolution.");
+        // FOV-01 part b: the far periphery's five levels, the two lowest meant with rings.
+        ui::tooltip(c"The center follows game DLSS/DLAA. The far periphery's DLAA uses 100%% / 75%% / 50%% / 33%% / 25%% of the game's render resolution.\nThis is the outermost zone. The two lowest are meant with rings (Zones 3 or 4), which soften the step.");
         let mut fsr_mode = crate::foveated_fsr::mode();
         if ui::combo_z(
             c"FSR peripheral quality",
@@ -2031,7 +2032,52 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             // SAFETY: the caller's bool.
             unsafe { *foveated_editing = editing };
         }
-        changed |= ui::checkbox(c"Show region boundary", &mut foveated.show_boundary);
+        // FOV-01 on 0.2.7: Region tracking above (0.2.7's own) moves the centre; ours is the eye-tracking offset
+        // (every gaze user's, 0.2.7's centre included) and its calibration.
+        // SAFETY: the snapshot's foveatedExtras member is a foveated::Extras (44 bytes, 4-aligned).
+        let gaze = unsafe { &mut *(st.foveatedExtras.as_mut_ptr() as *mut crate::foveated::Extras) };
+        changed |= ui::slider_float(c"Eye tracking offset X", &mut gaze.gaze_offset_deg[0], -15.0, 15.0, c"%.1f deg");
+        ui::tooltip(c"Turns the tracked gaze left (negative) or right (positive) before anything uses it: the eye-tracked center\n(Region tracking: Eye-tracked), the foveated circles, peripheral shading's circles and the scanner (what it\nscans and its circle). Applies at once.\nEasiest: Calibrate eye tracking below. By hand: Show zones on, look at one point, slide until the circles are centred on it.");
+        changed |= ui::slider_float(c"Eye tracking offset Y", &mut gaze.gaze_offset_deg[1], -15.0, 15.0, c"%.1f deg");
+        ui::tooltip(c"Turns the tracked gaze down (negative) or up (positive). If your focus sits low in the circle, move this negative.");
+        ui::begin_disabled(crate::foveated_gaze::calibration_running());
+        if ui::button(crate::foveated_gaze::calibrate_label()) {
+            crate::foveated_gaze::start_calibration();
+        }
+        ui::end_disabled();
+        ui::tooltip(c"Press, close this panel, and look at the dot that appears straight ahead until it goes (about 2 seconds).\nThe offsets above are then set so the center sits where you look.");
+        let said = crate::foveated_gaze::calibration_text();
+        if !said.is_empty() {
+            ui::text_disabled(c"%s", &[Arg::S(said.as_ptr())]);
+        }
+        // FOV-01 part b: the round centre, the zones with their rings, and each zone's edge drawn.
+        let mut round = gaze.round_center != 0;
+        if ui::checkbox(c"Round full-quality area", &mut round) {
+            gaze.round_center = round as i32;
+            changed = true;
+        }
+        ui::tooltip(c"The sharp centre is a circle instead of a rectangle (inside the same area, so its corners are left out: raise the size a little to keep as much sharp). Costs the same.");
+        changed |= ui::slider_int(c"Zones", &mut gaze.zones, 2, 4);
+        editing |= ui::is_item_active();
+        ui::tooltip(c"2: the sharp centre and the periphery (as before). 3 or 4: one or two rings between them, each at its own\nresolution, so the image steps down from the centre outward and the far periphery can go much lower.\nAll zones are circles round where you look. Each ring costs one more, smaller DLSS pass.");
+        const RING_SIZE: [&core::ffi::CStr; 2] = [c"Ring 1 size", c"Ring 2 size"];
+        const RING_RESOLUTION: [&core::ffi::CStr; 2] = [c"Ring 1 resolution", c"Ring 2 resolution"];
+        for ring in 0..(gaze.zones - 2).clamp(0, 2) as usize {
+            ui::push_id_int(ring as i32);
+            changed |= ui::slider_float(RING_SIZE[ring], &mut gaze.ring_size_percent[ring], 20.0, 100.0, c"%.0f %%");
+            editing |= ui::is_item_active();
+            ui::tooltip(c"The ring's diameter as a share of each eye image. Always a little wider than the zone inside it.");
+            changed |= ui::slider_float(RING_RESOLUTION[ring], &mut gaze.ring_scale_percent[ring], 20.0, 100.0, c"%.0f %%");
+            editing |= ui::is_item_active();
+            ui::tooltip(c"The ring's share of the game's render resolution, per axis. Between the zone inside it and the one outside.");
+            ui::pop_id();
+        }
+        if !foveated_editing.is_null() {
+            // SAFETY: the caller's bool.
+            unsafe { *foveated_editing = editing };
+        }
+        changed |= ui::checkbox(c"Show zones", &mut foveated.show_boundary);
+        ui::tooltip(c"Draws each zone's edge: red the sharp centre, yellow ring 1, cyan ring 2. Beyond them: the far periphery.");
         ui::end_disabled();
         let fsr_status = crate::foveated_fsr::status();
         // SAFETY: plain numbers and a C string, all written by the call.
@@ -2076,6 +2122,9 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         ui::tooltip(c"Opaque scene materials in both eyes. The center stays 1 x 1. Unsupported 4 x 4 falls back to 2 x 2.");
         let stereo_vrs = crate::engine_stereo::enabled();
         ui::begin_disabled(v.mode == 0);
+        // The port's (0.2.8.5): its rate foveation's region follows the eyes under engine stereo -- the same switch as
+        // FOVEATED RENDERING > Region tracking. Ours (FOV-02, below) stands beside it: while Follow eye tracking is on,
+        // its map shades the frame and the port's rate foveation stands aside (FOV-02c).
         let region_tracking = if stereo_vrs {
             let mut rt_val = i32::from(crate::eye_gaze::get_settings().enabled != 0);
             if ui::combo_z(
@@ -2091,8 +2140,45 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         } else {
             0
         };
+        // FOV-02: following the eyes (also what runs VRS under engine stereo), the far periphery's rate, and the
+        // centre taken from the foveated zones while those are on.
+        // SAFETY: the snapshot's vrsExtras member is a vrs::Extras (16 bytes, 4-aligned).
+        let ve = unsafe { &mut *(st.vrsExtras.as_mut_ptr() as *mut crate::vrs::Extras) };
+        // SAFETY: its foveated member is a cvr::foveated::Settings (28 bytes, 4-aligned).
+        let foveated_mode = unsafe { (*(st.foveated.as_ptr() as *const crate::foveated::Settings)).mode };
+        let mut vrs_follow = ve.follow != 0;
+        if ui::checkbox(c"Follow eye tracking", &mut vrs_follow) {
+            ve.follow = vrs_follow as i32;
+            changed = true;
+        }
+        ui::tooltip(c"The full-rate area follows your eyes, as circles: the foveated zones' own (centre, rings, far periphery)\nwhen foveated DLSS is on, else a circle of the size below. Needed for engine stereo (both eyes in one frame),\nwhere the fixed mode stays off. Without a tracked gaze it rests at the fixed placement. The mode above is the coarsest rate.");
+        let from_foveated = vrs_follow && foveated_mode != 0;
+        if vrs_follow {
+            // FOV-01 part b: each ring's own rate while the zones are the foveated ones.
+            // SAFETY: the snapshot's foveatedExtras member is a foveated::Extras (44 bytes, 4-aligned).
+            let foveated_zones = unsafe { (*(st.foveatedExtras.as_ptr() as *const crate::foveated::Extras)).zones };
+            let rings = if from_foveated { (foveated_zones - 2).clamp(0, 2) as usize } else { 0 };
+            const RING_SHADING: [&core::ffi::CStr; 2] = [c"Ring 1 shading", c"Ring 2 shading"];
+            for ring in 0..rings {
+                ui::push_id_int(100 + ring as i32);
+                changed |= ui::combo_z(RING_SHADING[ring], &mut ve.zone_rate[ring], b"Auto\0 1 x 1\0 2 x 2\0 4 x 4\0\0");
+                ui::tooltip(c"Auto: from the ring's resolution (75 %% or more 1 x 1, 40 %% or more 2 x 2, below 4 x 4).");
+                ui::pop_id();
+            }
+            changed |= ui::combo_z(c"Far periphery shading", &mut ve.zone_rate[2], b"Auto\0 1 x 1\0 2 x 2\0 4 x 4\0\0");
+            ui::tooltip(if from_foveated {
+                c"Auto: from Peripheral quality (Quality/Balanced 1 x 1, Performance 2 x 2, Ultra performance/Extreme 4 x 4)."
+            } else {
+                c"Auto: the mode above (4 x 4 with a 2 x 2 band before it)."
+            });
+        }
+        ui::begin_disabled(from_foveated);
         changed |= ui::slider_float(c"Center width", &mut v.width, 20.0, 100.0, c"%.1f %%");
         changed |= ui::slider_float(c"Center height", &mut v.height, 20.0, 100.0, c"%.1f %%");
+        // FOV-02: why the centre's sliders are off.
+        if from_foveated && ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+            ui::set_tooltip(c"Following the foveated zones: their center and offsets are used.", &[]);
+        }
         *v = crate::vrs::cvr_vrs_normalize(*v);
         let x = (100.0 - v.width) * 0.5;
         let y = (100.0 - v.height) * 0.5;
@@ -2106,8 +2192,20 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         ui::begin_disabled(y == 0.0 || gaze_driving);
         changed |= ui::slider_float(c"Center offset Y", &mut v.offset_y, -y, y, c"%.1f %%");
         ui::end_disabled();
+        // FOV-02: the end of the centre's own sliders.
         ui::end_disabled();
-        if v.mode != 0 {
+        ui::end_disabled();
+        // FOV-02: the follow mode's status in place of the fixed mode's line (r102: under engine stereo without it the
+        // port's own rate foveation shades, and its line stands: 0.2.8.5's rate_foveation::ui_status).
+        // SAFETY: plain numbers and flags, written by the call.
+        let mut fs: crate::fixed_vrs::Status = unsafe { core::mem::zeroed() };
+        // SAFETY: a status to fill.
+        unsafe { crate::fixed_vrs::cvr_vrs_get_status(&mut fs) };
+        let follow_lines = if v.mode != 0 { crate::fixed_vrs::follow_status_lines(&fs, vrs_follow) } else { None };
+        for line in follow_lines.iter().flatten() {
+            ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+        }
+        if v.mode != 0 && follow_lines.is_none() {
             let (vrs_state, tile_size, additional_rates) = if stereo_vrs {
                 crate::rate_foveation::ui_status()
             } else {
@@ -2588,6 +2686,36 @@ pub unsafe extern "C" fn cvr_draw_live_controls_hud(state: *mut LiveControlsUiSt
     changed |= ui::slider_float(c"Brightness", &mut st.xrHudBrightness, 0.25, 3.0, c"%.2fx");
     changed |= ui::slider_float(c"Shadow / outline", &mut st.xrHudShadow, 0.0, 2.0, c"%.2fx");
     changed |= ui::slider_float(c"Glow", &mut st.xrHudGlow, 0.0, 2.0, c"%.2fx");
+    // HUD-01: the clean HUD (cvr-ffi mechanics/hud_clean.rs); our old checkbox and tooltip, for what this build does.
+    ui::separator();
+    changed |= checkbox_int(c"Clean HUD (show only what matters)", &mut st.xrHudClean);
+    ui::tooltip(c"Hides the button hints and input prompts, the crouch indicator, the quick slots and consumables and the stamina bar.\nHealth, ammo, minimap, quest tracker and cooldowns appear when they matter, or when you rest your eyes where they sit\n(for now: when you turn your head to them). Prompts sit at their object's depth.\nIn a vehicle the minimap and quest tracker stay where they are. Off: the full HUD, as the game has it.");
+    // HUD-02: where the ammo counter goes: on the right wrist (the default), our old counter by the gun, or the HUD.
+    ui::separator();
+    let mut ammo = if st.xrHudAmmoWrist != 0 { 1 } else if st.xrHudAmmoGun != 0 { 2 } else { 0 };
+    if ui::combo(c"Ammo counter", &mut ammo, &[c"In the HUD", c"On the right wrist", c"By the gun"]) {
+        st.xrHudAmmoWrist = (ammo == 1) as i32;
+        if ammo != 1 {
+            st.xrHudAmmoGun = (ammo == 2) as i32;
+        }
+        changed = true;
+    }
+    ui::tooltip(c"On the right wrist: on the back of your right wrist, like the readout on your left forearm.\nTurn the back of the wrist toward you to read it.\nBy the gun: floats above your hand, only while you aim down the sights.\nIn the HUD: where the game shows it.");
+    ui::begin_disabled(ammo != 2);
+    changed |= ui::slider_int(c"Ammo counter sight angle", &mut st.xrHudAmmoSightDeg, 5, 45);
+    ui::tooltip(c"The ammo counter by your gun shows only while you look down the sights, within this many degrees\nof the barrel's line. It stays hidden at the hip and while you turn the gun to inspect it. Raise it if it is hard to bring up.");
+    ui::end_disabled();
+    // HUD-05: where the phone's screens open (our old combo); with the clean HUD, as before.
+    ui::begin_disabled(st.xrHudClean == 0);
+    let mut phone = (st.xrHudPhoneHand != 0) as i32;
+    if ui::combo(c"Phone", &mut phone, &[c"In front", c"Right hand"]) {
+        st.xrHudPhoneHand = phone;
+        changed = true;
+    }
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(c"Where your contacts and messages open, and the car and radio lists. Needs the clean HUD.\nRight hand: a small phone in your right hand. In front: where the game shows them, in the HUD.\nCalls keep their usual projection either way.", &[]);
+    }
+    ui::end_disabled();
     ui::separator();
     if ui::collapsing_header(c"INTERACTIONS / DIALOGS", DEFAULT_OPEN) {
         changed |= checkbox_int(
@@ -3040,6 +3168,15 @@ Two-handed gun grip: weaker support-hand pulse, as in our earlier fork.",
     changed |= ui::checkbox(c"Driving audio only while each hand holds wheel/handlebar", &mut st.xrVehicleAudioRequireGrip);
     ui::text_wrapped(c"Unchecked: road/engine rumble continues with hands off while driving. Uses the active Toolkit or OpenXR output. Toolkit full-game audio above is independent; leave it off if you only want driving rumble.", &[]);
     ui::tooltip(c"Earlier fork's 28-320 Hz road/engine envelope, only while driving.\nDefault output audio (including music/other apps) can contribute. Zero disables vehicle rumble only.");
+    // CRASH AND BUMP KNOCKS (r34): read from the car's own motion by the driving mechanic (cvr-ffi mechanics.rs), not
+    // from the sound, so they come without the engine's hum and can stay on with the rumble above off.
+    let mut vehicle_impact = st.xrVehicleImpactHapticGain > 0.0;
+    if ui::checkbox(c"Driving crash and bump haptics", &mut vehicle_impact) {
+        st.xrVehicleImpactHapticGain = if vehicle_impact { 1.0 } else { 0.0 };
+        changed = true;
+    }
+    ui::tooltip(c"A knock in both hands for each crash, kerb and landing of the car you drive,\nas hard as the jolt. Read from the car's motion, not its sound: no engine hum.");
+    changed |= ui::slider_float(c"Driving crash and bump strength", &mut st.xrVehicleImpactHapticGain, 0.0, 2.0, c"%.2fx");
     if ui::button(c"Test left vibration") {
         // SAFETY: cvr-rig's haptic event under its C name: the belt touch, the left hand.
         unsafe { cvr_haptics_play(1, 1) };
@@ -3063,6 +3200,87 @@ A hand holding something (the steering wheel, a ladder, an item) never opens it.
         c"Hold Y: a small wheel opens in front of the body and the game keeps running.
 Point at a weapon, the arm cyberware, fists, a grenade or a consumable, then let go of Y.
 A tap of Y is still the next weapon. Off: the game's own wheel, which slows time.",
+    );
+    // SCN-01: the scanner follows the eyes, and the right trigger holds its target (the old panel's, without the
+    // circle's settings: this build does not show the circle at the target; its keys are kept).
+    // SAFETY: the snapshot's scannerGaze member is a cvr_settings::scanner_gaze::Keys (36 bytes, 4-aligned).
+    let scan = unsafe { &mut *(st.scannerGaze.as_mut_ptr() as *mut cvr_settings::scanner_gaze::Keys) };
+    changed |= checkbox_int(c"Scanner follows eye tracking", &mut scan.gaze);
+    ui::tooltip(
+        c"While the scanner is open it scans what your eyes look at, not only what is straight ahead.
+Needs an eye-tracked headset (OpenXR eye gaze); without a tracked gaze it uses the head as before.",
+    );
+    if scan.gaze != 0 {
+        ui::text_disabled(c"Eye tracking: %s", &[Arg::S(cvr_xr::eye_gaze_fov::gaze_state().text().as_ptr())]);
+    }
+    ui::begin_disabled(scan.gaze == 0);
+    changed |= ui::slider_int(c"Scanner gaze smoothing", &mut scan.smoothing, 0, 100);
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(
+            c"How steady what the scanner picks is (it follows your eyes with an adaptive filter: no lag when they move,\nsteadier when they rest). 0 = most responsive, 100 = steadiest.",
+            &[],
+        );
+    }
+    ui::end_disabled();
+    // SCN-01c: the scanner circle's settings (the old panel's, OverlayPanels.cpp 1446-1480): its scale and offsets with
+    // the gaze, the port's own circle at the target, and for that circle what it does off-target and how much of the
+    // window it cuts out.
+    ui::begin_disabled(scan.gaze == 0);
+    changed |= ui::slider_int(c"Scanner circle scale", &mut scan.reticle_scale, 50, 200);
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(
+            c"How far the scanner circle moves for a look, in %%. 100 is the computed amount. If the circle stops short\nof where you look, raise it; if it overshoots, lower it.",
+            &[],
+        );
+    }
+    let (mut circle_x, mut circle_y) = (scan.reticle_offset_x as f32 / 10.0, scan.reticle_offset_y as f32 / 10.0);
+    if ui::slider_float(c"Scanner circle offset X", &mut circle_x, -15.0, 15.0, c"%.1f deg") {
+        scan.reticle_offset_x = (circle_x * 10.0).round() as i32;
+        changed = true;
+    }
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(
+            c"Moves where the scanner circle shows, left (negative) or right (positive). With something selected the circle\nsits on it; if it still shows beside it, slide this until it is on it. Only the circle moves: what is scanned does not.",
+            &[],
+        );
+    }
+    if ui::slider_float(c"Scanner circle offset Y", &mut circle_y, -15.0, 15.0, c"%.1f deg") {
+        scan.reticle_offset_y = (circle_y * 10.0).round() as i32;
+        changed = true;
+    }
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(c"Down (negative) or up (positive).", &[]);
+    }
+    ui::end_disabled();
+    changed |= checkbox_int(c"Port's own scanner circle (at the target's depth)", &mut scan.own_reticle);
+    ui::tooltip(
+        c"The game's scanner circle is cut out of the flat scanner window and shown on the target itself, at its\ndistance, so it sits on it in both eyes. It is the game's own picture, progress ring and all.\nOff: the game's circle moves inside the scanner window, as before.",
+    );
+    ui::begin_disabled(scan.own_reticle == 0);
+    let mut off_target = (scan.reticle_idle != 0) as i32;
+    if ui::combo(c"Scanner circle off-target", &mut off_target, &[c"Hidden", c"Follow gaze"]) {
+        scan.reticle_idle = off_target;
+        changed = true;
+    }
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(
+            c"Hidden: the circle shows only on a target, locked onto it, and goes when you look away.\nFollow gaze: with no target it follows your eyes.",
+            &[],
+        );
+    }
+    changed |= ui::slider_int(c"Scanner circle cut-out size", &mut scan.reticle_size, 50, 200);
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(
+            c"How much of the scanner window is cut out round the circle, in %%. Raise it if the circle's edge or\nits progress ring is cut off; lower it if a piece of the window around it travels with the circle.\nThe circle keeps its size either way.",
+            &[],
+        );
+    }
+    ui::end_disabled();
+    changed |= checkbox_int(c"Hold the right trigger to keep the scan", &mut scan.lock);
+    ui::tooltip(
+        c"While the scanner is open, holding the right trigger keeps the object you are scanning selected,
+so you can look at the quickhacks and other panels without losing it; held a moment, it is outlined.
+Let go to scan again. A quick pull still only tags the target.",
     );
     ui::separator();
 
@@ -3099,6 +3317,19 @@ OFF - the gun stays in the hand until you put it away (the grip need not be held
     ui::text_unformatted(c"Physical reload");
     changed |= checkbox_int(c"Reload highlight", &mut st.xrReloadGlow);
     ui::tooltip(c"On: the gun shows the free hand what it needs - an empty magazine pulses,\nthe place of a removed one stays lit, the bolt or the slide to rack glows.\nOff: no highlight; the reload itself works the same.");
+    // RLD-10: how easily a flick shuts a revolver's open cylinder (cvr-ffi reload_parts.rs hatch).
+    changed |= slider_int_clamped(
+        c"Revolver flick-close sensitivity (%)",
+        &mut st.xrRevolverFlickSensitivity,
+        cvr_settings::revolver_flick::MIN,
+        cvr_settings::revolver_flick::MAX,
+    );
+    ui::tooltip(
+        c"How easily a flick of the gun shuts a revolver's open cylinder.
+100 (default): as before the update - a sideways snap across the barrel,
+or a quick roll of the wrist about it, shuts it.
+Higher: a gentler flick is enough. Lower: it takes a harder one.",
+    );
 
     ui::separator();
     ui::text_unformatted(c"Locomotion direction");
@@ -3135,6 +3366,14 @@ OFF - the gun stays in the hand until you put it away (the grip need not be held
     ui::tooltip(
         c"Hold the left stick forward: the stick held at the stop for a moment sprints (default).
 Click the left stick: a click sprints until the stick is let go.",
+    );
+    // INP-02: the D-pad from the sticks (cvr-xr input.rs dpad_chord), for controllers without a D-pad of their own.
+    changed |= checkbox_int(c"Left stick click + right stick = D-pad", &mut st.xrStickDpadChord);
+    ui::tooltip(
+        c"On: hold the left stick in and push the right stick to press the D-pad,
+for controllers without one.
+Off: the right stick keeps turning while the left stick is held in (default).
+A controller's own D-pad, like the Steam Frame's, works either way.",
     );
     let mut move_source = st.xrMovementSource;
     if !(0..=3).contains(&move_source) {
@@ -3215,6 +3454,11 @@ instead of smooth rotation. Helps with motion sickness.",
             c"%.0f deg",
         );
     }
+    // MEL-01 (r71): physical melee force's switches (this session only)
+    draw_physical_melee();
+    // MNT-01 / MNT-02 (r74), MNT-03 / MNT-04 (r75): the Mantis Blades' length and hinges by the arm's reach, the block,
+    // finger tracking on their hands (this session only)
+    draw_mantis_blades();
     changed
 }
 
@@ -3386,8 +3630,656 @@ OFF: the symmetric frustum sized to the widest half-angle.",
         );
     }
 
+    draw_shader_fix_tests();
     cvr_draw_stereo_controls();
     changed
+}
+
+fn draw_shader_fix_tests() {
+    use crate::shader_patches as sp;
+    const ABOUT: [&str; 17] = [
+        "Fog",
+        "Screen-space reflections",
+        "Ambient occlusion (contact shadows)",
+        "Particles facing each eye",
+        "Exposure",
+        "Shadows",
+        "View direction",
+        "Screen effects",
+        "Reflections and lights seen from each eye",
+        "Puddles and other per-eye passes",
+        "Bloom",
+        "Particle lighting",
+        "Which lights each eye gets (light culling)",
+        "Distant lights",
+        "Which reflection probes each eye gets",
+        "Ray-traced reflections",
+        "Tiled lights, second form",
+    ];
+    static LAST_BINDS: Mutex<[u64; 17]> = Mutex::new([0; 17]);
+    if !ui::collapsing_header(c"PER-EYE SHADER FIXES (TEST)", 0) {
+        return;
+    }
+    ui::text_wrapped(
+        c"Each line is one of the port's fixes that draw a pass from each eye. Turn one off while looking at
+the problem: if it changes, that pass is the one. \"in use\" means the game drew with it in the last frame.
+Not saved: the next launch turns them all on again.",
+        &[],
+    );
+    let mut last = LAST_BINDS.lock().unwrap_or_else(|p| p.into_inner());
+    for group in 0..sp::group_count().min(ABOUT.len()) {
+        let state = sp::group_state(group);
+        if state.loaded == 0 {
+            continue;
+        }
+        let in_use = state.binds > last[group];
+        last[group] = state.binds;
+        let mut on = state.enabled;
+        let label = format!("{} ({})##twin{group}", ABOUT[group], sp::group_folder(group));
+        if ui::checkbox_str(&label, &mut on) {
+            sp::set_group_enabled(group, on);
+        }
+        ui::same_line();
+        let line = std::ffi::CString::new(format!(
+            "{} files, {} made, {} failed{}",
+            state.loaded,
+            state.built,
+            state.failed,
+            if in_use { ", in use" } else { "" }
+        ))
+        .unwrap_or_default();
+        ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+    }
+}
+
+/// MEL-01 (r71): PHYSICAL MELEE -- what a VR melee stroke does follows how hard it is (cvr_settings::melee_force; the
+/// mechanics in cvr-ffi's mechanics/melee_force.rs). Not saved: each launch has them all on at their defaults.
+fn draw_physical_melee() {
+    use cvr_settings::melee_force as mf;
+    if !ui::collapsing_header(c"PHYSICAL MELEE", DEFAULT_OPEN) {
+        return;
+    }
+    ui::text_wrapped(
+        c"Your melee weapon stops on bodies (a fast swing carries through), the part you hit reacts, the hit counts
+where the weapon crossed, and how hard you swing decides what it does. Turn a line off to get that part back
+as it was. Saved as you change it, in cyberpunkvrport\\config\\physical_melee.ini (MEL-14).",
+        &[],
+    );
+    let mut on = mf::collide_on();
+    if ui::checkbox_str("Weapons stop on bodies (MEL-02)##mel02collide", &mut on) {
+        mf::set_collide(on);
+    }
+    ui::tooltip(
+        c"A club, a hammer or a blade stops on a person's body as your empty hand does, and the hit lands there.
+A blade thrust tip first at the strike speed or faster still goes in, so stabbing and a lodged blade
+work as before; a slower push stops on the body (MEL-12). Off: the weapon passes through bodies, as before.",
+    );
+    let collide = on;
+    ui::begin_disabled(!collide);
+    let mut on = mf::pass_on();
+    if ui::checkbox_str("Fast swings carry through (MEL-02)##mel02pass", &mut on) {
+        mf::set_pass(on);
+    }
+    ui::tooltip(
+        c"A swing at the carry-through speed or faster catches on the body for a split second
+(90 ms at that speed, 40 ms at twice it), then goes on through. A slower one stops there.
+Off: every swing stops on the body.",
+    );
+    ui::begin_disabled(!on);
+    let mut pass = mf::pass_speed();
+    if ui::slider_float(c"Carry-through speed##mel02passspeed", &mut pass, mf::PASS_SPEED_MIN, mf::PASS_SPEED_MAX, c"%.1f m/s") {
+        mf::set_pass_speed(pass);
+    }
+    ui::tooltip(c"How fast your hand must move for a swing to carry through a body. Lower: more swings go through.");
+    ui::end_disabled();
+    let mut solid = mf::people_solid_on();
+    if ui::checkbox_str("Bodies solid to your melee weapon (MEL-11)##mel11solid", &mut solid) {
+        mf::set_people_solid(solid);
+    }
+    ui::tooltip(
+        c"The people near your hands are solid while a melee weapon is in hand, so the weapon (and your hand)
+stops on their bodies. Before r76 they were left out with a melee weapon, and it went through.
+Off: left out again, as before.",
+    );
+    ui::end_disabled();
+    let mut on = mf::strike_on();
+    if ui::checkbox_str("A touch is not a strike (MEL-05)##mel05strike", &mut on) {
+        mf::set_strike(on);
+    }
+    ui::tooltip(
+        c"Touching or leaning a weapon on someone does not attack them: a stroke strikes only
+at the strike speed or faster. Off: any contact while moving strikes, as before.",
+    );
+    ui::begin_disabled(!on);
+    let mut least = mf::strike_speed();
+    if ui::slider_float(c"Strike speed##mel05speed", &mut least, mf::STRIKE_SPEED_MIN, mf::STRIKE_SPEED_MAX, c"%.1f m/s") {
+        mf::set_strike_speed(least);
+    }
+    ui::tooltip(c"The least speed of a stroke that attacks. A deliberate swing begins at 3 m/s; a light tap is under 1.");
+    ui::end_disabled();
+    let mut arm = mf::arm_strike_on();
+    if ui::checkbox_str("Strikes follow your arm, not the blade tip (MEL-12)##mel12arm", &mut arm) {
+        mf::set_arm_strike(arm);
+    }
+    ui::tooltip(
+        c"A short stroke against a body strikes only when your hand itself moves at the strike speed:
+turning the wrist swings a katana's tip fast and no longer strikes. A blade pushed tip first
+slower than the strike speed stops on the body instead of stabbing in.
+Off: the blade tip's speed decides, and a push from 0.8 m/s stabs, as before.",
+    );
+    let mut downed = mf::downed_on();
+    if ui::checkbox_str("Strike enemies on the ground (MEL-16)##mel16downed", &mut downed) {
+        mf::set_downed(downed);
+    }
+    ui::tooltip(
+        c"A downed enemy who is not dead yet (defeated, knocked out or incapacitated) is struck
+like one standing, so you can finish them. Off: a stroke only pushes their body, as before.",
+    );
+    let mut corpses = mf::corpses_on();
+    if ui::checkbox_str("Strike dead bodies (MEL-17)##mel17corpses", &mut corpses) {
+        mf::set_corpses(corpses);
+    }
+    ui::tooltip(
+        c"A stroke on a dead body strikes it: the game takes the hit without damage (its blood, and a
+blade's cut can take a limb), with the hit's sound and pulse, and with \"Bodies solid to your
+melee weapon\" on, the dead bodies near are solid to it as the living are (none while a hand
+carries something). Off: a stroke goes through a dead body and only pushes it, as before.",
+    );
+    let mut steady = mf::corpse_steady_on();
+    if ui::checkbox_str("Steady against dead bodies (MEL-21)##mel21steady", &mut steady) {
+        mf::set_corpse_steady(steady);
+    }
+    ui::tooltip(
+        c"Pressing a blade into a body no longer shakes you: a Mantis blade keeps its full length
+while it touches a body, a hand is not snapped back to your controller where its weapon
+would be inside someone, and you are not pushed off a dead body.
+Off: as in r80.",
+    );
+    let mut mantis = mf::mantis_collide_on();
+    if ui::checkbox_str("Mantis Blades stop on bodies (MEL-18)##mel18mantis", &mut mantis) {
+        mf::set_mantis_collide(mantis);
+    }
+    ui::tooltip(
+        c"The Mantis Blades follow the melee weapon's rules: each blade stops on a body when moved slowly,
+a fast stroke is caught a moment and carries through (the carry-through speed above), a slow push
+tip first stops and a stab from the strike speed goes in, and the strike is made where your hand
+is. Both blades at once, each on its own. The blades never stop on your other hand.
+Off: the blades go through bodies as before (the hits are struck the same).",
+    );
+    ui::begin_disabled(!mantis);
+    let mut hold = mf::mantis_hold_on();
+    if ui::checkbox_str("Mantis Blades never pass through bodies (MEL-23)##mel23hold", &mut hold) {
+        mf::set_mantis_hold(hold);
+    }
+    ui::tooltip(
+        c"A Mantis blade stops on a body at any speed, a fast or sideways swipe too: it no longer
+carries through (the katana still does), and its hand's collision follows the blade as it
+turns. The hit is struck where it meets the body. Off: fast strokes carry through, as in r80.",
+    );
+    ui::end_disabled();
+    let mut tip = mf::mantis_tip() * 100.0;
+    if ui::slider_float(c"Mantis blade tip (MEL-24)##mel24tip", &mut tip, mf::MANTIS_TIP_MIN * 100.0, mf::MANTIS_TIP_MAX * 100.0, c"%.0f cm") {
+        mf::set_mantis_tip(tip / 100.0);
+    }
+    ui::tooltip(
+        c"Each Mantis blade meets bodies and strikes as its meshes measure, its housing and the whole
+blade to its visible tip. This reaches further past the tip. 0: the tip itself.",
+    );
+    let mut pad = mf::mantis_pad() * 100.0;
+    if ui::slider_float(c"Mantis blade padding (MEL-24)##mel24pad", &mut pad, mf::MANTIS_PAD_MIN * 100.0, mf::MANTIS_PAD_MAX * 100.0, c"%.1f cm") {
+        mf::set_mantis_pad(pad / 100.0);
+    }
+    ui::tooltip(
+        c"Makes each Mantis blade's hit boxes this much bigger than the blade on every side. 0: the
+blade as measured (3 cm thick at the housing, 1.6 cm beyond it).",
+    );
+    let mut on = mf::along_on();
+    if ui::checkbox_str("Stagger goes along the blow (MEL-06)##mel06along", &mut on) {
+        mf::set_along(on);
+    }
+    ui::tooltip(
+        c"A blow from someone's left staggers them to their right, and the other way round,
+whatever step of the combo the swing was. Off: the game picks the side from the combo step, as before.",
+    );
+    let mut on = mf::flinch_on();
+    if ui::checkbox_str("Struck body part reacts (MEL-03)##mel03flinch", &mut on) {
+        mf::set_flinch(on);
+    }
+    ui::tooltip(
+        c"The arm, leg, head or chest you hit is knocked along your swing and comes back,
+further the harder the blow, on top of the enemy's own reaction.
+Off: only the game's reaction animation, as before.",
+    );
+    ui::begin_disabled(!on);
+    let mut flinch = mf::flinch_scale();
+    if ui::slider_float(c"Body reaction strength##mel03scale", &mut flinch, mf::FLINCH_MIN, mf::FLINCH_MAX, c"%.2fx") {
+        mf::set_flinch_scale(flinch);
+    }
+    ui::tooltip(c"At 1: an arm moves up to 20 cm, the head or chest 11 cm, a leg 8 cm, for the hardest blows.");
+    ui::end_disabled();
+    let mut on = mf::nudge_on();
+    if ui::checkbox_str("Pressing a weapon on someone moves them (MEL-25)##mel25nudge", &mut on) {
+        mf::set_nudge(on);
+    }
+    ui::tooltip(
+        c"A weapon or a Mantis blade held against a living enemy moves the part it presses, the way you
+press: their head, an arm or a leg follows it, the chest a little. Let go, it eases back.
+Needs \"Weapons stop on bodies\". Off: they stand still under it, as before.",
+    );
+    ui::begin_disabled(!on);
+    let mut nudge = mf::nudge_scale();
+    if ui::slider_float(c"Pressed body part strength##mel25scale", &mut nudge, mf::NUDGE_MIN, mf::NUDGE_MAX, c"%.2fx") {
+        mf::set_nudge_scale(nudge);
+    }
+    ui::tooltip(c"At 1: the head moves up to 15 cm, an arm 25 cm, a leg 10 cm, the chest 7 cm.");
+    ui::end_disabled();
+    let mut on = mf::accurate_on();
+    if ui::checkbox_str("Hit lands where the weapon crossed (MEL-04)##mel04accurate", &mut on) {
+        mf::set_accurate(on);
+    }
+    ui::tooltip(
+        c"A club's or a fist's hit counts on the body part it actually crossed (head, arm, leg or torso),
+so its damage, the reaction and any wound go there. Armor in front still counts.
+Off: the game picks the part from everything near the blow, as before.",
+    );
+    let mut on = mf::damage_on();
+    if ui::checkbox_str("Damage follows swing speed (MEL-01)##mel01damage", &mut on) {
+        mf::set_damage(on);
+    }
+    ui::tooltip(
+        c"A tap does a quarter of the weapon's damage, a full swing the weapon's own,
+a very hard swing up to 1.6 times. Off: full damage at any speed, 1.5 times for a fast swing.",
+    );
+    ui::begin_disabled(!on);
+    let mut full = mf::full_speed();
+    if ui::slider_float(c"Full-damage swing speed##mel01full", &mut full, mf::FULL_SPEED_MIN, mf::FULL_SPEED_MAX, c"%.1f m/s") {
+        mf::set_full_speed(full);
+    }
+    ui::tooltip(c"The swing speed that does the weapon's full damage. A swing begins at 3 m/s.");
+    ui::end_disabled();
+    let mut on = mf::reaction_on();
+    if ui::checkbox_str("Reactions follow swing force (MEL-01)##mel01reaction", &mut on) {
+        mf::set_reaction(on);
+    }
+    ui::tooltip(
+        c"A blow's force is its speed times the weapon's weight, more with both hands:
+a light blow makes them flinch, a harder one hits, then staggers, then knocks down.
+A hammer or Gorilla Arms gets there sooner than a knife. The game's own limits stay:
+bosses, big enemies, blocks, dodges and its cooldowns. Off: the game's reaction, as before.",
+    );
+    ui::begin_disabled(!on);
+    let mut stagger = mf::stagger_force();
+    if ui::slider_float(c"Force to stagger##mel01stagger", &mut stagger, mf::STAGGER_MIN, mf::STAGGER_MAX, c"%.1f") {
+        mf::set_stagger_force(stagger);
+    }
+    ui::tooltip(
+        c"Lower: enemies stagger and fall from softer blows. A knockdown takes 1.6 times this force.
+A katana at 5 m/s has a force of 5, a knife 3.5, a hammer 9.",
+    );
+    ui::end_disabled();
+    let mut on = mf::push_on();
+    if ui::checkbox_str("Bodies pushed by the blow (MEL-01)##mel01push", &mut on) {
+        mf::set_push(on);
+    }
+    ui::tooltip(
+        c"A blow that kills sends the body along your swing, a very hard one throws it down.
+A swing through a body on the ground (a corpse, someone knocked down) moves it.
+A blow pushes once: your swing going on through the body it just took down adds nothing (MEL-10).",
+    );
+    ui::begin_disabled(!on);
+    let mut scale = mf::push_scale();
+    if ui::slider_float(c"Push strength##mel01pushscale", &mut scale, mf::PUSH_MIN, mf::PUSH_MAX, c"%.2fx") {
+        mf::set_push_scale(scale);
+    }
+    ui::tooltip(
+        c"0.25 (the start since r77, MEL-15) throws a body about a quarter as far as 0.50 did,
+and 0.50 (the start since r73) throws a body about a quarter as far as 1.00 did:
+a body's travel grows with the square of the push. Lower it for less, raise it for more.",
+    );
+    ui::end_disabled();
+    let mut on = mf::pulse_on();
+    if ui::checkbox_str("Hit vibration follows force (MEL-01)##mel01pulse", &mut on) {
+        mf::set_pulse(on);
+    }
+    ui::tooltip(
+        c"Every melee hit vibrates the hands that swung, stronger and longer the harder it was.
+Off: only a blade's hit vibrates, the same for every hit.",
+    );
+    ui::begin_disabled(!on);
+    let mut strength = mf::pulse_strength();
+    if ui::slider_float(c"Hit vibration strength (MEL-09)##mel09pulse", &mut strength, mf::PULSE_STRENGTH_MIN, mf::PULSE_STRENGTH_MAX, c"%.2fx") {
+        mf::set_pulse_strength(strength);
+    }
+    ui::tooltip(
+        c"How strong and how long a hit's vibration is. At 1: a light hit 0.63 for 80 ms, a hard one
+at full strength for up to 180 ms. 2 makes it stronger and half again as long; 0.5 weaker and shorter.",
+    );
+    ui::end_disabled();
+    let mut on = mf::by_person_on();
+    if ui::checkbox_str("Every hit heard and felt (MEL-08)##mel08person", &mut on) {
+        mf::set_by_person(on);
+    }
+    ui::tooltip(
+        c"A hit the game reports with its attack as another object, or on a second person your swing met,
+still finds your swing, so its sound, vibration, reaction and push happen. Off: such hits are silent, as before.",
+    );
+    let mut loud = mf::game_sound_loud_on();
+    if ui::checkbox_str("Game's hit sound louder (MEL-09)##mel09loud", &mut loud) {
+        mf::set_game_sound_loud(loud);
+    }
+    ui::tooltip(
+        c"The game's own hit sound (the one every landed hit plays) is played a second time on you,
+so it stands out over the fight. Off: once, on the person you hit, as before.",
+    );
+    let mut game = mf::game_sounds_on();
+    if ui::checkbox_str("Game's own melee sounds at your volume (MEL-13)##mel13game", &mut game) {
+        mf::set_game_sounds(game);
+    }
+    ui::tooltip(
+        c"The game's own swing whooshes and weapon impacts (a katana's flesh hit, a blunt hit, a fist's, the Mantis Blades'),
+taken from the game's sound files, played by the port at the volumes below: a swing at the swing volume,
+a hit that lands at the hit volume, louder the harder the blow. Off: the game plays its swings as before
+and a hit adds no impact of its own.",
+    );
+    ui::begin_disabled(!game);
+    let mut swing = mf::swing_volume();
+    if ui::slider_float(c"Swing sound volume (MEL-13)##mel13swing", &mut swing, mf::SWING_VOLUME_MIN, mf::SWING_VOLUME_MAX, c"%.2f") {
+        mf::set_swing_volume(swing);
+    }
+    ui::tooltip(c"The whoosh of a swing: 1 is the game's own level, up to 4 times it; 0 silences it.");
+    let found = match mf::game_files() {
+        Some((events, files)) => format!("The game's sounds: {events} sounds in {files} files."),
+        None => String::from("The game's sounds: not looked at yet."),
+    };
+    let found = std::ffi::CString::new(found).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(found.as_ptr())]);
+    ui::end_disabled();
+    let mut on = mf::hit_sounds_on();
+    if ui::checkbox_str("Hit sounds (MEL-07)##mel07sounds", &mut on) {
+        mf::set_hit_sounds(on);
+    }
+    ui::tooltip(
+        c"A hit that lands plays its own sound: a blade or a blunt weapon, on flesh or on metal (robots, drones, mechs),
+louder the harder the blow. A swing through the air or a blocked one does not. The sounds are the files in
+cyberpunkvrport\\lua\\CyberpunkVRPort_MeleeSounds: blade_flesh, blade_metal, blunt_flesh, blunt_metal (.mp3, .ogg or .wav).",
+    );
+    ui::begin_disabled(!on);
+    let mut volume = mf::hit_volume();
+    if ui::slider_float(c"Hit sound volume##mel07volume", &mut volume, mf::HIT_VOLUME_MIN, mf::HIT_VOLUME_MAX, c"%.2f") {
+        mf::set_hit_volume(volume);
+    }
+    ui::tooltip(
+        c"Your sound files' loudness: 1 is the file's own level, 2 twice it (MEL-09). A tap plays at half.
+Up to 4 (MEL-13), and the game's own hit sounds follow it too.",
+    );
+    if ui::button(c"Look for the sound files again##mel07rescan") {
+        mf::ask_rescan();
+    }
+    ui::same_line();
+    if ui::button(c"Back to the defaults (MEL-14)##mel14defaults") {
+        mf::reset_defaults();
+    }
+    let files = match mf::slot_files() {
+        Some(counts) => {
+            let found: Vec<String> = mf::HIT_SLOTS.iter().zip(counts).map(|(n, c)| format!("{n} {}", if c == 0 { "none".to_string() } else { c.to_string() })).collect();
+            format!("Sound files: {}.", found.join(", "))
+        }
+        None => String::from("Sound files: not looked at yet."),
+    };
+    let files = std::ffi::CString::new(files).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(files.as_ptr())]);
+    ui::end_disabled();
+    let (hits, pushes) = mf::counts();
+    let line = match mf::last_hit() {
+        Some(h) => {
+            let weapon = h.weapon.trim_start_matches("Wea_").trim_start_matches("Cyb_");
+            let damage = if h.damage > 0.0 { format!("damage x{:.2}", h.damage) } else { String::from("damage as before") };
+            let push = if h.push > 0.0 { format!(", pushed {:.0}", h.push) } else { String::new() };
+            format!(
+                "Last hit: {} at {:.1} m/s{}, force {:.1}, {damage}, asked {}, the game gave {}{push}. This session: {hits} hits, {pushes} pushes.",
+                if weapon.is_empty() { "melee" } else { weapon },
+                h.speed,
+                if h.two_hands { " with both hands" } else { "" },
+                h.force,
+                mf::level_name(h.asked),
+                if h.given >= 0 { mf::level_name(h.given) } else { "another reaction" }
+            )
+        }
+        None => format!("No melee hit yet this session ({pushes} pushes)."),
+    };
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+    // MEL-02 / MEL-03: the last stroke against a body, and the last part pushed
+    let mut more = String::new();
+    if let Some(c) = mf::last_contact() {
+        more = if c.carried {
+            format!("Last contact: {:.1} m/s, caught {:.0} ms, carried through.", c.speed, c.caught_ms)
+        } else {
+            format!("Last contact: {:.1} m/s, stopped on the body.", c.speed)
+        };
+    }
+    if let Some((part, reach)) = mf::last_flinch() {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        more.push_str(&format!("Last body reaction: the {part}, {:.0} cm.", 100.0 * reach));
+    }
+    // MEL-05 / MEL-06 / MEL-07: touches too slow to strike, the last blow's side, the last hit's sound
+    let (slow, slow_speed) = mf::too_slow();
+    if slow > 0 {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        more.push_str(&format!("Touches too slow to strike: {slow} (the last {slow_speed:.1} m/s)."));
+    }
+    if let Some((stroke, record, turned)) = mf::last_redirect() {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        more.push_str(&format!(
+            "Last blow went {}, its combo step swings {}{}.",
+            mf::direction_name(stroke),
+            mf::direction_name(record),
+            if turned { ": the reaction turned to follow the blow" } else { "" }
+        ));
+    }
+    if let Some((slot, played)) = mf::last_hit_sound() {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        let name = mf::HIT_SLOTS.get(slot).copied().unwrap_or("?");
+        more.push_str(&format!("Last hit sound: {name}{}.", if played { "" } else { " (no file, not played)" }));
+    }
+    // MEL-08 / MEL-10: how the hits found their swing, the pushes not doubled
+    let [own, other, person, none] = mf::feedback_counts();
+    if own + other + person + none > 0 {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        more.push_str(&format!(
+            "Hits matched to your swing: {own} at once, {} found again (MEL-08), {none} with no swing.",
+            other + person
+        ));
+    }
+    let undoubled = mf::undoubled();
+    if undoubled > 0 {
+        if !more.is_empty() {
+            more.push(' ');
+        }
+        more.push_str(&format!("Pushes not doubled: {undoubled}."));
+    }
+    if !more.is_empty() {
+        let more = std::ffi::CString::new(more).unwrap_or_default();
+        ui::text_disabled(c"%s", &[Arg::S(more.as_ptr())]);
+    }
+}
+
+fn draw_mantis_blades() {
+    use cvr_settings::mantis as mb;
+    if !ui::collapsing_header(c"MANTIS BLADES", DEFAULT_OPEN) {
+        return;
+    }
+    ui::text_wrapped(
+        c"With the Mantis Blades out, the blades slide out as you reach out and back in as you draw your hands in:
+by how bent your elbow is, the angle at the elbow of the arm you see (MNT-08, r83; MNT-05 below, off at first, goes by
+how far each real hand is from your shoulder instead). Folded at the guard angle
+and under, all the way out from the full-reach angle. The two hinges open with them: the blade low and along the
+forearm with the hand in, swung forward over the hand with the arm out. The game's block folds the hinges and slides
+the blade all the way out.
+Not saved: the next launch has them at the first values again (MNT-05 off, the rest on).",
+        &[],
+    );
+    let mut on = mb::reach_on();
+    if ui::checkbox_str("Blades extend with arm reach (MNT-01)##mnt01reach", &mut on) {
+        mb::set_reach(on);
+    }
+    ui::tooltip(
+        c"The game's blades are telescopic: about 31 cm from the hinge when idle, 57 cm at an attack's furthest.
+Their length follows the angle at your elbow (180 is a straight arm; the elbow of the arm you see, MNT-08; with
+MNT-05 below on: your real elbow, from your real hand's distance to the shoulder), and the blade's reach in a fight with it.
+Off: the blades stay at full length, as before.",
+    );
+    ui::begin_disabled(!on);
+    let mut full = mb::full_angle();
+    if ui::slider_float(c"Full length at elbow angle (MNT-01)##mnt01full", &mut full, mb::FULL_ANGLE_MIN, mb::FULL_ANGLE_MAX, c"%.0f deg") {
+        mb::set_full_angle(full);
+    }
+    ui::tooltip(c"From this angle between upper arm and forearm on, the blades are out all the way. 135 at first.");
+    let mut short = mb::short_angle();
+    if ui::slider_float(c"Shortest at elbow angle (MNT-01)##mnt01short", &mut short, mb::SHORT_ANGLE_MIN, mb::SHORT_ANGLE_MAX, c"%.0f deg") {
+        mb::set_short_angle(short);
+    }
+    ui::tooltip(
+        c"The guard: at this angle and with the elbow bent more, the blades are folded at the game's idle length.
+75 at first (the beta default; 45 before r79): a hand at your chest or by your face. The two stay at least 10 degrees apart.",
+    );
+    ui::end_disabled();
+    // MNT-05 (r79): the reach from the real hand's distance to the body, by the T-pose's calibration
+    let mut body = mb::body_reach_on();
+    if ui::checkbox_str("Reach from your hand's distance to the body (MNT-05)##mnt05body", &mut body) {
+        mb::set_body_reach(body);
+    }
+    ui::tooltip(
+        c"The two elbow angles above go by your real elbow: its angle is worked out from how far each real hand is from
+your shoulder and the arm the T-pose auto-calibration measured (Hand IK Calibration > Start Auto-Calibration; the arm
+split evenly at the elbow), so arms tucked in keep the blades folded whatever the game body's elbow does.
+The arm saved by the last calibration counts from launch (MNT-06, r81; marked (saved arm) below) until a new one.
+Without a calibrated arm, or off: the angle at the game body's elbow.
+Off at launch since r83 (MNT-08, the beta default: the blades by how bent the elbows are).",
+    );
+    let hand_line = |side: usize| {
+        let which = if side == 0 { "left" } else { "right" };
+        match mb::hand(side) {
+            mb::Hand::At(share, distance, arm) => format!(
+                "{which} {:.0} cm, {:.0} percent of a {:.0} cm arm, real elbow {:.0} deg{}",
+                100.0 * distance,
+                100.0 * share,
+                100.0 * arm,
+                mb::real_elbow_angle(share).unwrap_or(f32::NAN),
+                // MNT-06 (r81): the arm saved in vrik_calibration.ini until this session calibrates one
+                if mb::hand_arm_saved(side) { " (saved arm)" } else { "" }
+            ),
+            mb::Hand::NotCalibrated => format!("{which} not calibrated"),
+            mb::Hand::Unknown => format!("{which} not tracked"),
+        }
+    };
+    let line = format!("Hands from the shoulder now (MNT-05): {}, {}.", hand_line(0), hand_line(1));
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+    let side_line = |side: usize| match mb::seen_blade(side) {
+        Some((angle, extension, age)) if age < 1000 => match (mb::seen_share(side), angle) {
+            (Some(share), _) => format!(
+                "{} {:.0} percent (real elbow {:.0} deg)",
+                if side == 0 { "left" } else { "right" },
+                100.0 * extension,
+                mb::real_elbow_angle(share).unwrap_or(f32::NAN)
+            ),
+            (None, Some(a)) => format!("{} {:.0} percent (elbow {:.0} deg)", if side == 0 { "left" } else { "right" }, 100.0 * extension, a),
+            (None, None) => format!("{} full (elbow not known)", if side == 0 { "left" } else { "right" }),
+        },
+        _ => format!("{} not out", if side == 0 { "left" } else { "right" }),
+    };
+    let line = if on { format!("Blades now: {}, {}.", side_line(0), side_line(1)) } else { String::from("Blades now: full length (off).") };
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+    // MNT-03 / MNT-04 (r75): the two hinges, and the game's block
+    let mut hinges = mb::hinges_on();
+    if ui::checkbox_str("Hinges open with arm reach (MNT-03)##mnt03hinges", &mut hinges) {
+        mb::set_hinges(hinges);
+    }
+    ui::tooltip(
+        c"The blade's two hinges, by your wrist and at the blade's body, follow the same reach:
+bent, the link folds back and the blade lies low and along your forearm; straight, the link swings
+forward over your hand and the blade reaches ahead (its tip about 76 cm from the wrist, 45 before r75).
+Angles below are in the hinges' plane, from the forearm's line towards the back of the hand.
+Off: the hinges stay where the game's attack has them, as before.",
+    );
+    ui::begin_disabled(!hinges);
+    let mut v = mb::guard_link();
+    if ui::slider_float(c"Wrist hinge when guarding (MNT-03)##mnt03gl", &mut v, mb::LINK_MIN, mb::LINK_MAX, c"%.0f deg") {
+        mb::set_guard_link(v);
+    }
+    ui::tooltip(c"The link's angle with your arm bent. 160 at first; higher folds it further back and lower. The game's attack has 136.");
+    let mut v = mb::reach_link();
+    if ui::slider_float(c"Wrist hinge at full reach (MNT-03)##mnt03rl", &mut v, mb::LINK_MIN, mb::LINK_MAX, c"%.0f deg") {
+        mb::set_reach_link(v);
+    }
+    ui::tooltip(c"The link's angle with your arm out. 20 at first, as far forward as it goes (both hinges open 160); higher swings it back, 90 stands it straight up.");
+    let mut v = mb::guard_tilt();
+    if ui::slider_float(c"Blade tilt when guarding (MNT-03)##mnt03gt", &mut v, mb::TILT_MIN, mb::TILT_MAX, c"%.0f deg") {
+        mb::set_guard_tilt(v);
+    }
+    ui::tooltip(c"The blade's angle to your forearm with your arm bent. 0: parallel; below 0 points it down.");
+    let mut v = mb::reach_tilt();
+    if ui::slider_float(c"Blade tilt at full reach (MNT-03)##mnt03rt", &mut v, mb::TILT_MIN, mb::TILT_MAX, c"%.0f deg") {
+        mb::set_reach_tilt(v);
+    }
+    ui::tooltip(c"The blade's angle to your forearm with your arm out. 0: straight ahead along it.");
+    ui::end_disabled();
+    let mut block = mb::block_slide_on();
+    if ui::checkbox_str("Block slides the inner blade out (MNT-04)##mnt04block", &mut block) {
+        mb::set_block_slide(block);
+    }
+    ui::tooltip(
+        c"While the game's block is on, the hinges fold to the guard and the blade slides all the way out,
+as the game's own block has it. Off: blocking changes nothing.",
+    );
+    let hinge_line = |side: usize| {
+        let which = if side == 0 { "left" } else { "right" };
+        match (mb::seen_blade(side), mb::seen_hinges(side)) {
+            (Some((_, _, age)), Some((Some(link), Some(tilt), weight))) if age < 1000 => {
+                format!("{which} link {link:.0} deg, blade {tilt:.0} deg{}", if weight > 0.5 { ", blocking" } else { "" })
+            }
+            (Some((_, _, age)), Some((_, _, weight))) if age < 1000 => {
+                format!("{which} as the game's attack{}", if weight > 0.5 { ", blocking" } else { "" })
+            }
+            _ => format!("{which} not out"),
+        }
+    };
+    let line = format!(
+        "Hinges now: {}, {}. The game's block: {}.",
+        hinge_line(0),
+        hinge_line(1),
+        if mb::blocking() { "on" } else { "off" }
+    );
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+    let mut fingers = mb::fingers_on();
+    if ui::checkbox_str("Finger tracking on the mantis hands (MNT-02)##mnt02fingers", &mut fingers) {
+        mb::set_fingers(fingers);
+    }
+    ui::tooltip(
+        c"With finger tracking on, your own fingers pose the hands while the Mantis Blades are out,
+as they do with empty hands. Off: the game's grip, as before.",
+    );
+    let tracked = |side: usize| matches!(mb::fingers_age(side), Some(age) if age < 1000);
+    let line = format!(
+        "Tracked fingers on the mantis hands now: left {}, right {}.",
+        if tracked(0) { "yes" } else { "no" },
+        if tracked(1) { "yes" } else { "no" }
+    );
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
 }
 
 /// DrawLiveControls (Overlay/OverlayInternal.hpp): recenter and save, then the sections -- all of them as tabs

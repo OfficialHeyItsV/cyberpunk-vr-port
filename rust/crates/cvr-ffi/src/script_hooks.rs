@@ -92,13 +92,17 @@ pub(crate) struct Call {
     pure: Option<(*mut c_void, *mut c_void)>,
     /// A defined function's call: there is no original to run.
     defined: bool,
+    /// TKD-01: a call from native code whose function another host's hook (an installed CET: its Observe / Override)
+    /// has taken over ours since, that hook the next one in: the original goes on to it by this address (the engine's
+    /// object), so its chain runs around the body; null for every other call.
+    onward: *mut BaseFunction,
 }
 /// Which slots' originals have run (a line each, the first time).
-static RAN: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-/// A slot's bit set for the first time (its word and bit in a 256-bit set).
-fn first(set: &[std::sync::atomic::AtomicU64; 4], slot: usize) -> bool {
+static RAN: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+/// A slot's bit set for the first time (its word and bit in a 512-bit set, one bit a slot).
+fn first(set: &[std::sync::atomic::AtomicU64; 8], slot: usize) -> bool {
     let bit = 1u64 << (slot % 64);
-    set[slot / 64 % 4].fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
+    set[slot / 64 % 8].fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
 }
 impl Call {
     /// A read of argument `i` (the result for usize::MAX) as `want`, a type it is not: said once per hooked function,
@@ -279,6 +283,55 @@ impl Call {
             })
         }
     }
+    /// r72 (MEL-06): argument `i` as an Int32 or an enum's value (by the enum's size); None for another type.
+    pub(crate) fn arg_int(&self, i: usize) -> Option<i64> {
+        let Some((p, ty)) = self.arg(i) else {
+            self.audit(i, "an Int32 or an enum", None);
+            return None;
+        };
+        // SAFETY: the value read by its own type: an Int32, or an enum by its size.
+        unsafe {
+            if ty.name().text() == "Int32" {
+                return Some(i64::from(*(p as *const i32)));
+            }
+            if ty.kind() != RttiKind::Enum as u8 {
+                self.audit(i, "an Int32 or an enum", Some(ty));
+                return None;
+            }
+            Some(match ty.size() {
+                1 => i64::from(*(p as *const i8)),
+                2 => i64::from(*(p as *const i16)),
+                8 => *(p as *const i64),
+                _ => i64::from(*(p as *const i32)),
+            })
+        }
+    }
+    /// r72 (MEL-06): argument `i` set as an Int32 or an enum's value (by the enum's size); nothing for another type.
+    pub(crate) fn set_arg_int(&mut self, i: usize, v: i64) {
+        let Some((p, ty)) = self.arg(i) else {
+            self.audit(i, "an Int32 or an enum (written)", None);
+            return;
+        };
+        // SAFETY: a value of the call written by its own type.
+        unsafe {
+            if ty.name().text() == "Int32" {
+                *(p as *mut i32) = v as i32;
+            } else if ty.kind() == RttiKind::Enum as u8 {
+                match ty.size() {
+                    1 => *(p as *mut i8) = v as i8,
+                    2 => *(p as *mut i16) = v as i16,
+                    8 => *(p as *mut i64) = v,
+                    _ => *(p as *mut i32) = v as i32,
+                }
+            } else {
+                self.audit(i, "an Int32 or an enum (written)", Some(ty));
+            }
+        }
+    }
+    /// Argument `i`'s type's name ("" when there is none).
+    pub(crate) fn arg_type_name(&self, i: usize) -> String {
+        self.arg(i).map(|(_, ty)| ty.name().text().to_string()).unwrap_or_default()
+    }
     /// The result written as a Bool (an Override answering without the original).
     pub(crate) fn set_result_bool(&mut self, v: bool) {
         self.ran = true;
@@ -368,8 +421,21 @@ unsafe fn run_original(call: &mut Call) -> bool {
         if f.flags & function_flags::IS_NATIVE == 0 {
             // the engine's InternalCall over the original's bytecode with the engine's own stack and frame
             let original = PURE_ORIGINAL.load(std::sync::atomic::Ordering::Acquire);
+            // TKD-01: on to another host's hook by the engine's object when it has taken the function over ours
+            let target = if call.onward.is_null() { call.original } else { call.onward };
             // SAFETY: InternalCall with the call's own arguments.
-            return original != 0 && unsafe { core::mem::transmute::<usize, PureFn>(original)(call.original, stack, frame) };
+            let ran = original != 0 && unsafe { core::mem::transmute::<usize, PureFn>(original)(target, stack, frame) };
+            if !ran && !call.onward.is_null() {
+                // TKD-01: the next hook did not run it (an installed CET answers false, and runs nothing, for a
+                // native-marked function it does not own): the held original, as before
+                if first(&ONWARD_REFUSED, call.slot) {
+                    let name = CHAINS.read().ok().and_then(|c| c.get(call.slot).map(|c| c.name.clone())).unwrap_or_default();
+                    cvr_host::log!("[script-hooks] {name}: the next hook did not run it: the original runs here (TKD-01, from Rust)\n");
+                }
+                // SAFETY: as above, over the held original.
+                return unsafe { core::mem::transmute::<usize, PureFn>(original)(call.original, stack, frame) };
+            }
+            return ran;
         }
     }
     let mut args: Vec<StackType> = call.args.iter().map(|a| StackType { ty: a.ty as *mut IType, value: a.ptr }).collect();
@@ -463,7 +529,11 @@ thread_local! {
 }
 
 /// Which slots have been entered (a line each, the first time).
-static ENTERED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static ENTERED: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+/// TKD-01: which slots' calls from native code have gone on to another host's hook (a line each, the first time).
+static ONWARD: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+/// TKD-01: which slots' calls the next hook did not run, so the held original ran here (a line each, the first time).
+static ONWARD_REFUSED: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 fn first_call(slot: usize, how: &str) {
     if first(&ENTERED, slot) {
         let name = CHAINS.read().ok().and_then(|c| c.get(slot).map(|c| c.name.clone())).unwrap_or_default();
@@ -513,7 +583,7 @@ unsafe fn dispatch(slot: usize, context: *mut c_void, frame: *mut StackFrame, ou
     let ctx = if context.is_null() { frame.context } else { context };
     let args = unsafe { pop(frame, f) };
     let ret = unsafe { f.return_type.as_ref() }.map_or(core::ptr::null(), |r| r.ty as *const IType);
-    let mut call = Call { ctx, args, out, ret, ret_own: None, original, ran: false, slot, pure: None, defined };
+    let mut call = Call { ctx, args, out, ret, ret_own: None, original, ran: false, slot, pure: None, defined, onward: core::ptr::null_mut() };
     run_chain(&hooks, &mut call);
 }
 
@@ -547,15 +617,33 @@ fn is_native(function: *mut BaseFunction) -> bool {
 /// The outer hook: a function whose object is ours runs this chain; any other goes to the host (whose own overrides
 /// may sit over ours: it runs its chain and hands the call on to pure_inner), else on.
 unsafe extern "C" fn pure_detour(function: *mut BaseFunction, stack: *mut c_void, frame: *mut c_void) -> bool {
+    let host = PURE_HOST.load(std::sync::atomic::Ordering::Acquire);
     if is_native(function) {
-        if let Some((slot, true)) = slot_of(function) {
-            // SAFETY: the engine's stack for this call.
-            if unsafe { pure_call(slot, stack, frame) } {
-                return true;
+        match slot_of(function) {
+            Some((slot, true)) => {
+                // SAFETY: the engine's stack for this call.
+                if unsafe { pure_call(slot, stack, frame, core::ptr::null_mut()) } {
+                    return true;
+                }
             }
+            // TKD-01: another host has taken the function over ours (an installed CET's Observe / Override of a
+            // function the port hooks: PlayerPuppet.OnGameAttached and OnDetach for a mod that watches loads) and,
+            // with no plugin host, its InternalCall hook is the next one in: this chain runs, and the original goes
+            // on to that hook by the engine's object, so its chain runs around the body -- before, pure_inner ran
+            // this chain and the original and the other host's hook never saw the call
+            Some((slot, false)) if host == 0 => {
+                if first(&ONWARD, slot) {
+                    let name = CHAINS.read().ok().and_then(|c| c.get(slot).map(|c| c.name.clone())).unwrap_or_default();
+                    cvr_host::log!("[script-hooks] {name}: another host's hook is over ours (an installed CET): calls from native code go on to it (TKD-01, from Rust)\n");
+                }
+                // SAFETY: the engine's stack for this call; `function` is the engine's object, the next hook's key.
+                if unsafe { pure_call(slot, stack, frame, function) } {
+                    return true;
+                }
+            }
+            _ => {}
         }
     }
-    let host = PURE_HOST.load(std::sync::atomic::Ordering::Acquire);
     // SAFETY: the host's handler or the next layer, with the engine's arguments.
     unsafe {
         if host != 0 {
@@ -570,7 +658,7 @@ unsafe extern "C" fn pure_inner(function: *mut BaseFunction, stack: *mut c_void,
     if is_native(function) {
         if let Some((slot, _)) = slot_of(function) {
             // SAFETY: the engine's stack for this call.
-            if unsafe { pure_call(slot, stack, frame) } {
+            if unsafe { pure_call(slot, stack, frame, core::ptr::null_mut()) } {
                 return true;
             }
         }
@@ -581,7 +669,7 @@ unsafe extern "C" fn pure_inner(function: *mut BaseFunction, stack: *mut c_void,
 }
 /// A hooked call made from native code: its arguments are values in the stack (CScriptStack: a buffer at the
 /// parameters' offsets; CStack: an array of CStackTypes), its result where the stack says.
-unsafe fn pure_call(slot: usize, stack: *mut c_void, frame: *mut c_void) -> bool {
+unsafe fn pure_call(slot: usize, stack: *mut c_void, frame: *mut c_void, onward: *mut BaseFunction) -> bool {
     first_call(slot, "from native code");
     let Some((hooks, original, defined)) = chain(slot) else { return false };
     // SAFETY: the original's signature; the stack's IStack vtable (GetResultAddr +0x08) and its CBaseStack /
@@ -611,7 +699,7 @@ unsafe fn pure_call(slot: usize, stack: *mut c_void, frame: *mut c_void) -> bool
             args.push(Value { ty: p.ty, ptr, _own: None, _inner: None });
         }
         let ret = f.return_type.as_ref().map_or(core::ptr::null(), |r| r.ty as *const IType);
-        let mut call = Call { ctx, args, out, ret, ret_own: None, original, ran: false, slot, pure: Some((stack, frame)), defined };
+        let mut call = Call { ctx, args, out, ret, ret_own: None, original, ran: false, slot, pure: Some((stack, frame)), defined, onward };
         run_chain(&hooks, &mut call);
     }
     true
@@ -673,7 +761,9 @@ unsafe extern "C" fn slot<const N: usize>(context: *mut c_void, frame: *mut Stac
 macro_rules! slots {
     ($($n:literal)*) => { [$(slot::<$n> as NativeFn),*] };
 }
-const SLOTS: [NativeFn; 384] = slots!(
+/// R88: 512 (r84 and r86 ran out of the 256: BaseModalListPopupGameController.Close and .OnPlayerAttach were left
+/// unhooked, "no slot left").
+const SLOTS: [NativeFn; 512] = slots!(
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
     40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76
     77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109
@@ -682,12 +772,24 @@ const SLOTS: [NativeFn; 384] = slots!(
     166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193
     194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221
     222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249
-    250 251 252 253 254 255 256 257 258 259 260 261 262 263 264 265 266 267 268 269 270 271 272 273 274 275 276 277
-    278 279 280 281 282 283 284 285 286 287 288 289 290 291 292 293 294 295 296 297 298 299 300 301 302 303 304 305
-    306 307 308 309 310 311 312 313 314 315 316 317 318 319 320 321 322 323 324 325 326 327 328 329 330 331 332 333
-    334 335 336 337 338 339 340 341 342 343 344 345 346 347 348 349 350 351 352 353 354 355 356 357 358 359 360 361
-    362 363 364 365 366 367 368 369 370 371 372 373 374 375 376 377 378 379 380 381 382 383
+    250 251 252 253 254 255
+    256 257 258 259 260 261 262 263 264 265 266 267 268 269 270 271 272 273 274 275 276 277 278 279 280 281 282 283
+    284 285 286 287 288 289 290 291 292 293 294 295 296 297 298 299 300 301 302 303 304 305 306 307 308 309 310 311
+    312 313 314 315 316 317 318 319 320 321 322 323 324 325 326 327 328 329 330 331 332 333 334 335 336 337 338 339
+    340 341 342 343 344 345 346 347 348 349 350 351 352 353 354 355 356 357 358 359 360 361 362 363 364 365 366 367
+    368 369 370 371 372 373 374 375 376 377 378 379 380 381 382 383 384 385 386 387 388 389 390 391 392 393 394 395
+    396 397 398 399 400 401 402 403 404 405 406 407 408 409 410 411 412 413 414 415 416 417 418 419 420 421 422 423
+    424 425 426 427 428 429 430 431 432 433 434 435 436 437 438 439 440 441 442 443 444 445 446 447 448 449 450 451
+    452 453 454 455 456 457 458 459 460 461 462 463 464 465 466 467 468 469 470 471 472 473 474 475 476 477 478 479
+    480 481 482 483 484 485 486 487 488 489 490 491 492 493 494 495 496 497 498 499 500 501 502 503 504 505 506 507
+    508 509 510 511
 );
+
+const _: () = assert!(SLOTS.len() == 512, "the log's slot count (slots_used) says 512");
+/// HUD-05b (r88): the hook slots taken so far (of SLOTS' 512).
+pub(crate) fn slots_used() -> usize {
+    CHAINS.read().map(|c| c.len()).unwrap_or(0)
+}
 
 /// The class's function (its own, else a parent's) named so.
 fn find(class: &'static Class, name: &str) -> Option<&'static BaseFunction> {
@@ -946,8 +1048,6 @@ pub(crate) fn define(class: &'static Class, name: &str, sig: Sig, flags: u32, ho
             (None, Sig::Of(params, ret)) => {
                 let mut ok = true;
                 for (pn, pt) in params {
-                    // the innermost type of handle:/whandle:/array:/script_ref: must exist, or the engine makes the
-                    // wrapper over nothing and no caller can ever pass a value of it
                     let inner = pt.rsplit(':').next().unwrap_or(pt);
                     if rtti.get_type(CName::hashed(inner)).is_none() && FRAMEWORK_TYPES.contains(&inner) {
                         cvr_host::log!("[script-hooks] {class_name}.{name}: {inner} is Codeware's, which is not installed: the callback is not called\n");

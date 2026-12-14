@@ -773,7 +773,7 @@ pub unsafe extern "C" fn cvr_roomscale_set_player(player: usize) {
     cvr_body_yaw_follow_release();
     cvr_body_heading_reset();
     drop(s);
-    log(&format!("Roomscale: player identity -> {:016X}, tracking baseline reset.\n", player));
+    cvr_host::vlog_to!(log, "Roomscale: player identity -> {:016X}, tracking baseline reset.\n", player); // LOG-02 (r101)
 }
 #[no_mangle]
 pub extern "C" fn cvr_roomscale_player_identity() -> usize {

@@ -322,7 +322,8 @@ impl Filter {
     fn note(&mut self, text: String) {
         let n = self.event_lines;
         self.event_lines += 1;
-        if n < 300 {
+        // LOG-02 (r101): the filter's lines only with the launcher's DEBUG (the busiest lines of a play without it)
+        if n < 300 && cvr_host::log::verbose() {
             log(&format!("[finger-filter] {}\n", text));
         }
     }

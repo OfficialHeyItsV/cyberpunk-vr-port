@@ -305,6 +305,10 @@ unsafe fn probe_blade_rail(sc: P) {
     }
     *steps = 7;
 }
+/// MEL-02 (r71): a blade's joint asked for or holding (melee.rs keeps a melee weapon's boxes off people meanwhile).
+pub unsafe fn blade_joint_busy() -> bool {
+    !blade_joint.is_null() || BLADE_REQUESTED.load(Acquire)
+}
 /// ReleaseBladeJoint: the joint let go and every binding forgotten.
 pub unsafe fn release_blade_joint() {
     BLADE_BOUND.store(0, Release);

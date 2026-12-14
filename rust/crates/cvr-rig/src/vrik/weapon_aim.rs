@@ -101,6 +101,10 @@ extern "C" {
 extern "system" {
     fn GetTickCount64() -> u64;
 }
+// SCN-01: the eye gaze in VIEW with the player's offset (cvr-xr eye_gaze.rs), false without a fresh tracked sample.
+extern "C" {
+    fn cvr_eye_gaze_view_direction(out: *mut f32, max_age_ms: u32) -> bool;
+}
 
 fn diagnostics() -> bool {
     // SAFETY: a plain exported int.
@@ -221,7 +225,12 @@ pub unsafe extern "C" fn Hooked_WaTargetingUpdate(rcx: usize, rdx: usize, r8: us
                     }
                     CyberpunkVR_SmartBarrelState.store(smart_state, Ordering::Relaxed);
                     if !centered {
-                        centered = center_head_gaze(rcx, player, entity, cvr_cpp_gaze_tangent_y());
+                        // SCN-01: with the scanner open the eyes, or the held target, aim the ray (scanner_aim);
+                        // otherwise the head gaze, as before.
+                        centered = match scanner_aim(rcx, player, entity) {
+                            Some(aimed) => aimed,
+                            None => center_head_gaze(rcx, player, entity, cvr_cpp_gaze_tangent_y()),
+                        };
                     }
                     if let Some(cur_fwd) = read::<[f32; 4]>(rcx + TARGETING_DEFAULT_FORWARD) {
                         if let Ok(mut g) = LAST_TARGETING_FWD.try_lock() {
@@ -434,6 +443,180 @@ unsafe fn refresh_takeover_targeting(state: usize, player: usize, entity: u64) -
         wr(state + TARGETING_DEFAULT_POSITION, position);
         wr(state + TARGETING_DEFAULT_FORWARD, forward);
         wr(state + TARGETING_DEFAULT_ANGLES, angles);
+        true
+    }
+}
+
+// ---- SCN-01: THE SCANNER FOLLOWS THE EYES, AND THE RIGHT TRIGGER HOLDS ITS TARGET (formerly the scanner part of
+// src/Hooks/WeaponAim.cpp's targeting update and Camera/TakeoverTargeting.hpp's CameraFrame, AimHeadGaze and two-axis
+// CenterHeadGaze, branch scanner-target-switch; the pieces are cvr_camera::scanner_gaze) ----
+use cvr_camera::scanner_gaze::{self as scan, CameraFrame, GazeTangents, Hold, ScannerGazeAim, ScannerTargetLock, TriggerHold};
+/// Utils/SharedSlots.hpp: the physical right trigger, 0..1 (cvr-rig xinput.rs), as the old hold read the controller.
+const K_RIGHT_TRIGGER_ANALOG: i32 = 160;
+struct Scanner {
+    aim: ScannerGazeAim,
+    trigger: TriggerHold,
+    lock: ScannerTargetLock,
+    /// SCN-01f: the lock's spent state as last logged.
+    spent_said: bool,
+}
+static SCANNER: Mutex<Scanner> =
+    Mutex::new(Scanner { aim: ScannerGazeAim::NEW, trigger: TriggerHold::NEW, lock: ScannerTargetLock::NEW, spent_said: false });
+/// The eye gaze in VIEW (OpenXR: +x right, +y up, -z forward), with the eye-tracking offset every gaze user takes.
+fn eye_gaze_view() -> Option<[f32; 3]> {
+    let mut v = [0.0f32; 3];
+    // SAFETY: room for three floats.
+    unsafe { cvr_eye_gaze_view_direction(v.as_mut_ptr(), 100) }.then_some(v)
+}
+/// The targeting update's scanner part, after the smart barrel: Some(whether the ray was re-aimed) while the eyes or a
+/// held target aim it; None leaves the ray to the head gaze (the scanner closed, no tracked gaze and nothing held).
+unsafe fn scanner_aim(state: usize, player: usize, entity: u64) -> Option<bool> {
+    let keys = cvr_settings::scanner_gaze::keys();
+    let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
+    let open = super::xinput::cvr_input_scanner_vision() == 1;
+    // SAFETY: the shared block's read.
+    let trigger = unsafe { super::provider::shared_slot(K_RIGHT_TRIGGER_ANALOG) };
+    // SAFETY (both): the targeting state the original just refreshed.
+    let frame = unsafe { camera_frame(state, player, entity) };
+    let (aim, direction) = {
+        let mut s = SCANNER.lock().unwrap_or_else(|p| p.into_inner());
+        // While the scanner is open and the gaze tracked, the ray turns to where the eyes look (smoothed).
+        let scanning = keys.gaze != 0 && open;
+        let gaze = if scanning { eye_gaze_view().and_then(|v| scan::view_gaze_tangents(v, scan::MAX_TANGENT)) } else { None };
+        let aim = s.aim.step(scanning, gaze, now, keys.smoothing);
+        // The right trigger holds the scan on the object scanned as the hold began (its tag stays xinput.rs's).
+        let (held, kept) = s.trigger.step(keys.lock != 0 && open, trigger, now);
+        let current = aim.unwrap_or(GazeTangents { x: 0.0, y: cvr_cpp_gaze_tangent_y() });
+        // SCN-01f: the feed read once (its point, and whether the game's scan drifted off the held object)
+        let feed = scan::feed(now);
+        let direction = frame.and_then(|f| s.lock.step(open, held, feed, &f, current, now));
+        if s.lock.spent() != s.spent_said {
+            s.spent_said = s.lock.spent();
+            if s.spent_said {
+                cvr_host::log!(
+                    "[scanner-gaze] the hold lost its object: the feed gave none for {} ms; no other is held before the trigger lets go (from Rust)\n",
+                    ScannerTargetLock::LOST_GRACE_MS
+                );
+            }
+        }
+        // SCN-01d: a D-pad pick holds the ray too (its own state: the outline's line alone)
+        scan::publish_hold(Hold::of(s.lock.locked(), kept, feed.pinned), now);
+        // SCN-01d: the ray before any pick or hold, what the pick measures left and right from and what a pick is let
+        // go by moving away from
+        if let Some(f) = frame.filter(|_| open) {
+            scan::publish_base_ray(f.ray(current), now);
+        }
+        // SCN-01c: what the scanner circle goes by (PublishScannerTargetRay, PublishScannerAim): the scanned (or held)
+        // object's point as tangents in the camera frame while it is in view, with its distance; and the ray's own
+        // tangents -- the held direction's while a hold has it in view, the eyes' while they aim it.
+        let target_ray = frame.filter(|_| open).and_then(|f| {
+            let t = feed.position?;
+            let d = [t[0] - f.origin[0], t[1] - f.origin[1], t[2] - f.origin[2]];
+            let n = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if !(n > 0.05) {
+                return None;
+            }
+            scan::direction_tangents([d[0] / n, d[1] / n, d[2] / n], &f, 1.0).map(|on| (on, n))
+        });
+        scan::publish_target_ray(target_ray, now);
+        match direction {
+            Some(d) => scan::publish_aim(frame.and_then(|f| scan::direction_tangents(d, &f, 1.0)), true, now),
+            None => scan::publish_aim(aim.filter(|_| open), s.lock.locked(), now),
+        }
+        (aim, direction)
+    };
+    if let Some(d) = direction {
+        // Held: the ray goes to the object wherever it is, also out of view.
+        // SAFETY: as above.
+        return Some(unsafe { aim_head_gaze(state, player, entity, &d) });
+    }
+    let (t, f) = (aim?, frame?);
+    // SAFETY: as above.
+    Some(unsafe { center_head_gaze_xy(state, player, entity, &f, t) })
+}
+/// Camera/TakeoverTargeting.hpp CameraFrame: the camera frame the native ray is built in, from the targeting state (the
+/// pose center_head_gaze turns the ray in); None for a state that is not the player's.
+unsafe fn camera_frame(state: usize, player: usize, entity: u64) -> Option<CameraFrame> {
+    if state == 0 || player == 0 || entity == 0 {
+        return None;
+    }
+    // SAFETY (whole body): the targeting state the original just refreshed.
+    unsafe {
+        if !targeting_owned(state, player, entity) {
+            return None;
+        }
+        let pose: [f32; 8] = rd(state + TARGETING_CAMERA_TRANSFORM);
+        if pose.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let n = pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6] + pose[7] * pose[7];
+        if !(0.5..=1.5).contains(&n) {
+            return None;
+        }
+        let inv = 1.0 / sqrt(n);
+        let (x, y, z, w) = (pose[4] * inv, pose[5] * inv, pose[6] * inv, pose[7] * inv);
+        Some(CameraFrame {
+            origin: [pose[0], pose[1], pose[2]],
+            forward: [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+            right: [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+            up: [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
+        })
+    }
+}
+/// Camera/TakeoverTargeting.hpp CenterHeadGaze, both axes: the ray turned by tangents along the camera's own right and
+/// up (the eyes' look while the scanner is open). The same guards as the C++ (|tangent| <= 2, not both zero).
+unsafe fn center_head_gaze_xy(state: usize, player: usize, entity: u64, frame: &CameraFrame, t: GazeTangents) -> bool {
+    if !t.x.is_finite() || !t.y.is_finite() || t.x.abs() > 2.0 || t.y.abs() > 2.0 || (t.x == 0.0 && t.y == 0.0) {
+        return false;
+    }
+    let r = frame.ray(t);
+    let n = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    // SAFETY: the caller's targeting state.
+    unsafe { aim_head_gaze(state, player, entity, &[r[0] / n, r[1] / n, r[2] / n]) }
+}
+/// Camera/TakeoverTargeting.hpp AimHeadGaze: the native head-gaze ray along a world direction, also behind the head.
+/// The same guards and writes as center_head_gaze; the origin never moves.
+unsafe fn aim_head_gaze(state: usize, player: usize, entity: u64, direction: &[f32; 3]) -> bool {
+    if state == 0 || player == 0 || entity == 0 || direction.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let dn = sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+    if !(dn > 0.5) || dn > 1.5 {
+        return false;
+    }
+    // SAFETY (whole body): the targeting state the original just refreshed.
+    unsafe {
+        if !targeting_owned(state, player, entity) {
+            return false;
+        }
+        let pose: [f32; 8] = rd(state + TARGETING_CAMERA_TRANSFORM);
+        let old: [f32; 4] = rd(state + TARGETING_DEFAULT_FORWARD);
+        if pose.iter().any(|v| !v.is_finite()) || old.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let n = pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6] + pose[7] * pose[7];
+        if !(0.5..=1.5).contains(&n) {
+            return false;
+        }
+        let inv = 1.0 / sqrt(n);
+        let (x, y, z, w) = (pose[4] * inv, pose[5] * inv, pose[6] * inv, pose[7] * inv);
+        let f = [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)];
+        // A non-camera ray (a scripted aiming override) is left alone.
+        if old[0] * f[0] + old[1] * f[1] + old[2] * f[2] < 0.98 {
+            return false;
+        }
+        let forward = [direction[0] / dn, direction[1] / dn, direction[2] / dn, old[3]];
+        let angles = [0.0f32, -atan2(forward[2], hypot(forward[0], forward[1])) * DEGREES, atan2(-forward[0], forward[1]) * DEGREES];
+        wr(state + TARGETING_DEFAULT_FORWARD, forward);
+        wr(state + TARGETING_DEFAULT_ANGLES, angles);
+        let source_cache: usize = rd(state + TARGETING_SOURCE_CACHE);
+        if source_cache != 0 {
+            let cached_at = source_cache + SOURCE_CACHE_FORWARD;
+            let cached: [f32; 4] = rd(cached_at);
+            if is_source_cache_forward(&cached, &f, old[3]) {
+                wr(cached_at, forward);
+            }
+        }
         true
     }
 }

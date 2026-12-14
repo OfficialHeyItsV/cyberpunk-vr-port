@@ -530,6 +530,11 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
                 v.xrLerpFramegen = (if (((value - 1.5f32)).abs() < 0.0001f32) { 1.10f32 } else { value });
                 break 'line;
             }
+            // SCN-01: the scanner's eye-gaze keys (scanner_gaze), applied as they are read like r34's gain, so
+            // LiveControlsValues keeps its layout.
+            if crate::scanner_gaze::parse_line(line) {
+                break 'line;
+            }
             {
                 let mut sx: f32 = 0.0f32;
                 let mut sy: f32 = 0.0f32;
@@ -603,6 +608,30 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
             }
             if ((scan(line, c"xr_hud_clearance=%d", &[ptr(&mut intValue)]) == 1i32) || (scan(line, c"xr_hud_clearance = %d", &[ptr(&mut intValue)]) == 1i32)) {
                 v.xrHudClearance = (if (intValue != 0) { 1i32 } else { 0i32 });
+                break 'line;
+            }
+            // HUD-02: where the ammo counter goes (hud_layout::ammo_place), applied as it is read like r34's gain, so
+            // LiveControlsValues keeps its layout: the right wrist (new), our old counter by the gun and its angle.
+            if (scan(line, c"xr_hud_ammo_wrist = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::hud_layout::set_ammo_wrist(intValue);
+                break 'line;
+            }
+            if (scan(line, c"xr_hud_ammo_gun = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::hud_layout::set_ammo_gun(intValue);
+                break 'line;
+            }
+            if (scan(line, c"xr_hud_ammo_sight_deg = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::hud_layout::set_ammo_sight_deg(intValue);
+                break 'line;
+            }
+            // HUD-01: the clean HUD (hud_layout::hud_clean), the same way.
+            if (scan(line, c"xr_hud_clean = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::hud_layout::set_hud_clean(intValue);
+                break 'line;
+            }
+            // HUD-05: where the phone's screens open (hud_layout::phone_hand), our old key, the same way.
+            if (scan(line, c"xr_hud_phone_hand = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::hud_layout::set_phone_hand(intValue);
                 break 'line;
             }
             if ((scan(line, c"xr_hud_to_second_eye=%d", &[ptr(&mut intValue)]) == 1i32) || (scan(line, c"xr_hud_to_second_eye = %d", &[ptr(&mut intValue)]) == 1i32)) {
@@ -986,6 +1015,13 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
                 v.xrOpenXrVehicleHapticGain = value;
                 break 'line;
             }
+            // r34: the crash and bump knocks' strength (haptic_route::vehicle_impact_gain), applied as it is read: a key
+            // of ours alone, so LiveControlsValues -- which include/Core/LiveControlsParse.hpp mirrors for the C++ build
+            // and tools/vrik_tests -- keeps its layout.
+            if (scan(line, c"xr_vehicle_impact_haptic_gain = %f", &[ptr(&mut value)]) == 1i32) {
+                crate::haptic_route::set_vehicle_impact_gain(value);
+                break 'line;
+            }
             if ((scan(line, c"xr_haptics=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_haptics = %f", &[ptr(&mut value)]) == 1i32)) {
                 v.xrHaptics = (if (value != 0.0f32) { 1i32 } else { 0i32 });
                 break 'line;
@@ -1072,6 +1108,16 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
             }
             if (scan(line, c"xr_sprint_mode = %d", &[ptr(&mut intValue)]) == 1i32) {
                 v.xrSprintMode = intValue;
+                break 'line;
+            }
+            // INP-02: the D-pad from the sticks (stick_dpad), our old key, kept outside LiveControlsValues.
+            if (scan(line, c"xr_stick_dpad_chord = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::stick_dpad::set_stick_dpad_chord(intValue);
+                break 'line;
+            }
+            // RLD-10: how easily a flick shuts a revolver's cylinder (revolver_flick), kept outside LiveControlsValues.
+            if (scan(line, c"xr_revolver_flick_sensitivity = %d", &[ptr(&mut intValue)]) == 1i32) {
+                crate::revolver_flick::set_sensitivity(intValue);
                 break 'line;
             }
             if (scan(line, c"xr_left_stick_deadzone = %f", &[ptr(&mut value)]) == 1i32) {
@@ -1317,6 +1363,8 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
                 v.xrVehicleThrottleTrim = value;
                 break 'line;
             }
+            // r59: no key of this build took the line: kept_keys writes it back at the next save.
+            crate::kept_keys::unmatched();
         }
     }
 }

@@ -41,6 +41,16 @@ pub unsafe fn apply(flags: &[Flag], on: bool, verbose: *mut i32) {
             "Flip one live in x64dbg if you need a single probe without restarting."
         }
     );
+    if !crate::log::verbose() {
+        crate::log!(
+            "Debug gate: the lines of play (fingers, snap turns, grips, shots, melee, the watch, eye tracking, loot, the scanner) \
+             and the snap-turn and recoil probe files are written only with DEBUG; startup, failures, settings and crash lines stay (LOG-02)\n"
+        );
+    }
+    crate::log!(
+        "Debug gate: without the launcher's DEBUG only failures and crash lines are written to this log; startup, settings, \
+         load and play lines only with DEBUG, which the VR patch scripts read from shared slot 156 (LOG-03)\n"
+    );
 }
 
 /// # Safety

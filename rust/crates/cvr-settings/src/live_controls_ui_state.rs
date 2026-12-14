@@ -160,9 +160,45 @@ pub struct LiveControlsUiState {
     pub xrLadderAutoFinish: i32,
     pub xrLadderFinishDistance: f32,
     pub xrWeaponGripHold: i32,
+    /// r34: the crash and bump knocks while driving, 0..2; 0 is off (haptic_route::vehicle_impact_gain). The Rust build's
+    /// own member (include/Overlay/LiveControlsUi.hpp has none), and last, so every member above keeps its offset.
+    pub xrVehicleImpactHapticGain: f32,
+    /// FOV keys: foveated DLSS's keys its Settings has no room for (cvr-render foveated::Extras: eye tracking, zones,
+    /// rings) and fixed VRS's (vrs::Extras: following the eyes, the zones' rates). The Rust build's own members, last,
+    /// so every member above keeps its offset.
+    pub foveatedExtras: [u32; 11],
+    pub vrsExtras: [u32; 4],
+    /// SCN-01: the scanner's keys (cvr_settings::scanner_gaze::Keys, nine i32 in the old file's order). The Rust build's
+    /// own member, last, so every member above keeps its offset.
+    pub scannerGaze: [i32; 9],
+    /// HUD-02: the ammo counter on the right wrist (hud_layout::ammo_wrist), our old counter by the gun
+    /// (ammo_gun) and its sight angle (ammo_sight_deg). Members of the Rust build alone, after the FOV keys' (r59 merge), so every
+    /// member above keeps its offset.
+    pub xrHudAmmoWrist: i32,
+    pub xrHudAmmoGun: i32,
+    pub xrHudAmmoSightDeg: i32,
+    /// HUD-01: the clean HUD (hud_layout::hud_clean), after HUD-02's.
+    pub xrHudClean: i32,
+    /// HUD-05: the phone's screens in the right hand (1) or where the game shows them (0) (hud_layout::phone_hand),
+    /// after HUD-01's.
+    pub xrHudPhoneHand: i32,
+    /// INP-02: the D-pad from the sticks (stick_dpad::stick_dpad_chord), after HUD-05's.
+    pub xrStickDpadChord: i32,
+    /// RLD-10: how easily a flick shuts a revolver's cylinder, percent (revolver_flick::sensitivity), after INP-02's.
+    pub xrRevolverFlickSensitivity: i32,
 }
 const _: () = {
-    assert!(core::mem::size_of::<LiveControlsUiState>() == 1560);
+    // r59 merge: 1540 + the FOV keys (96 bytes) = 1636; + HUD-02's three i32 and HUD-01's one = 1652.
+    // HUD-05: + one i32 = 1656. INP-02: + one i32 = 1660. RLD-10: + one i32 = 1664.
+    // r72 (0.2.6): 0.2.6's hudElements grew by 20 bytes (42 elements), so every member of ours sits 20 bytes later.
+    // r102 (0.2.8.5): 0.2.8.5's xrWeaponGripHold (4 bytes, at 1556) comes before ours, so every member of ours sits 4 bytes later.
+    assert!(core::mem::size_of::<LiveControlsUiState>() == 1688);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrRevolverFlickSensitivity) == 1684);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrStickDpadChord) == 1680);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrHudPhoneHand) == 1676);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrHudAmmoWrist) == 1660);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrHudAmmoSightDeg) == 1668);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrHudClean) == 1672);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrWeaponLaserDot) == 0);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrHeadOffsetX) == 4);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrHeadOffsetY) == 8);
@@ -285,6 +321,7 @@ const _: () = {
     assert!(core::mem::offset_of!(LiveControlsUiState, xrLeftHandedBindings) == 1544);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrLadderAutoFinish) == 1548);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrLadderFinishDistance) == 1552);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrWeaponGripHold) == 1556); // r102: 0.2.8.5's, before ours
     assert!(core::mem::offset_of!(LiveControlsUiState, xrReloadGlow) == 1312);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrHeadLedBodyRotation) == 1328);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrPsvr2HapticBackend) == 1348);
@@ -309,4 +346,8 @@ const _: () = {
     assert!(core::mem::offset_of!(LiveControlsUiState, xrWheelAnywhere) == 1464);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrBikeBarLockDeg) == 1472);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrBikeBodyLean) == 1476);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrVehicleImpactHapticGain) == 1560);
+    assert!(core::mem::offset_of!(LiveControlsUiState, foveatedExtras) == 1564);
+    assert!(core::mem::offset_of!(LiveControlsUiState, vrsExtras) == 1608);
+    assert!(core::mem::offset_of!(LiveControlsUiState, scannerGaze) == 1624);
 };

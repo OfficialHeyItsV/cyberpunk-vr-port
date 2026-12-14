@@ -43,7 +43,64 @@ struct Throws {
     hidden: HashSet<usize>,
     shots: i32,
     hits: i32,
+    /// MEL-20 (r80): what became of the last throw let go of, and how many were told
+    trail: Option<Trail>,
+    trails_told: u32,
+    /// MEL-22 (r82): the throws that never launched, told (all of them, up to FAILS_TOLD a session)
+    fails_told: u32,
+    /// MEL-26 (r84): the knives in flight, followed from their launch (at most FLIGHTS at once)
+    flights: Vec<Flight>,
 }
+struct Flight {
+    id: u64,
+    projectile: WeakHandle,
+    addr: usize,
+    at: f64,
+    start: V3,
+    last: V3,
+    far: f64,
+    speed: f64,
+    path: String,
+    hits: u32,
+    first_hit: Option<(f64, f64, String)>,
+    still_since: Option<f64>,
+    end: Option<(f64, f64, &'static str)>,
+    /// MEL-26: when the game first asked to take the knife back (TryToReleaseProjectile) while it was held, and whether
+    /// it was given back since
+    release_asked: Option<f64>,
+    released: bool,
+}
+const FLIGHTS: usize = 6;
+/// MEL-26 (r84): A THROWN KNIFE IS NOT TAKEN BACK IN FLIGHT. r82's play threw the knife again 0.3 to 1 s after a throw
+/// (16:34:14 to 16:34:15, five throws): the knife comes back to the hand at once on this PC (the throw's reload ends at
+/// once with "better throwing weapons"), and the game takes a thrown knife's projectile back as its knife comes back --
+/// so the knife left the hand and was gone a moment later. The game's take-back (MeleeProjectile.TryToReleaseProjectile)
+/// of a physical throw's knife is now held until it has hit something (and RELEASE_AFTER_HIT passed) or HOLD_SECS
+/// passed, then given; the knife in the hand comes back as before.
+const HOLD_SECS: f64 = 1.5;
+const RELEASE_AFTER_HIT: f64 = 0.25;
+static HELD_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const FLIGHT_SECS: f64 = 2.0;
+const FLIGHTS_TOLD: u32 = 16;
+const SHORT_SECS: f64 = 0.40;
+const SHORT_M: f64 = 4.0;
+static FLIGHTS_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static SHORT_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[derive(Clone, Default)]
+struct Trail {
+    id: u64,
+    stamp: f64,
+    states: Vec<i32>,
+    exit_asked: u32,
+    enter: Vec<String>,
+    enter_asked: u32,
+    entered: bool,
+    spawned: bool,
+    late: Vec<&'static str>,
+}
+const TRAILS_TOLD: u32 = 12;
+const FAILS_TOLD: u32 = 60;
+static FAILS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 // SAFETY: the weak handles are used on the game's main thread only.
 unsafe impl Send for Throws {}
 static THROWS: Mutex<Option<Throws>> = Mutex::new(None);
@@ -82,9 +139,55 @@ pub(super) fn ready(pl: &Handle, weapon: &Handle) -> bool {
     }
     psm_int(pl, "MeleeWeapon") == Some(9.0)
 }
+/// MEL-22 (r82): why the throw is not ready with `weapon` in hand -- None when it is, or when the weapon is not a
+/// throwable one (nothing to tell).
+pub(super) fn not_ready_why(pl: &Handle, weapon: &Handle) -> Option<String> {
+    if pl.is_null() || !throwable(weapon) {
+        return None;
+    }
+    if !enabled() {
+        return Some("the physical throw is off (the controls' binding, or the head-aimed mode)".into());
+    }
+    if r::b(pl, "IsDead", &[]) {
+        return Some("the player is dead".into());
+    }
+    if super::melee::holster_intent(pl) {
+        return Some("a holster was asked less than a second ago".into());
+    }
+    let ts = super::belt::transactions();
+    let slot = super::left_handed::held_slot(pl);
+    let held = rt::obj(&ts, "GetItemInSlot", &[A::H(pl), A::Name(slot)]);
+    if held.instance != weapon.instance {
+        return Some(format!(
+            "the knife is not the item in the {} hand's slot ({})",
+            if slot == red4ext_abi::tweakdbid::from_name("AttachmentSlots.WeaponLeft") { "left" } else { "right" },
+            if held.is_null() { "it is empty" } else { "another item is there" }
+        ));
+    }
+    if !rt::static_call("MeleeTransition", "CanThrowWeaponObject", &[A::H(pl), A::H(weapon)]).is_some_and(|o| Val::of(&o).bool()) {
+        return Some("the game says this weapon cannot be thrown now (MeleeTransition.CanThrowWeaponObject)".into());
+    }
+    if recovering(weapon) {
+        return Some("the last throw's knife is still coming back".into());
+    }
+    match psm_int(pl, "MeleeWeapon") {
+        Some(v) if v == 9.0 => None,
+        Some(v) => Some(format!("the game's melee state is {v} (9 is the throw's aim, from holding the other hand's trigger)")),
+        None => Some("the game's melee state could not be read (PlayerStateMachine.MeleeWeapon)".into()),
+    }
+}
+/// MEL-22 (r82): the player was replaced (a load, a death's reload): the throws start over.
+pub(super) fn player_changed() {
+    *THROWS.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
 pub(super) fn pending(weapon: &Handle) -> bool {
     let (w, now) = (weapon.instance as usize, real_time());
     with(|t| t.request.as_ref().is_some_and(|q| !q.launched && q.weapon == w && now - q.stamp < 0.30))
+}
+/// MEL-20 (r80): the weapon (its object) of a throw let go of and not launched within its 0.30 s, if any.
+fn pending_any() -> Option<usize> {
+    let now = real_time();
+    with(|t| t.request.as_ref().filter(|q| !q.launched && now - q.stamp < 0.30).map(|q| q.weapon))
 }
 pub(super) fn cancel() {
     with(|t| {
@@ -189,9 +292,243 @@ pub(super) fn release(pl: &Handle, weapon: &Handle, direction: V3, speed: f64, h
     with(|t| {
         t.serial += 1;
         q.id = t.serial;
+        // MEL-20 (r80): this throw followed to its launch
+        t.trail = Some(Trail { id: q.id, stamp: q.stamp, ..Trail::default() });
         t.request = Some(q);
     });
     true
+}
+/// MEL-20 (r80): the trail's note, while the throw it follows is not told yet.
+fn note(f: impl FnOnce(&mut Trail)) {
+    with(|t| {
+        if let Some(tr) = t.trail.as_mut() {
+            f(tr);
+        }
+    });
+}
+/// MEL-20 (r80): weapon_combat's throw_update, every frame: the machine's MeleeWeapon state noted while the throw let go
+/// of is followed, and the throw told once it launched or its 0.30 s passed (the first 12).
+pub(super) fn watch(pl: &Handle) {
+    // MEL-26 (r84): the knives in flight followed
+    follow();
+    let now = real_time();
+    let Some((id, launched, stamp)) = with(|t| {
+        let tr = t.trail.as_ref()?;
+        let launched = t.request.as_ref().is_some_and(|q| q.id == tr.id && q.launched) || tr.spawned;
+        Some((tr.id, launched, tr.stamp))
+    }) else {
+        return;
+    };
+    let state = if pl.is_null() { None } else { psm_int(pl, "MeleeWeapon") };
+    if let Some(v) = state {
+        note(|tr| {
+            if tr.states.last() != Some(&(v as i32)) && tr.states.len() < 12 {
+                tr.states.push(v as i32);
+            }
+        });
+    }
+    let over = now - stamp >= 0.30 || now < stamp;
+    if !launched && !over {
+        return;
+    }
+    let Some((tr, tell)) = with(|t| {
+        let tr = t.trail.take().filter(|tr| tr.id == id)?;
+        t.trails_told += 1;
+        // MEL-22 (r82): a launch told for the first 12 throws of a player, a throw that never launched always
+        let fail = !launched && FAILS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < FAILS_TOLD;
+        if !launched {
+            t.fails_told += 1;
+        }
+        Some((tr, (launched && t.trails_told <= TRAILS_TOLD) || fail))
+    }) else {
+        return;
+    };
+    if !tell {
+        return;
+    }
+    // LOG-02 (r101): a launched throw's line only with the launcher's DEBUG; one never launched always
+    if launched && !cvr_host::log::verbose() {
+        return;
+    }
+    let states = if tr.states.is_empty() { "none read".to_string() } else { tr.states.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" > ") };
+    let enter = if tr.enter.is_empty() { "never asked".to_string() } else { format!("{} (asked {} time(s))", tr.enter.join(", then "), tr.enter_asked) };
+    let late = if tr.late.is_empty() { String::new() } else { format!("; after its time: {}", tr.late.join(", ")) };
+    if launched {
+        cvr_host::log!(
+            "[melee-throw] throw {id} launched {:.0} ms after it was let go: MeleeWeapon {states}; the aim asked to end {} time(s); the throw's enter condition {enter}; the throw state entered {} (MEL-20)\n",
+            1000.0 * (now - stamp).max(0.0),
+            tr.exit_asked,
+            tr.entered
+        );
+    } else {
+        cvr_host::log!(
+            "[melee-throw] throw {id} was let go of and never launched in 0.30 s: MeleeWeapon {states} (9 the throw aim); the aim asked to end {} time(s); the throw's enter condition {enter}; the throw state entered {}; the projectile spawned {}{late} (MEL-20)\n",
+            tr.exit_asked,
+            tr.entered,
+            tr.spawned
+        );
+    }
+}
+
+/// MEL-26 (r84): every frame, each knife in flight: still there (its object alive), how far out, and whether it stopped;
+/// told once it is gone, has lain still for 0.25 s, or FLIGHT_SECS passed.
+fn follow() {
+    let live: Vec<(usize, WeakHandle)> = with(|t| t.flights.iter().filter(|f| f.end.is_none()).map(|f| (f.addr, f.projectile.clone())).collect());
+    if live.is_empty() {
+        return;
+    }
+    let now = real_time();
+    let mut seen: Vec<(usize, Option<V3>)> = Vec::with_capacity(live.len());
+    for (addr, weak) in &live {
+        let h = weak.lock();
+        seen.push((*addr, if h.is_null() { None } else { Some(world_pos(&h).unwrap_or([f64::NAN; 3])) }));
+    }
+    let done: Vec<Flight> = with(|t| {
+        for (addr, pos) in &seen {
+            let Some(f) = t.flights.iter_mut().find(|f| f.addr == *addr && f.end.is_none()) else { continue };
+            let age = (now - f.at).max(0.0);
+            match pos {
+                None => f.end = Some((age, f.far, "gone (its object freed)")),
+                // MEL-28 (r85): at the world's origin the projectile is not placed: not yet (its first frames), or no
+                // more (put away after it was taken back) -- not a place it flew to
+                Some(p) if len(*p) < 0.01 => {
+                    if f.far > 0.0 {
+                        f.end = Some((age, f.far, "put away (its projectile at the world's origin)"));
+                    }
+                }
+                Some(p) if p.iter().all(|v| v.is_finite()) => {
+                    let out = dist(*p, f.start);
+                    f.far = f.far.max(out);
+                    if dist(*p, f.last) < 0.01 {
+                        let since = *f.still_since.get_or_insert(now);
+                        if now - since >= 0.25 {
+                            f.end = Some(((since - f.at).max(0.0), out, "stopped there"));
+                        }
+                    } else {
+                        f.still_since = None;
+                    }
+                    f.last = *p;
+                }
+                Some(_) => {}
+            }
+            if f.end.is_none() && (age >= FLIGHT_SECS || now < f.at) {
+                f.end = Some((age, dist(f.last, f.start), "still flying"));
+            }
+        }
+        let (ended, going): (Vec<Flight>, Vec<Flight>) = t.flights.drain(..).partition(|f| f.end.is_some());
+        t.flights = going;
+        ended
+    });
+    // a take-back held (MEL-26) given now: the knife hit something a moment ago, its time is up, or it ended
+    let give: Vec<WeakHandle> = with(|t| {
+        let mut give = Vec::new();
+        for f in t.flights.iter_mut() {
+            if f.release_asked.is_some() && !f.released && !holds(f, now) {
+                f.released = true;
+                give.push(f.projectile.clone());
+            }
+        }
+        give
+    });
+    let give: Vec<WeakHandle> = give.into_iter().chain(done.iter().filter(|f| f.release_asked.is_some() && !f.released).map(|f| f.projectile.clone())).collect();
+    for w in give {
+        let h = w.lock();
+        if !h.is_null() {
+            rt::call(&h, "TryToReleaseProjectile", &[]);
+        }
+    }
+    for f in &done {
+        tell_flight(f);
+    }
+}
+/// MEL-26 (r84): the game's take-back of this knife is held now: in flight, not given back yet, and it has hit nothing
+/// (or hit something less than RELEASE_AFTER_HIT ago), under HOLD_SECS from its launch.
+fn holds(f: &Flight, now: f64) -> bool {
+    if f.released || f.end.is_some() || now < f.at || now - f.at >= HOLD_SECS {
+        return false;
+    }
+    match &f.first_hit {
+        Some((ms, _, _)) => now - (f.at + ms / 1000.0) < RELEASE_AFTER_HIT,
+        None => true,
+    }
+}
+/// MeleeProjectile.TryToReleaseProjectile: a physical throw's knife in flight is not taken back yet (MEL-26).
+fn hold_release(call: &mut Call) {
+    let me = call.this().instance as usize;
+    let now = real_time();
+    let held = with(|t| {
+        let f = t.flights.iter_mut().find(|f| f.addr == me)?;
+        if !holds(f, now) {
+            return None;
+        }
+        let first = f.release_asked.is_none();
+        if first {
+            f.release_asked = Some(now);
+        }
+        Some((first, f.id, 1000.0 * (now - f.at).max(0.0)))
+    });
+    let Some((first, id, ms)) = held else { return };
+    if first && HELD_SAID.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 12 {
+        cvr_host::vlog!(
+            "[melee-throw] the game asked for throw {id}'s knife back {ms:.0} ms after its launch, in flight: it flies on until it hits something or {HOLD_SECS:.1} s pass (MEL-26)\n"
+        );
+    }
+    let is_bool = call.result().is_some_and(|(_, ty)| ty.name().text() == "Bool");
+    if is_bool {
+        call.set_result_bool(false);
+    } else {
+        call.skip();
+    }
+}
+fn tell_flight(f: &Flight) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let Some((secs, out, how)) = f.end else { return };
+    let short = how != "still flying" && (secs < SHORT_SECS || f.far < SHORT_M);
+    let told = FLIGHTS_SAID.fetch_add(1, Relaxed) < FLIGHTS_TOLD;
+    let short_told = short && SHORT_SAID.fetch_add(1, Relaxed) < FAILS_TOLD;
+    if !(told || short_told) {
+        return;
+    }
+    // LOG-02 (r101): a flight's line only with the launcher's DEBUG; one that ended short always
+    if !short && !cvr_host::log::verbose() {
+        return;
+    }
+    let hit = match &f.first_hit {
+        Some((ms, d, what)) => format!("its first hit {ms:.0} ms after the launch, {d:.1} m from where it was let go, on {what} ({} hit event(s))", f.hits),
+        None => "no hit".to_string(),
+    };
+    let hit = match f.release_asked {
+        Some(at) => format!("{hit}; the game asked for it back {:.0} ms after the launch (held)", 1000.0 * (at - f.at).max(0.0)),
+        None => hit,
+    };
+    cvr_host::log!(
+        "[melee-throw] throw {}'s knife: launched {} at {:.1} m/s; {hit}; {how} {:.0} ms after the launch, {out:.1} m out, {:.1} m at the most{} (MEL-26)\n",
+        f.id,
+        f.path,
+        f.speed,
+        1000.0 * secs,
+        f.far,
+        if short { ": ENDED SHORT" } else { "" }
+    );
+}
+/// MEL-26 (r84): what a projectile hit event's first hit is (its hit object's class; a person alive or dead; V).
+fn hit_what(ev: &Handle) -> (String, u32) {
+    let Some(list) = rt::field(ev, "hitInstances") else { return ("an unread hit".into(), 1) };
+    let n = list.len() as u32;
+    let Some(first) = list.at(0) else { return ("nothing listed".into(), 0) };
+    let obj = first.f("hitObject").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    if obj.is_null() {
+        return ("no object (the world's geometry, or an object not an entity)".into(), n);
+    }
+    let class = first.f("hitObject").map(|v| v.class_name()).unwrap_or_default();
+    let what = if r::is_a(&obj, "PlayerPuppet") {
+        "V".to_string()
+    } else if r::is_a(&obj, "ScriptedPuppet") {
+        format!("{class} ({})", if r::b(&obj, "IsDead", &[]) { "dead" } else { "alive" })
+    } else {
+        class
+    };
+    (what, n)
 }
 
 // ---------------------------------------------------------------- the machine
@@ -208,12 +545,30 @@ fn throw_enter(call: &mut Call) {
         let ok = pending(&weapon)
             && r::b(&call.this(), "HasAttackRecord", &[A::H(&si)])
             && rt::static_call("MeleeTransition", "CanThrowWeaponObject", &[A::H(&pl), A::H(&weapon)]).is_some_and(|o| Val::of(&o).bool());
+        // MEL-20 (r80): while a throw is followed, the answer and its parts noted (each change)
+        if with(|t| t.trail.is_some()) {
+            let mine = pending_any().is_some_and(|w| w == weapon.instance as usize);
+            let record = r::b(&call.this(), "HasAttackRecord", &[A::H(&si)]);
+            let can = rt::static_call("MeleeTransition", "CanThrowWeaponObject", &[A::H(&pl), A::H(&weapon)]).is_some_and(|o| Val::of(&o).bool());
+            let part = format!(
+                "{} (pending {}, this weapon {mine}, attack record {record}, can throw {can})",
+                if ok { "true" } else { "false" },
+                pending(&weapon)
+            );
+            note(|tr| {
+                tr.enter_asked += 1;
+                if tr.enter.last() != Some(&part) && tr.enter.len() < 4 {
+                    tr.enter.push(part);
+                }
+            });
+        }
         call.set_result_bool(ok);
     }
 }
 fn targeting_exit(call: &mut Call) {
     let si = call.arg_handle(1);
     if r::is_a(&owner(&si), "PlayerPuppet") && enabled() && pending(&machine_weapon(&si)) {
+        note(|tr| tr.exit_asked += 1);
         call.set_result_bool(true);
     }
 }
@@ -231,8 +586,17 @@ fn throw_attack_enter(call: &mut Call) {
     let physical = r::is_a(&pl, "PlayerPuppet") && enabled() && pending(&weapon);
     call.original();
     if !physical {
+        // MEL-20 (r80): the throw state entered for a throw followed, its request gone
+        if r::is_a(&pl, "PlayerPuppet") && enabled() {
+            note(|tr| {
+                if tr.late.len() < 4 {
+                    tr.late.push("the throw state entered with no pending request");
+                }
+            });
+        }
         return;
     }
+    note(|tr| tr.entered = true);
     let this = call.this();
     r::hset(&this, "m_projectileThrown", 1.0);
     rt::call(&this, "SetIsThrowReloading", &[A::H(&sc), A::B(true)]);
@@ -252,6 +616,14 @@ fn spawn_projectile(call: &mut Call) {
     let (owner_obj, item) = (call.arg_handle(0), call.arg_handle(3));
     let (template, appearance) = (call.arg_u64(1), call.arg_u64(2));
     if !r::is_a(&owner_obj, "PlayerPuppet") || !r::is_a(&item, "WeaponObject") || !enabled() || !pending(&item) {
+        // MEL-20 (r80): the game's own spawn for the player's thrown weapon, a throw followed and not pending
+        if r::is_a(&owner_obj, "PlayerPuppet") && r::is_a(&item, "WeaponObject") && enabled() {
+            note(|tr| {
+                if tr.late.len() < 4 {
+                    tr.late.push("the game spawned the projectile with no pending request (its own throw)");
+                }
+            });
+        }
         return;
     }
     let Some(q) = with(|t| t.request.clone()) else { return };
@@ -299,6 +671,7 @@ fn spawn_projectile(call: &mut Call) {
         }
     });
     rt::call(&item, "QueueEvent", &[A::H(&launch)]);
+    note(|tr| tr.spawned = true);
     call.set_result_bool(true);
 }
 /// MeleeProjectile.OnProjectileInitialize: the projectile claims its weapon's launched request (within a second).
@@ -309,7 +682,7 @@ fn projectile_init(call: &mut Call) {
     call.original();
     let me = call.this().instance as usize;
     let now = real_time();
-    with(|t| {
+    let unclaimed = with(|t| {
         t.by_projectile.remove(&me);
         if !owner_obj.is_null() && super::menu_rt::is_a(&owner_obj, "PlayerPuppet") && !weapon.is_null() {
             if let Some(q) = t.by_weapon.remove(&(weapon.instance as usize)) {
@@ -320,11 +693,24 @@ fn projectile_init(call: &mut Call) {
                         t.by_projectile.clear();
                     }
                     t.by_projectile.insert(me, q);
+                    return None;
                 }
+                return Some(format!("its throw {} was {}", q.id, if q.claimed { "claimed already" } else { "more than a second old" }));
+            }
+            // MEL-26 (r84): the player's projectile with no throw of its weapon: said while a throw was let go of lately
+            if t.request.as_ref().is_some_and(|q| now - q.stamp < 1.0) {
+                return Some("no throw of its weapon waits for it".into());
             }
         }
+        None
     });
+    if let Some(why) = unclaimed {
+        if UNCLAIMED_SAID.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 12 {
+            cvr_host::log!("[melee-throw] a projectile of V's weapon was set up and took no throw ({why}): it flies the game's own launch (MEL-26)\n");
+        }
+    }
 }
+static UNCLAIMED_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// VRPhysicalLaunch: the projectile launched by its request -- curved onto the live target, else a parabola.
 fn physical_launch(call: &mut Call) {
     let this = call.this();
@@ -344,15 +730,71 @@ fn physical_launch(call: &mut Call) {
     if r::is_a(&rt::field(&this, "m_user").map(|v| v.handle()).unwrap_or_else(Handle::null), "PlayerPuppet") {
         with(|t| t.shots += 1);
     }
+    // MEL-26 (r84): this knife followed in its flight
+    let path = if r::is_a(&puppet, "ScriptedPuppet") && r::b(&puppet, "IsActive", &[]) && !r::b(&puppet, "IsDead", &[]) {
+        let d = match (world_pos(&puppet), world_pos(&this)) {
+            (Some(a), Some(b)) => format!("{:.1} m", dist(a, b)),
+            _ => "?".into(),
+        };
+        format!("curved onto its target ({d} away)")
+    } else {
+        "on its own line (no live target)".to_string()
+    };
+    // MEL-28 (r85): the knife followed from where it was let go (the throw's own origin, the knife in the hand): the
+    // projectile's place when its spawn is told is not set yet -- r84's play gave every knife 2634 to 2668 m out, its
+    // distance from the world's origin, so no knife was ever short by distance
+    let start = if q.origin.iter().all(|v| v.is_finite()) && len(q.origin) > 0.01 {
+        q.origin
+    } else {
+        world_pos(&this).filter(|p| p.iter().all(|v| v.is_finite())).unwrap_or(q.origin)
+    };
+    let flight = Flight {
+        id: q.id,
+        projectile: WeakHandle::from_handle(&this),
+        addr: this.instance as usize,
+        at: real_time(),
+        start,
+        last: start,
+        far: 0.0,
+        speed: q.speed,
+        path,
+        hits: 0,
+        first_hit: None,
+        still_since: None,
+        end: None,
+        release_asked: None,
+        released: false,
+    };
+    with(|t| {
+        if t.flights.len() >= FLIGHTS {
+            t.flights.remove(0);
+        }
+        t.flights.push(flight);
+    });
     call.set_result_bool(true);
 }
 fn projectile_collision(call: &mut Call) {
     let this = call.this();
     let user = rt::field(&this, "m_user").map(|v| v.handle()).unwrap_or_else(Handle::null);
     if r::is_a(&user, "PlayerPuppet") {
+        let me = this.instance as usize;
         with(|t| {
-            if t.by_projectile.contains_key(&(this.instance as usize)) {
+            if t.by_projectile.contains_key(&me) {
                 t.hits += 1;
+            }
+        });
+        // MEL-26 (r84): the first hit of a knife followed: when, how far out, on what
+        let first = with(|t| t.flights.iter().any(|f| f.addr == me && f.end.is_none() && f.first_hit.is_none()));
+        let (what, n) = if first { hit_what(&call.arg_handle(0)) } else { (String::new(), 1) };
+        let at = world_pos(&this);
+        let now = real_time();
+        with(|t| {
+            if let Some(f) = t.flights.iter_mut().find(|f| f.addr == me && f.end.is_none()) {
+                f.hits += n.max(1);
+                if f.first_hit.is_none() {
+                    let d = at.filter(|p| p.iter().all(|v| v.is_finite())).map_or(f.far, |p| dist(p, f.start));
+                    f.first_hit = Some((1000.0 * (now - f.at).max(0.0), d, what));
+                }
             }
         });
     }
@@ -364,7 +806,7 @@ pub(super) fn counts() -> (i32, i32) {
 #[allow(dead_code)]
 fn unused(_: Value, _: CName) {}
 
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 9] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 10] = [
     ("MeleeThrowAttackDecisions", "EnterCondition", Kind::Override, throw_enter),
     ("MeleeTargetingDecisions", "ExitCondition", Kind::Override, targeting_exit),
     ("MeleeThrowAttackEvents", "OnEnter", Kind::Override, throw_attack_enter),
@@ -374,6 +816,8 @@ pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 9] = [
     ("MeleeProjectile", "OnShoot", Kind::Override, physical_launch),
     ("MeleeProjectile", "OnShootTarget", Kind::Override, physical_launch),
     ("MeleeProjectile", "OnCollision", Kind::Before, projectile_collision),
+    // MEL-26 (r84)
+    ("MeleeProjectile", "TryToReleaseProjectile", Kind::Override, hold_release),
 ];
 pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 2] = [
     ("MeleeTransition", "GetAimAssistMeleeRecord", Kind::Override, no_aim_assist),

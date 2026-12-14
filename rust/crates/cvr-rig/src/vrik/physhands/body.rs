@@ -333,6 +333,10 @@ pub unsafe fn hand_filters(side: usize, loose: bool) -> ([u32; 4], [u32; 4], [u3
     if gun_meet_on[side] {
         gun_group = bit;
     }
+    // MEL-02 (r71): a melee weapon's boxes meet the people by this hand's person bit while the script asks (melee.rs)
+    if super::melee::melee_meet_on[side] {
+        gun_group |= person_bit;
+    }
     if gun_meet_on[1 - side] {
         mask |= other_bit;
         mask_f |= other_bit;

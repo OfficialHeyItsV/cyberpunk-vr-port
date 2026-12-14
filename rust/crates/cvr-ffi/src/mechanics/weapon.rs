@@ -10,23 +10,34 @@
 //!   the game's peak kick table, the class from itemType, melee by the game's own predicate) and the camera kick
 //!   removed at the weapon (Multiplier 0 on the item's stats object, one set per object); the same for the left gun
 //!   (SetVRLeftWeaponKick), and the guns that may be drawn into the left hand prepared while holstered (every 0.5 s);
+//!   CAM-02 (r69): the kick of a gun in hand set off again every second and after every loaded save, on its item's
+//!   stats object and on the gun's own (a death's reload or a load from the menu gave every gun its camera kick back
+//!   until the game was restarted), and a watch in the log for a kick that still turns the view;
 //! - handedness: a change of the setting puts the weapon away and draws it again into the other hand; a loaded save's
 //!   weapon is restored into the hand the controls use (watched for 120 s after the attach: VRWeaponAttached);
 //! - the draw sound (VREquipSound) on a new weapon entity, the camera zoom (SetVRZoomLevel);
 //! - the blade guard: IsBlocking / IsDeflecting stat modifiers on the player while a melee blade is held outside the
-//!   forward thrust cone (a parry window of 0.25 s on entry); taken off otherwise and at the shutdown.
+//!   forward thrust cone (a parry window of 0.25 s on entry); taken off otherwise and at the shutdown;
+//! - GRD-02 (r112): a block or parry stat on the player that nobody holds (the game's parry window cut short, a guard
+//!   modifier left behind) taken off (block_sweep), and the shots at V told (shots_at_v.rs).
 use crate::script_call::{call_handle, call_native, invoke, invoke_handle, method, static_function, Value};
 use cvr_host::log;
 use red4ext_abi::cname::CName;
 use red4ext_abi::handle::Handle;
 use red4ext_abi::tweakdbid::from_name as tdbid;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const GUARD_THRUST_DOT: f64 = 0.50;
 const GUARD_PARRY_WINDOW: f64 = 0.25;
 const CAMERA_KICK_SCALE: f32 = 0.0;
+/// CAM-02 (r69): how often the kick of the guns in hand is set off again. The game's own number cannot be read back to
+/// see whether it is off (GetStatValue answers 0 for it), so it is set again.
+const KICK_REFRESH_EVERY: f64 = 1.0;
+/// CAM-02's watch: a heading move larger than this (degrees) within 150 ms of a round since the last load is the game's
+/// camera kick (OnFootDeltaHead's measurement, set back to 0 at each load).
+const KICK_WATCH_DEG: f32 = 0.05;
 const RECOIL_STATS: [&str; 10] = [
     "RecoilKickMin",
     "RecoilKickMax",
@@ -135,6 +146,13 @@ struct State {
     kick_watch_clock: f64,
     /// Weapons whose kick came back once already (said once each).
     kick_back_seen: std::collections::HashSet<u64>,
+    /// CAM-02 (r69): the refresh clock; the guns told in the log since the last load; whether the watch has spoken since
+    /// the last load; whether a failed refresh was told since the last load; the first line.
+    kick_refresh_clock: f64,
+    kick_told: HashSet<u64>,
+    kick_watch_said: bool,
+    kick_fail_said: bool,
+    kick_said: bool,
     last_class: i32,
     left_killed: Option<u64>,
     left_prep_clock: f64,
@@ -171,8 +189,21 @@ struct State {
     /// record yet).
     smart_key: Option<u64>,
     smart_is: bool,
+    /// r46: the item type the recoil profile read on the last draw (the mod's VRP_lastItemType), and the laser's answer
+    /// (laser_for): the weapon entity and the item type it was given for, when it is asked again, and whether the gun has
+    /// a sight to aim through.
+    last_item_type: Option<String>,
+    laser_key: Option<u64>,
+    laser_type: Option<String>,
+    laser_clock: f64,
+    laser_sighted: bool,
     /// The camera zoom last sent (SetVRZoomLevel), None after the player went.
     zoom_sent: Option<f32>,
+    /// GRD-02 (r112): the sweep's clock; the checks in a row each stat (IsBlocking, IsDeflecting) was above its
+    /// holders; the stats taken off this launch.
+    sweep_clock: f64,
+    sweep_seen: [u32; 2],
+    sweep_taken: u32,
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread, where the mechanics tick.
 unsafe impl Send for State {}
@@ -276,6 +307,10 @@ fn log_probe(line: &str) {
         return;
     }
     use std::io::Write;
+    // LOG-02 (r101): the recoil probe file (lua\CyberpunkVRPort_Weapon\recoil_probe.txt) only with the launcher's DEBUG
+    if !cvr_host::log::verbose() {
+        return;
+    }
     let path = cvr_host::paths::file(cvr_host::paths::Folder::Lua, "CyberpunkVRPort_Weapon\\recoil_probe.txt");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{line}");
@@ -563,28 +598,39 @@ fn zero_camera_kick_item(s: &mut State, p: &Handle, item: [u64; 2], fallback: Op
         (None, Some(e)) => [e, 0],
         (None, None) => return Err("no stats object".into()),
     };
-    let ss = super::game_system("GetStatsSystem");
     let key = sid.map(|s| s[0]).or(wid).unwrap_or(target[0]);
     // Hitch audit #6: skip redundant RemoveModifier/CreateStatModifier/AddModifier churn on holstered slots
     // whose stats object already has our camera-kick modifiers installed (when called with `fallback.is_none()`).
     if fallback.is_none() && wid.is_none() && s.kick_mods.contains_key(&key) {
         return Ok(target);
     }
+    zero_camera_kick_on(s, target, key, &data).map(|()| target)
+}
+/// The multiplier set on one stats object, kept under `key` (the previous set under that key taken off first, in the
+/// same call, so no round is fired between). CAM-02 (r69): a set that stopped half way is kept, to come off next time.
+/// r102: `data` is the item's data: 0.2.8.5's spread bloom modifiers go on with the kick's, but on a shotgun.
+fn zero_camera_kick_on(s: &mut State, target: [u64; 2], key: u64, data: &Handle) -> R<()> {
+    let ss = super::game_system("GetStatsSystem");
     for old in s.kick_mods.remove(&key).unwrap_or_default() {
         let _ = m::<bool>(&ss, "RemoveModifier", &[Value::Ptr(target.as_ptr().cast()), Value::Handle(&old)]);
     }
     let mut mods = Vec::new();
+    let mut result = Ok(());
     let mult = enum_v("gameStatModifierType", "Multiplier");
     for name in RECOIL_STATS {
         let Some(st) = crate::script_call::enum_value("gamedataStatType", name) else { continue };
         let md = static_handle("RPGManager", "CreateStatModifier", &[Value::U64(st as u64), Value::U64(mult), Value::Float(CAMERA_KICK_SCALE)]);
         if md.is_null() {
-            return Err("CreateStatModifier failed".into());
+            result = Err("CreateStatModifier failed".into());
+            break;
         }
-        m::<bool>(&ss, "AddModifier", &[Value::Ptr(target.as_ptr().cast()), Value::Handle(&md)])?;
+        if let Err(e) = m::<bool>(&ss, "AddModifier", &[Value::Ptr(target.as_ptr().cast()), Value::Handle(&md)]) {
+            result = Err(e);
+            break;
+        }
         mods.push(md);
     }
-    let is_shotgun = super::lobby_rtti::call(&data, "GetItemType", &[])
+    let is_shotgun = super::lobby_rtti::call(data, "GetItemType", &[])
         .and_then(|v| super::lobby_rtti::Val::of(&v).num())
         .and_then(|n| crate::script_call::enum_name("gamedataItemType", n as i64))
         .is_some_and(|t| t.contains("Shotgun"));
@@ -598,6 +644,58 @@ fn zero_camera_kick_item(s: &mut State, p: &Handle, item: [u64; 2], fallback: Op
         }
     }
     s.kick_mods.insert(key, mods);
+    result
+}
+/// The stats object an item's data carries, when it has one.
+fn item_stats_id(p: &Handle, item: [u64; 2]) -> Option<[u64; 2]> {
+    let ts = super::game_system("GetTransactionSystem");
+    let data = h(&ts, "GetItemData", &[Value::Handle(p), Value::Ptr(item.as_ptr().cast())]);
+    m::<[u64; 2]>(&data, "GetStatsObjectID", &[]).ok().filter(|s| s[0] != 0)
+}
+/// RecoilKickMax as the stats system answers it for one stats object (for the log: it may answer 0 whatever the gun).
+fn kick_stat(target: &[u64; 2]) -> Option<f32> {
+    let ss = super::game_system("GetStatsSystem");
+    let st = crate::script_call::enum_value("gamedataStatType", "RecoilKickMax")?;
+    m::<f32>(&ss, "GetStatValue", &[Value::Ptr(target.as_ptr().cast()), Value::U64(st as u64)]).ok()
+}
+fn kick_text(v: Option<f32>) -> String {
+    v.map_or_else(|| "?".into(), |v| format!("{v:.3}"))
+}
+/// CAM-02 (r69): the camera kick off a gun in hand: on its item's stats object as before and, when the gun entity's
+/// own stats object is another one, on that too, so the kick is off whichever of the two the game reads. Told once
+/// per gun after each load, with RecoilKickMax as the stats system answers it before and after. The item's stats
+/// object it went on (0.2.6's kick_watch reads it back).
+fn zero_camera_kick_gun(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>) -> R<[u64; 2]> {
+    if !s.kick_said {
+        s.kick_said = true;
+        log!("[CyberpunkVRPort_Weapon] recoil: the camera kick is set off again on every drawn gun each second and after every loaded save, on the gun's item and on the gun itself (CAM-02)\n");
+    }
+    let item = m::<[u64; 2]>(wpn, "GetItemID", &[])?;
+    let Some(e) = wid else { return zero_camera_kick_item(s, p, item, wid, wid) };
+    let sid = item_stats_id(p, item);
+    let other = sid.is_some_and(|sid| sid[0] != e);
+    let tell = !s.kick_told.contains(&e);
+    let before = if tell { (sid.and_then(|x| kick_stat(&x)), kick_stat(&[e, 0])) } else { (None, None) };
+    let target = zero_camera_kick_item(s, p, item, wid, wid)?;
+    if other {
+        let ts = super::game_system("GetTransactionSystem");
+        let data = h(&ts, "GetItemData", &[Value::Handle(p), Value::Ptr(item.as_ptr().cast())]);
+        zero_camera_kick_on(s, [e, 0], e, &data)?;
+    }
+    if tell {
+        s.kick_told.insert(e);
+        let after = (sid.and_then(|x| kick_stat(&x)), kick_stat(&[e, 0]));
+        let name = tdbid_name(item[0]).unwrap_or_else(|| "nil".into());
+        let sid_s = sid.map_or_else(|| "none".into(), |sid| format!("{:016X}", sid[0]));
+        let same = if other { "" } else { ", the same object" };
+        cvr_host::vlog!(
+            "[CyberpunkVRPort_Weapon] recoil: camera kick off for {name}: item stats {sid_s} (RecoilKickMax {} -> {}), gun {e:016X} ({} -> {}{same}) (CAM-02)\n",
+            kick_text(before.0),
+            kick_text(after.0),
+            kick_text(before.1),
+            kick_text(after.1)
+        );
+    }
     Ok(target)
 }
 /// The drawn weapon's camera kick read back from its stats object every half second: a kick there again (its stats
@@ -626,6 +724,41 @@ fn kick_watch(s: &mut State, wid: Option<u64>, dt: f64) {
     }
     s.recoil_killed = None;
 }
+/// CAM-02 (r69): the kick of a gun that already had it taken off, set off again (the refresh).
+fn refresh_camera_kick(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>) {
+    if let Err(e) = zero_camera_kick_gun(s, p, wpn, wid) {
+        if !s.kick_fail_said {
+            s.kick_fail_said = true;
+            log!("[CyberpunkVRPort_Weapon] recoil: the camera kick could not be set off again: {e} (CAM-02)\n");
+        }
+    }
+}
+/// CAM-02's watch: OnFootDeltaHead's measurement of the heading's largest move within 150 ms of a round, said once
+/// after a load when it is past KICK_WATCH_DEG.
+fn kick_heading_watch(s: &mut State, wpn: &Handle) {
+    if s.kick_watch_said {
+        return;
+    }
+    // SAFETY: a plain f32 the heading hook writes on the game's thread; a torn or late read only delays the line.
+    let peak = unsafe { core::ptr::read_volatile(&raw const cvr_render::render_moved_exports::CyberpunkVR_DebugShotHeadingKickDeg) };
+    if peak > KICK_WATCH_DEG {
+        s.kick_watch_said = true;
+        let name = m::<[u64; 2]>(wpn, "GetItemID", &[]).ok().and_then(|i| tdbid_name(i[0])).unwrap_or_else(|| "nil".into());
+        log!("[CyberpunkVRPort_Weapon] recoil: the game still turned the view by {peak:.2} deg within 150 ms of a round, with {name} in hand (a stick turn at that moment counts too) (CAM-02 watch)\n");
+    }
+}
+/// CAM-02 (r69): the guns of a session that ended, or of a loaded save, are new: their kick is taken off again at the
+/// next frame they are in hand.
+fn forget_kicks(s: &mut State) {
+    s.recoil_killed = None;
+    s.left_killed = None;
+    s.kick_told.clear();
+    s.kick_refresh_clock = 0.0;
+    s.kick_fail_said = false;
+    s.kick_watch_said = false;
+    // SAFETY: as in kick_heading_watch; the measurement starts again from each load.
+    unsafe { core::ptr::write_volatile(&raw mut cvr_render::render_moved_exports::CyberpunkVR_DebugShotHeadingKickDeg, 0.0) };
+}
 fn kill_camera_recoil(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>) {
     if s.recoil_killed == wid {
         return;
@@ -644,6 +777,7 @@ fn kill_camera_recoil(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>)
     native::<()>("SetVRWeaponKick", &[Value::Float(kick as f32)]);
     native::<()>("SetVRWeaponClass", &[Value::Int32(cls)]);
     s.last_class = cls;
+    s.last_item_type = it_name.clone();
     let (key_s, it_s) = (key.as_deref().unwrap_or("nil").to_string(), it_name.as_deref().unwrap_or("nil").to_string());
     log_probe(&format!("class={cls} type={it_s} key={key_s} ref={} mass={:.2} J={:.2} stock={}", ballistics.recoil_ref, ballistics.mass_kg, ballistics.impulse_ns, ballistics.has_stock));
     cvr_host::vlog!("[CyberpunkVRPort_Weapon] recoil: itemType={it_s} class={cls} fam={name} ref='{}' mass={:.2}kg J={:.2}Ns stock={} (from Rust)\n", ballistics.recoil_ref, ballistics.mass_kg, ballistics.impulse_ns, ballistics.has_stock);
@@ -657,8 +791,7 @@ fn kill_camera_recoil(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>)
     let wid_s = wid.map(|w| w.to_string()).unwrap_or_else(|| "nil".into());
     log_probe(&format!("key={key_s} kick={kick} wid={wid_s} cls={cls} type={it_s}"));
     super::no_anims::publish_trigger_profile(wpn, None);
-    let item = m::<[u64; 2]>(wpn, "GetItemID", &[]);
-    match item.and_then(|i| zero_camera_kick_item(s, p, i, entity_hash(wpn), wid)) {
+    match zero_camera_kick_gun(s, p, wpn, wid) {
         Ok(target) => {
             s.recoil_killed = wid;
             s.kick_target = Some(target);
@@ -667,7 +800,7 @@ fn kill_camera_recoil(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>)
         Err(e) => log!("[CyberpunkVRPort_Weapon] recoil: kill failed: {e}\n"),
     }
 }
-fn left_gun_frame(s: &mut State, p: &Handle, dt: f64, primary_wid: Option<u64>) -> R<()> {
+fn left_gun_frame(s: &mut State, p: &Handle, dt: f64, primary_wid: Option<u64>, kick_refresh: bool) -> R<()> {
     let ts = super::game_system("GetTransactionSystem");
     let gun_raw = h(&ts, "GetItemInSlot", &[Value::Handle(p), Value::U64(tdbid("AttachmentSlots.WeaponLeft"))]);
     // Ignore non-weapon props in WeaponLeft (e.g. a cigarette held in the left hand while firing right-handed).
@@ -702,6 +835,9 @@ fn left_gun_frame(s: &mut State, p: &Handle, dt: f64, primary_wid: Option<u64>) 
     }
     let wid = entity_hash(&gun);
     if wid == s.left_killed {
+        if kick_refresh {
+            refresh_camera_kick(s, p, &gun, wid);
+        }
         return Ok(());
     }
     let (key, fam, kick, cls, _, _) = recoil_profile(&gun);
@@ -709,11 +845,11 @@ fn left_gun_frame(s: &mut State, p: &Handle, dt: f64, primary_wid: Option<u64>) 
     cvr_rig::vrik::recoil::set_weapon_family(0, &left_name);
     native::<()>("SetVRLeftWeaponKick", &[Value::Float(kick as f32), Value::Int32(cls)]);
     super::no_anims::publish_trigger_profile_hand(0, &gun, None);
-    match m::<[u64; 2]>(&gun, "GetItemID", &[]).and_then(|i| zero_camera_kick_item(s, p, i, wid, wid)) {
+    match zero_camera_kick_gun(s, p, &gun, wid) {
         Ok(_) => s.left_killed = wid,
         Err(e) => log!("[CyberpunkVRPort_Weapon] recoil: left kill failed: {e}\n"),
     }
-    log!("[CyberpunkVRPort_Weapon] recoil: left key={} kick={kick} class={cls} (from Rust)\n", key.as_deref().unwrap_or("nil"));
+    cvr_host::vlog!("[CyberpunkVRPort_Weapon] recoil: left key={} kick={kick} class={cls} (from Rust)\n", key.as_deref().unwrap_or("nil"));
     Ok(())
 }
 /// The guard's two stat modifiers on the player, matching the wanted phase. Nothing wanted and nothing on (every frame
@@ -737,6 +873,79 @@ fn guard_stats(s: &mut State, p: &Handle, parry: bool, block: bool) {
             *slot = Handle::null();
         }
     }
+}
+
+const SWEEP_EVERY: f64 = 0.25;
+const SWEEP_CONFIRM: u32 = 3;
+const SWEEP_LINES: u32 = 20;
+fn block_sweep(s: &mut State, p: &Handle, dt: f64) {
+    s.sweep_clock += dt;
+    if s.sweep_clock < SWEEP_EVERY {
+        return;
+    }
+    s.sweep_clock = 0.0;
+    let Some(id) = entity_hash(p) else { return };
+    let values = [super::melee::stat(id, "IsBlocking"), super::melee::stat(id, "IsDeflecting")];
+    if values.iter().all(|v| *v < 0.5) {
+        s.sweep_seen = [0, 0];
+        return;
+    }
+    // the game's own holders: its melee state (the player state machine's MeleeWeapon); unread, nothing is judged
+    let Some(state) = super::blade::psm_int(p, "MeleeWeapon") else { return };
+    let (Some(block), Some(deflect)) = (
+        crate::script_call::enum_value("gamePSMMeleeWeapon", "Block"),
+        crate::script_call::enum_value("gamePSMMeleeWeapon", "Deflect"),
+    ) else {
+        return;
+    };
+    let game = [state == block as f64, state == deflect as f64];
+    let guard = [!s.guard_block.is_null(), !s.guard_parry.is_null()];
+    for i in 0..2 {
+        let held = f64::from(u8::from(game[i])) + f64::from(u8::from(guard[i]));
+        if values[i] <= held + 0.5 {
+            s.sweep_seen[i] = 0;
+            continue;
+        }
+        s.sweep_seen[i] += 1;
+        // the game's own holder on: its modifier would go too; taken off once it lets go
+        if s.sweep_seen[i] < SWEEP_CONFIRM || game[i] {
+            continue;
+        }
+        s.sweep_seen[i] = 0;
+        let stat = ["IsBlocking", "IsDeflecting"][i];
+        let ss = super::game_system("GetStatsSystem");
+        let target = [id, 0u64];
+        let ok = m::<bool>(&ss, "RemoveAllModifiers", &[Value::Ptr(target.as_ptr().cast()), Value::U64(enum_v("gamedataStatType", stat)), Value::Bool(false)]);
+        // the guard's own modifier went with the rest: forgotten, so it puts a new one on while it is wanted
+        if guard[i] {
+            if i == 0 {
+                s.guard_block = Handle::null();
+            } else {
+                s.guard_parry = Handle::null();
+            }
+        }
+        let after = super::melee::stat(id, stat);
+        s.sweep_taken += 1;
+        let state_name = crate::script_call::enum_name("gamePSMMeleeWeapon", state as i64).unwrap_or_default();
+        let line = format!(
+            "[melee] V had {stat} {:.1} that no block, parry or guard holds (the game's melee state {state_name}, the guard's own {}) for {:.2} s: all of it taken off ({}), now {after:.1}; bullets from the front hit again unless you block (GRD-02, {} this launch)\n",
+            values[i],
+            u8::from(guard[i]),
+            SWEEP_EVERY * f64::from(SWEEP_CONFIRM),
+            match ok { Ok(true) => "done".to_string(), Ok(false) => "the call said nothing was there".to_string(), Err(e) => e },
+            s.sweep_taken
+        );
+        if s.sweep_taken <= SWEEP_LINES {
+            log!("{line}");
+        } else {
+            cvr_host::vlog!("{line}");
+        }
+    }
+}
+/// SHOT-01 (r112, shots_at_v.rs): whether the guard's own IsBlocking or IsDeflecting modifier is on now; false while the
+/// weapon frame holds the state (a hit taken inside it).
+pub(in crate::mechanics) fn guard_on() -> bool {
+    STATE.try_lock().ok().and_then(|g| g.as_ref().map(|s| !s.guard_block.is_null() || !s.guard_parry.is_null())).unwrap_or(false)
 }
 
 #[repr(C, align(16))]
@@ -1065,6 +1274,35 @@ fn handedness_frame(s: &mut State, p: &Handle, dt: f64) {
         log!("[CyberpunkVRPort_Weapon] handedness: the hands did not empty, no redraw\n");
     }
 }
+/// THE LASER GOES OUT WHILE A SIGHT IS AIMED THROUGH (r46, 2026-11-25; the mod's laserFor). A gun with an optic fitted,
+/// and every sniper rifle, has a sight that shows where the bullet goes: its laser is on from the hip and goes out the
+/// moment the sight is aimed through. This says which guns those are (cvr-render overlay_crosshair.rs LASER_SIGHTED); the
+/// overlay knows when one is aimed through -- the eye on the sight's line, or the game's own aim held -- and takes the
+/// laser out for as long. Every other gun has it always. The item type is the one the recoil profile reads on each draw
+/// (last_item_type); the scope is asked of the weapon itself, again every second, since one can be fitted or taken off in
+/// the inventory with the gun still in hand.
+fn laser_for(s: &mut State, wpn: &Handle, key: Option<u64>) {
+    let changed = key != s.laser_key;
+    s.laser_key = key;
+    if !changed && s.laser_type == s.last_item_type && s.clock < s.laser_clock {
+        return;
+    }
+    (s.laser_clock, s.laser_type) = (s.clock + 1.0, s.last_item_type.clone());
+    let sniper = s.last_item_type.as_deref().unwrap_or("").to_lowercase().contains("sniperrifle");
+    let scoped = m::<bool>(wpn, "HasScope", &[]) == Ok(true);
+    let sighted = sniper || scoped;
+    // OPT-01b (r63): said for each gun drawn too, not only when the answer changes, so the log tells which guns the game
+    // counts as scoped (the morning of 2026-11-28 had no line for three guns, one of them with a sight).
+    if sighted != s.laser_sighted || changed {
+        cvr_host::vlog!(
+            "[CyberpunkVRPort_Weapon] laser: {} for {} (sniper={sniper} scope={scoped})\n",
+            if sighted { "goes out while its sight is aimed through" } else { "always on" },
+            s.last_item_type.as_deref().unwrap_or("nil")
+        );
+    }
+    s.laser_sighted = sighted;
+    cvr_render::overlay_crosshair::LASER_SIGHTED.store(sighted, Ordering::Relaxed);
+}
 /// The mod's weaponFrame.
 fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
     let wpn = active_weapon(p);
@@ -1077,6 +1315,11 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
     }
     // the drawn weapon's own wrist turn (the overlay's "VR weapon grip")
     super::weapon_wrist::frame(p, &wpn, cur, dt);
+    s.kick_refresh_clock += dt;
+    let kick_refresh = s.kick_refresh_clock >= KICK_REFRESH_EVERY;
+    if kick_refresh {
+        s.kick_refresh_clock = 0.0;
+    }
     // Hitch audit #4: check equip_id change BEFORE kill_camera_recoil so drawing a weapon runs kill_camera_recoil
     // ONCE instead of twice across consecutive frames (halving stat-modifier churn on every draw).
     if !s.equip_init {
@@ -1093,6 +1336,11 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
     if !wpn.is_null() {
         kill_camera_recoil(s, p, &wpn, cur);
         kick_watch(s, cur, dt);
+        if kick_refresh && s.recoil_killed.is_some() && s.recoil_killed == cur {
+            refresh_camera_kick(s, p, &wpn, cur);
+        }
+        kick_heading_watch(s, &wpn);
+        laser_for(s, &wpn, cur);
         if s.active_supported.is_some() {
             update_support_accent(s, dt);
         }
@@ -1103,7 +1351,7 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
         s.kick_target = None;
     }
     super::attachment_recoil::update(1, p, (!wpn.is_null()).then_some(&wpn), cur, dt);
-    if let Err(e) = left_gun_frame(s, p, dt, cur) {
+    if let Err(e) = left_gun_frame(s, p, dt, cur, kick_refresh) {
         let _ = e;
     }
     handedness_frame(s, p, dt);
@@ -1181,12 +1429,15 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     s.clock += dt;
     if ATTACHED.swap(false, Ordering::Relaxed) {
         (s.restore_watch, s.restore_held) = (Some(RESTORE_WATCH), 0.0);
+        // CAM-02 (r69): a loaded save's guns are new to the stats system.
+        forget_kicks(s);
     }
     let p = player();
     if p.is_null() {
         // The modifiers belonged to the session that ended.
         s.guard_parry = Handle::null();
         s.guard_block = Handle::null();
+        s.sweep_seen = [0, 0];
         s.kick_mods.clear();
         s.kick_target = None;
         s.recoil_killed = None;
@@ -1194,6 +1445,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         // the zoom sent again to the next session's shared block
         s.zoom_sent = None;
         super::attachment_recoil::reset();
+        forget_kicks(s);
         return;
     }
     ensure_recoil_cam_hook();
@@ -1210,6 +1462,9 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         }
     }
     weapon_frame(s, &p, dt);
+    // GRD-02 (r112): a block or parry stat nobody holds taken off; SHOT-01: a burst of shots at V told once it ended
+    block_sweep(s, &p, dt);
+    super::shots_at_v::tick();
 }
 
 /// PlayerPuppet.OnDetach: drop cached stat-modifier handles and per-session keys before the old world tears down.

@@ -272,6 +272,10 @@ struct AdsZoom {
 }
 static ADS_ZOOM: Mutex<AdsZoom> =
     Mutex::new(AdsZoom { saved_cam: [0; 2], saved_weight: [0.0; 2], saved_value: [1.0; 2], saved: [false; 2], prev_aiming: false, told_zoom_pair: false });
+/// DOT-02c (r92): a world zoom this close to 1 is no magnification: the weapon layer's pair is left to the engine.
+const ADS_WORLD_AT_REST: f32 = 0.02;
+/// DOT-02c (r92): the aim-in pairs said with the launcher's DEBUG (at most 3 a launch).
+static ADS_PAIR_SAID: AtomicU32 = AtomicU32::new(0);
 
 unsafe fn sync_ads_weapon_zoom_one(z: &mut AdsZoom, i: usize, cam: usize, aiming: bool) {
     if cam == 0 {
@@ -291,6 +295,19 @@ unsafe fn sync_ads_weapon_zoom_one(z: &mut AdsZoom, i: usize, cam: usize, aiming
                         z.saved_weight[i] = w;
                         z.saved_value[i] = v;
                         z.saved[i] = true;
+                        // DOT-02c (r92): the pair as read at aim-in, with the launcher's DEBUG, the first 3 times a
+                        // launch: whether +0x280/+0x284 is still a (weight, zoom) pair on this game version is not
+                        // measured (two zeros pass the test above).
+                        if verbose() && ADS_PAIR_SAID.fetch_add(1, Ordering::Relaxed) < 3 {
+                            super::env::log(&format!(
+                                "[ads] the weapon-zoom pair at aim-in (DOT-02c, DEBUG only): camera {} (0x{:X}) weight {:.4}, zoom {:.4} at camObj+0x280/+0x284; the world's zoom {:.3}\n",
+                                if i == 0 { "MAIN" } else { "VRCAM" },
+                                cam,
+                                w,
+                                v,
+                                CyberpunkVR_MainAdsZoomFactor
+                            ));
+                        }
                     }
                     _ => {
                         diag!(CyberpunkVR_DebugAdsZoomRejects += 1);
@@ -309,7 +326,18 @@ unsafe fn sync_ads_weapon_zoom_one(z: &mut AdsZoom, i: usize, cam: usize, aiming
                 }
             }
             let world_zoom = CyberpunkVR_MainAdsZoomFactor;
-            if z.saved[i] && world_zoom.is_finite() && world_zoom > 0.5 && world_zoom < 12.0 && write(weight_addr, 1.0f32) && write(value_addr, world_zoom) {
+            // DOT-02c (r92): the world's zoom is known again (it was 0 from r63 on, and nothing was written while
+            // aiming). Only a world that is magnified is copied to the weapon layer: at 1 (within 0.02) the engine's
+            // own pair stays as it has been, so a known zoom of 1 writes nothing new into a camera whose pair is not
+            // yet measured on this game version.
+            if z.saved[i]
+                && world_zoom.is_finite()
+                && world_zoom > 0.5
+                && world_zoom < 12.0
+                && (world_zoom - 1.0).abs() > ADS_WORLD_AT_REST
+                && write(weight_addr, 1.0f32)
+                && write(value_addr, world_zoom)
+            {
                 diag!(CyberpunkVR_DebugAdsZoomWrites += 1);
             }
         } else if z.prev_aiming && z.saved[i] && z.saved_cam[i] == cam {

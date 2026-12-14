@@ -138,6 +138,8 @@ pub(super) struct State {
     pub holder_seen: Option<usize>,
     pub holder_for: f64,
     pub holder_ok: Option<usize>,
+    /// our r44: the weapon the laid finger poses are for, its entity's number (reload_frame drop_poses)
+    pub pose_key: Option<u64>,
     pub was_flight_holder: bool,
     pub th_mask_on: Option<i32>,
     pub sg_slide_on: bool,
@@ -159,10 +161,29 @@ pub(super) struct Tune {
     pub stage: f64,
     pub lead: f64,
     pub w: [f64; 19],
+    // r45 (2026-11-24): each with the behaviour before r45 one value away. (r102: of r45's four, `cross` -- the fingers
+    // from one pose to the next -- and `ease` -- the wrist handed back after the click -- are the port's own from
+    // 0.2.8.5: fade_switch_pose here, UnpinEase in reload_mag.)
+    /// the magazine's last stretch into the gun is travelled, not jumped, on the guns the port's own magazine well
+    /// does not take in (reload_mag well_physics); false = jump
+    pub glide: bool,
+    /// a cover of several parts over a magazine opens (hatch.parts); false = it stays shut
+    pub covers: bool,
 }
 impl Default for Tune {
     fn default() -> Tune {
-        Tune { seat: -1.0, hold: false, d: [0.0; 3], r: [0.0; 3], rev: 0, stage: -1.0, lead: 1.0, w: [1.0; 19] }
+        Tune {
+            seat: -1.0,
+            hold: false,
+            d: [0.0; 3],
+            r: [0.0; 3],
+            rev: 0,
+            stage: -1.0,
+            lead: 1.0,
+            w: [1.0; 19],
+            glide: true,
+            covers: true,
+        }
     }
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread, where the mechanics tick.
@@ -190,6 +211,7 @@ impl State {
             holder_seen: None,
             holder_for: 0.0,
             holder_ok: None,
+            pose_key: None,
             was_flight_holder: false,
             th_mask_on: None,
             sg_slide_on: false,
@@ -272,6 +294,25 @@ pub(super) fn apply_grip(hand: usize, pose: &Pose, alpha0: f64) {
 }
 pub(super) fn clear_grip(hand: usize) {
     native::<i32>("VRReloadFingerApply", &[Value::Int32(hand as i32), Value::Int32(0)]);
+}
+// r102 (2026-12-08): THE PORT CROSSES FROM ONE POSE TO THE NEXT ITSELF NOW (0.2.8.5: fade_switch_pose, below), so our
+// r45 crossing (fade_lay, fade_settle, Tune::cross) is gone: one crossing, the port's. What is kept of r45 is
+// fade_again, for the frames in the middle of a crossing (fade_tick): the plugin shows these poses over the tracked
+// fingers since r45 (reload_hands, cvr-rig vrik/weapon_grip.rs), and a pose written again every frame is not to be
+// cleared first.
+/// The same joints written again WITHOUT the Clear that apply_grip starts with: the plugin's pass can run between a
+/// Clear and the Sets after it, and would find the hand with no pose for that pass. The joints are the same ones, so
+/// there is nothing to clear.
+fn fade_again(hand: usize, pose: &Pose, blend: f64) {
+    for (n, q) in pose {
+        let b = tdb_str(&for_hand(hand, n));
+        native::<i32>(
+            "VRReloadFingerSet",
+            &[Value::Int32(hand as i32), b.value(), Value::Float(q[0] as f32), Value::Float(q[1] as f32), Value::Float(q[2] as f32), Value::Float(q[3] as f32)],
+        );
+    }
+    native::<i32>("VRReloadFingerBlend", &[Value::Int32(hand as i32), Value::Float(blend as f32)]);
+    native::<i32>("VRReloadFingerApply", &[Value::Int32(hand as i32), Value::Int32(1)]);
 }
 fn fade_displayed_pose(f: &Fade) -> Option<Pose> {
     let tgt = f.target.as_ref()?;
@@ -390,7 +431,14 @@ pub(super) fn fade_tick(s: &mut State, dt: f64, t: Option<f64>) {
         let u = (s.fade.cross_t / s.fade.cross_dur).clamp(0.0, 1.0);
         let k = u * u * (3.0 - 2.0 * u);
         if let Some(mixed) = mix_pose(s.fade.prev.as_ref(), s.fade.target.as_ref(), k) {
-            apply_grip(h, &mixed, s.fade.blend);
+            // r102: on the way the joints are the ones the crossing began with (fade_switch_pose laid `prev`, and
+            // mix_pose keeps its joints): written again, not cleared first (fade_again). The last frame, which may
+            // be the target's own joints, is laid as the port lays it.
+            if u >= 1.0 {
+                apply_grip(h, &mixed, s.fade.blend);
+            } else {
+                fade_again(h, &mixed, s.fade.blend);
+            }
         }
         if u >= 1.0 {
             s.fade.prev = None;
@@ -1072,6 +1120,34 @@ pub(super) fn hold_show(s: &mut State, side: usize, mesh: &str, appearance: Opti
         if !super::belt::toggle(&c, true) {
             return false;
         }
+    }
+    true
+}
+/// r45 (2026-11-24): THE OTHER CARRIER, MADE READY. The magazine's last stretch into the gun is drawn by the carrier of
+/// the hand that holds the GUN (the click, in reload_mag): that slot is the one the weapon itself hangs on, so what is
+/// placed in it moves with the gun by construction, exactly as the first carrier moves with the hand. This gives it the
+/// mesh and the skin while it is still switched off -- at the take, a third of a second or more before it is wanted --
+/// so that switching it on at the click is a Toggle and nothing else.
+pub(super) fn hold_ready(s: &mut State, side: usize, mesh: &str, appearance: Option<&str>) -> bool {
+    if s.hold.on[side] || s.hold.pending[side] {
+        return false; // it is drawing something (or about to: the port's 0.2.8.5 waits for a mesh to load): not ours to change under it
+    }
+    let c = hold_comp(s, side);
+    if c.is_null() {
+        return false;
+    }
+    if s.hold.mesh[side].as_deref() != Some(mesh) {
+        let p = super::belt::engine_str(mesh);
+        if native::<bool>("VRComponentChangeResource", &[Value::Handle(&c), Value::Ptr(p.as_ptr()), Value::Bool(true)]).is_none() {
+            return false;
+        }
+        s.hold.mesh[side] = Some(mesh.to_string());
+        s.hold.skin[side] = None;
+    }
+    let app = appearance.unwrap_or("default");
+    if s.hold.skin[side].as_deref() != Some(app) {
+        super::belt::change_appearance(&c, app, true);
+        s.hold.skin[side] = Some(app.to_string());
     }
     true
 }

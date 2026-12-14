@@ -1,10 +1,12 @@
 //! Foveated DLSS's own GPU passes (formerly src/Render/FoveatedGpu.cpp): Prepare crops the full-resolution centre (or
-//! scales the whole frame for the periphery) out of the engine's colour, depth and motion into private inputs -- depth
-//! and motion chosen together at discontinuities when downsampling, motion rescaled to the region's pixels -- and
-//! Composite writes the eye image: the centre's DLSS output copied pixel for pixel (its crop is aligned to the output's
-//! pixels, crate foveated::center_region of cvr-render), the periphery's upscaled with a Catmull-Rom filter clamped to
-//! its four nearest texels (sharp without ringing), the two blended over a soft edge. The shader stays HLSL, compiled
-//! at first use as the C++ did.
+//! scales the whole frame for the periphery, or crops and scales a ring) out of the engine's colour, depth and motion
+//! into private inputs -- depth and motion chosen together at discontinuities when downsampling, motion rescaled to
+//! the zone's pixels and shifted by its crop's move since its last frame -- and Composite writes the eye image outside
+//! in: the periphery's output upscaled with a Catmull-Rom filter clamped to its four nearest texels (sharp without
+//! ringing; 0.2.6), the rings' (FOV-01 part b), and the centre's DLSS output copied pixel for pixel (its crop is aligned
+//! to the output's pixels, crate foveated::center_region of cvr-render; 0.2.6), each over a soft edge, round or square.
+//! The shaders are made from Rust (rust/shaders/passes/src/foveated.rs); the HLSL twin below is what the game draws
+//! with by default, compiled at first use as the C++ did.
 use core::ffi::c_void;
 use std::sync::Mutex;
 
@@ -39,7 +41,10 @@ cbuffer Constants : register(b0) {
     float2 pixelScale;
     uint4 flags; // low-res motion (or boundary in Composite), bit0 inverted depth / bit1 reactive / bit2 transparency, original output width/height
     uint4 region; // output x/y/width/height
-    float2 cropShift;
+    float4 motionShift; // xy: input pixels the crop moved since its last frame; zw unused
+    uint4 ring0Rect; // Composite: the inner ring's output x/y/width/height (flags.z: how many rings)
+    uint4 ring1Rect; // the outer ring's
+    float4 focus;    // xy: every zone's circle centre, output pixels
 }
 [numthreads(8,8,1)] void Prepare(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= dimensions.xy)) return;
@@ -80,7 +85,9 @@ cbuffer Constants : register(b0) {
     DepthOut[id.xy] = depth;
     float2 mpos = (p+0.5) / dimensions.zw * (flags.x ? dimensions.zw : flags.zw);
     float2 motion = Motion.Load(int3(motionBase+uint2(mpos),0));
-    MotionOut[id.xy] = motion * pixelScale + cropShift;
+    // A crop that moved keeps its history registered: the previous frame's crop-local position of this
+    // pixel is its global previous position minus the previous origin.
+    MotionOut[id.xy] = motion * pixelScale + motionShift.xy;
     if ((flags.y & 2u) != 0u) {
         const int2 base = int2(bases.xy);
         float r = Reactive.Load(int3(base + p0, 0));
@@ -120,6 +127,9 @@ cbuffer Constants : register(b0) {
         TransparencyOut[id.xy] = t;
     }
 }
+// r102: the rings' outputs after the port's reactive and transparency sources (t5, t6 from 0.2.8.5)
+Texture2D<float4> Ring0 : register(t7);
+Texture2D<float4> Ring1 : register(t8);
 // The periphery at `uv` through Catmull-Rom (nine bilinear taps), clamped to the range of the four nearest texels.
 float4 Upscaled(float2 uv) {
     uint pw, ph; Peripheral.GetDimensions(pw, ph);
@@ -152,33 +162,60 @@ float4 Upscaled(float2 uv) {
     const float4 e = Peripheral.Load(int3(clamp(q + int2(1, 1), int2(0, 0), last), 0));
     return clamp(c, min(min(a, b), min(d, e)), max(max(a, b), max(d, e)));
 }
+// How much of a zone shows at p: its crop rectangle with a soft edge, and -- round -- its circle round the shared focus,
+// cut to that rectangle. edgeDistance: how far p is from the zone's drawn boundary (for "Show zones").
+float ZoneBlend(float2 p, uint4 rect, float featherShare, bool isRound, out float edgeDistance) {
+    const float2 local = p - rect.xy;
+    const float2 edge = min(local, float2(rect.zw) - local);
+    // Skip feathering on any edge that sits on the eye's output boundary (e.g. nasal edge on asymmetric FOV; 0.2.8.5).
+    const float left = rect.x == 0u ? 1e9 : local.x;
+    const float right = (rect.x + rect.z >= dimensions.z) ? 1e9 : (float(rect.z) - local.x);
+    const float top = rect.y == 0u ? 1e9 : local.y;
+    const float bottom = (rect.y + rect.w >= dimensions.w) ? 1e9 : (float(rect.w) - local.y);
+    const float feather = max(1.0, featherShare*min(rect.z, rect.w));
+    const float inRect = saturate(min(min(left, right), min(top, bottom))/feather);
+    const float radius = min(rect.z, rect.w)*0.5;
+    const float dist = length(p - focus.xy);
+    edgeDistance = isRound ? (any(edge < 0) ? 1e9 : abs(dist - radius)) : (all(edge >= 0) ? min(edge.x, edge.y) : 1e9);
+    return isRound ? min(inRect, saturate((radius - dist)/feather)) : inRect;
+}
 [numthreads(8,8,1)] void Composite(uint3 id : SV_DispatchThreadID) {
     if(any(id.xy >= dimensions.zw)) return;
-    const float2 local = float2(id.xy) + 0.5 - float2(region.xy);
-    const float2 rawEdge = min(local, float2(region.zw) - local);
-    // Skip feathering on any edge that sits on the eye's output boundary (e.g. nasal edge on asymmetric FOV).
-    const float left = region.x == 0u ? 1e9 : local.x;
-    const float right = (region.x + region.z >= dimensions.z) ? 1e9 : (float(region.z) - local.x);
-    const float top = region.y == 0u ? 1e9 : local.y;
-    const float bottom = (region.y + region.w >= dimensions.w) ? 1e9 : (float(region.w) - local.y);
-    const float2 edge = float2(min(left, right), min(top, bottom));
-    const float blend = saturate(min(edge.x, edge.y) / max(1.0, 0.04 * min(region.z, region.w)));
-    // The centre's output covers exactly the region's output pixels: read, never resampled.
+    const float2 p = float2(id.xy) + 0.5;
+    const bool isRound = flags.y != 0;
+    float edge0 = 1e9, edge1 = 1e9, edge2 = 1e9;
+    const float centerBlend = ZoneBlend(p, region, 0.04, isRound, edge0);
+    // The centre's output covers exactly the region's output pixels: read, never resampled (0.2.6).
     const int2 texel = clamp(int2(id.xy) - int2(region.xy), int2(0, 0), int2(region.zw) - 1);
     float4 value;
-    if (blend >= 1.0) {
+    if(centerBlend >= 1.0) {
         value = Center.Load(int3(texel, 0));
     } else {
-        const float2 uv = (float2(id.xy) + 0.5) / float2(dimensions.zw);
+        const float2 uv = p/float2(dimensions.zw);
         uint pw, ph; Peripheral.GetDimensions(pw, ph);
         // Use bilinear above 2.25x upscale (mode 3) to avoid Catmull-Rom stair-stepping.
         value = any(float2(dimensions.zw) > 2.25 * float2(pw, ph))
             ? Peripheral.SampleLevel(LinearClamp, uv, 0)
             : Upscaled(uv);
-        if (blend > 0.0) value = lerp(value, Center.Load(int3(texel, 0)), blend);
+        // Outside in: the far periphery, the outer ring, the inner ring (flags.z rings), then the centre on top.
+        if(flags.z > 1) {
+            const float b = ZoneBlend(p, ring1Rect, 0.10, isRound, edge2);
+            if(b > 0) value = lerp(value, Ring1.SampleLevel(LinearClamp, (p - ring1Rect.xy)/float2(ring1Rect.zw), 0), b);
+        }
+        if(flags.z > 0) {
+            const float b = ZoneBlend(p, ring0Rect, 0.10, isRound, edge1);
+            if(b > 0) value = lerp(value, Ring0.SampleLevel(LinearClamp, (p - ring0Rect.xy)/float2(ring0Rect.zw), 0), b);
+        }
+        if(centerBlend > 0) value = lerp(value, Center.Load(int3(texel, 0)), centerBlend);
     }
-    if(flags.x && all(rawEdge>=0) && min(rawEdge.x,rawEdge.y)<3) value=float4(1,0,0,1);
-    Output[id.xy + bases.xy]=value;
+    // "Show zones": each zone's boundary in its own colour -- centre red, inner ring yellow, outer ring cyan.
+    if(flags.x) {
+        const float width = isRound ? 1.5 : 3;
+        if(edge0 < width) value = float4(1,0,0,1);
+        else if(edge1 < width) value = float4(1,1,0,1);
+        else if(edge2 < width) value = float4(0,1,1,1);
+    }
+    Output[id.xy + bases.xy] = value;
 }
 "#;
 
@@ -219,6 +256,51 @@ pub struct Source {
 }
 const _: () = assert!(core::mem::size_of::<Source>() == 88 && core::mem::size_of::<Region>() == 32);
 
+/// cvr::foveated::Zone (Render/FoveatedDlss.hpp), FOV-01 part b: a ring -- its crop of the render (crop_*, render
+/// pixels), reconstructed as `dlss` (DLAA: input = output, dlss.input_w x dlss.input_h), and the rectangle of the final
+/// image it covers (out_*, output pixels). Disabled: no such ring.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Zone {
+    pub enabled: bool,
+    pub dlss: Region,
+    pub crop_x: u32,
+    pub crop_y: u32,
+    pub crop_w: u32,
+    pub crop_h: u32,
+    pub out_x: u32,
+    pub out_y: u32,
+    pub out_w: u32,
+    pub out_h: u32,
+}
+
+/// FoveatedGpu::Pass: the zone a Prepare (and its NGX feature) is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pass {
+    Center = 0,
+    Periphery = 1,
+    Ring0 = 2,
+    Ring1 = 3,
+}
+impl Pass {
+    /// RingPass: ring 0 (inner) or 1 (outer).
+    pub fn ring(ring: usize) -> Pass {
+        if ring == 0 {
+            Pass::Ring0
+        } else {
+            Pass::Ring1
+        }
+    }
+    /// The ring this pass is, if it is one.
+    pub fn ring_index(self) -> Option<usize> {
+        match self {
+            Pass::Ring0 => Some(0),
+            Pass::Ring1 => Some(1),
+            _ => None,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct Constants {
@@ -229,9 +311,21 @@ struct Constants {
     pixel_scale: [f32; 2],
     flags: [u32; 4],
     region: [u32; 4],
-    crop_shift: [f32; 2],
+    /// Prepare: the crop's move since its last frame, in this pass's input pixels (xy).
+    motion_shift: [f32; 4],
+    /// Composite: the rings' output rectangles (flags[2] of them).
+    ring0: [u32; 4],
+    ring1: [u32; 4],
+    /// Composite: every zone's circle centre, output pixels (xy).
+    focus: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Constants>() == 104);
+// The old 176 bytes without the calibration dot, which the overlay draws now.
+const _: () = assert!(core::mem::size_of::<Constants>() == 160);
+/// The descriptor tables' sizes (r102): SRV t0..t8 -- colour, depth, motion, the centre's and the periphery's outputs,
+/// the port's reactive and transparency sources (0.2.8.5), the two rings' outputs (ours) -- and UAV u0..u5 for each of
+/// the four passes -- colour, depth, motion, the game's output, the port's reactive and transparency.
+const SRVS: u32 = 9;
+const UAVS: u32 = 6;
 
 fn view_format(f: DXGI_FORMAT) -> DXGI_FORMAT {
     match f {
@@ -398,7 +492,14 @@ struct State {
     stride: u32,
     center: Prepared,
     periphery: Prepared,
+    /// FOV-01 part b: the rings' passes, inner and outer, and their zones (disabled: no such ring).
+    rings: [Prepared; 2],
+    ring_zones: [Zone; 2],
+    /// The centre crop's move since its last Prepare, input pixels; each ring's, in its reconstructed pixels.
     center_shift: [f32; 2],
+    ring_shift: [[f32; 2]; 2],
+    /// Where every zone's circle is centred, output pixels: the gaze, or the fixed placement's middle.
+    focus: [f32; 2],
 }
 // SAFETY: free-threaded D3D12 objects under the mutex.
 unsafe impl Send for State {}
@@ -419,6 +520,22 @@ fn raw(r: &Option<ID3D12Resource>) -> *mut c_void {
 }
 
 impl State {
+    fn pass(&self, pass: Pass) -> &Prepared {
+        match pass {
+            Pass::Center => &self.center,
+            Pass::Periphery => &self.periphery,
+            Pass::Ring0 => &self.rings[0],
+            Pass::Ring1 => &self.rings[1],
+        }
+    }
+    fn pass_mut(&mut self, pass: Pass) -> &mut Prepared {
+        match pass {
+            Pass::Center => &mut self.center,
+            Pass::Periphery => &mut self.periphery,
+            Pass::Ring0 => &mut self.rings[0],
+            Pass::Ring1 => &mut self.rings[1],
+        }
+    }
     fn ensure_transparency(&mut self) -> bool {
         let Some(device) = self.device.clone() else { return false };
         for pass in [&mut self.center, &mut self.periphery] {
@@ -432,6 +549,10 @@ impl State {
         }
         true
     }
+    /// Descriptor layout (r102: ours of FOV-01 part b with the port's 0.2.8.5 masks): SRV t0..t8 (colour, depth, motion,
+    /// the centre's and the periphery's outputs, the port's reactive and transparency sources, the inner and the outer
+    /// ring's outputs), then for each pass (centre, periphery, inner ring, outer ring) UAV u0..u5 (its colour, depth,
+    /// motion, the game's output, its reactive and transparency). A ring that is not there has null descriptors.
     fn bind(&mut self, s: &Source, masks: Masks) -> Option<usize> {
         let distinct_transparency = !masks.transparency.is_null() && masks.transparency != masks.reactive;
         if distinct_transparency && !self.ensure_transparency() {
@@ -450,7 +571,7 @@ impl State {
         let device = self.device.clone()?;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: 19,
+            NumDescriptors: SRVS + 4 * UAVS,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -465,18 +586,23 @@ impl State {
             };
             let mut cpu = heap.GetCPUDescriptorHandleForHeapStart();
             let srvs = [
-                s.color,
-                s.depth,
-                s.motion,
-                raw(&self.center.output),
-                raw(&self.periphery.output),
-                reactive_src,
-                transparency_src,
+                (s.color, false),
+                (s.depth, false),
+                (s.motion, false),
+                (raw(&self.center.output), false),
+                (raw(&self.periphery.output), false),
+                (reactive_src, false),
+                (transparency_src, false),
+                (raw(&self.rings[0].output), true),
+                (raw(&self.rings[1].output), true),
             ];
-            for t in srvs {
-                let texture = borrowed(&t)?;
+            for (t, may_be_absent) in srvs {
+                let texture = borrowed(&t);
+                if texture.is_none() && !may_be_absent {
+                    return None;
+                }
                 let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    Format: view_format(texture.GetDesc().Format),
+                    Format: texture.map_or(DXGI_FORMAT_R16G16B16A16_FLOAT, |t| view_format(t.GetDesc().Format)),
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
                     Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                     Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -489,23 +615,26 @@ impl State {
                 device.CreateShaderResourceView(texture, Some(&srv), cpu);
                 cpu.ptr += self.stride as usize;
             }
-            for pass in [&self.center, &self.periphery] {
-                let trans_uav = if pass.transparency.is_some() {
-                    raw(&pass.transparency)
-                } else {
-                    raw(&pass.reactive)
-                };
-                for t in [
-                    raw(&pass.color),
-                    raw(&pass.depth),
-                    raw(&pass.motion),
-                    s.output,
-                    raw(&pass.reactive),
-                    trans_uav,
-                ] {
-                    let texture = borrowed(&t)?;
+            let null_formats = [
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R32_FLOAT,
+                DXGI_FORMAT_R32G32_FLOAT,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R8_UNORM,
+                DXGI_FORMAT_R8_UNORM,
+            ];
+            for pass in [Pass::Center, Pass::Periphery, Pass::Ring0, Pass::Ring1] {
+                let ring = pass.ring_index().is_some();
+                let p = self.pass(pass);
+                let trans_uav = if p.transparency.is_some() { raw(&p.transparency) } else { raw(&p.reactive) };
+                for (slot, t) in [raw(&p.color), raw(&p.depth), raw(&p.motion), s.output, raw(&p.reactive), trans_uav].into_iter().enumerate() {
+                    let texture = borrowed(&t);
+                    // (slot 3 is the game's output, which every pass has; the rest are a ring's own, or null)
+                    if texture.is_none() && !(ring && slot != 3) {
+                        return None;
+                    }
                     let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                        Format: view_format(texture.GetDesc().Format),
+                        Format: texture.map_or(null_formats[slot], |t| view_format(t.GetDesc().Format)),
                         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
                         ..Default::default()
                     };
@@ -523,23 +652,49 @@ impl State {
         }
         Some(self.bindings.len() - 1)
     }
+    /// How many rings are drawn: the enabled ones that have their textures.
+    fn ring_count(&self) -> usize {
+        if self.ring_zones[1].enabled && self.rings[1].output.is_some() {
+            2
+        } else if self.ring_zones[0].enabled && self.rings[0].output.is_some() {
+            1
+        } else {
+            0
+        }
+    }
 }
 
 impl Gpu {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
-    /// Initialize: the passes for `center` and `periphery` on `device` (the textures made so far stay on failure).
+    /// The port's Initialize (0.2.8.5: foveated FSR calls it): the centre and the periphery, no rings.
     pub fn initialize(&self, device: &ID3D12Device, center: Region, periphery: Region) -> bool {
+        self.initialize_zones(device, center, periphery, Zone::default(), Zone::default())
+    }
+    /// Initialize: the passes for `center`, `periphery` and the enabled rings on `device` (the textures made so far stay
+    /// on failure). An outer ring without an inner one is the inner one. The focus starts in the middle of the centre.
+    pub fn initialize_zones(&self, device: &ID3D12Device, center: Region, periphery: Region, ring0: Zone, ring1: Zone) -> bool {
         let mut s = self.lock();
         s.device = Some(device.clone());
         s.center.region = center;
         s.periphery.region = periphery;
+        s.ring_zones = [ring0, ring1];
+        if !s.ring_zones[0].enabled && s.ring_zones[1].enabled {
+            s.ring_zones = [ring1, Zone::default()];
+        }
+        s.rings[0].region = s.ring_zones[0].dlss;
+        s.rings[1].region = s.ring_zones[1].dlss;
+        s.focus = [center.x as f32 + center.width as f32 * 0.5, center.y as f32 + center.height as f32 * 0.5];
         s.center_shift = [0.0; 2];
+        s.ring_shift = [[0.0; 2]; 2];
         // SAFETY: the live device.
         s.stride = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
-        for central in [true, false] {
-            let pass = if central { &mut s.center } else { &mut s.periphery };
+        for which in [Pass::Center, Pass::Periphery, Pass::Ring0, Pass::Ring1] {
+            if which.ring_index().is_some_and(|ring| !s.ring_zones[ring].enabled) {
+                continue;
+            }
+            let pass = s.pass_mut(which);
             let r = pass.region;
             pass.color = texture(device, r.input_w, r.input_h, DXGI_FORMAT_R16G16B16A16_FLOAT);
             if pass.color.is_none() {
@@ -566,12 +721,12 @@ impl Gpu {
         let ranges = [
             D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                NumDescriptors: 7,
+                NumDescriptors: SRVS,
                 ..Default::default()
             },
             D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-                NumDescriptors: 6,
+                NumDescriptors: UAVS,
                 ..Default::default()
             },
         ];
@@ -636,19 +791,30 @@ impl Gpu {
         s.composite.is_some()
     }
 
-    /// Dispatches `Prepare` without emitting barriers so callers can batch transitions across regions and eyes.
+    /// The port's Prepare dispatch (0.2.8.5), for the centre or the periphery: no barriers, so callers can batch
+    /// transitions across regions and eyes.
     pub fn prepare_dispatch(&self, list: &ID3D12GraphicsCommandList, src: &Source, masks: Masks, central: bool) -> bool {
+        self.prepare_pass_dispatch(list, src, masks, if central { Pass::Center } else { Pass::Periphery })
+    }
+    /// Dispatches `Prepare` for a zone without emitting barriers: the zone's private colour, depth and motion (and the
+    /// port's reactive and transparency, when `masks` has them) from the engine's; false for a ring that is not there.
+    /// The crop's move since the last Prepare shifts the motion, and is then used up.
+    pub fn prepare_pass_dispatch(&self, list: &ID3D12GraphicsCommandList, src: &Source, masks: Masks, which: Pass) -> bool {
         let mut s = self.lock();
+        let ring = which.ring_index();
+        if ring.is_some_and(|ring| !s.ring_zones[ring].enabled) {
+            return false;
+        }
         let Some(index) = s.bind(src, masks) else {
-            log!("[foveated] prepare(central={central}): bind failed\n");
+            log!("[foveated] prepare({which:?}): bind failed\n");
             return false;
         };
         let (Some(root), Some(prepare)) = (s.root.clone(), s.prepare.clone()) else {
-            log!("[foveated] prepare(central={central}): missing root or pipeline\n");
+            log!("[foveated] prepare({which:?}): missing root or pipeline\n");
             return false;
         };
         let heap = s.bindings[index].heap.clone();
-        let pass = if central { &s.center } else { &s.periphery };
+        let pass = s.pass(which);
         let r = pass.region;
         let write_reactive = !masks.reactive.is_null();
         let write_transparency = !masks.transparency.is_null() && masks.transparency != masks.reactive;
@@ -673,17 +839,27 @@ impl Gpu {
             }
         }
         if !crate::command_resources::keep(list, &keep) {
-            log!("[foveated] prepare(central={central}): command_resources::keep failed\n");
+            log!("[foveated] prepare({which:?}): command_resources::keep failed\n");
             return false;
         }
-        // Periphery's source is the whole frame even when its private output is smaller.
-        let rect = if central {
-            [r.source_x as f32, r.source_y as f32, r.input_w as f32, r.input_h as f32]
-        } else {
-            [0.0, 0.0, src.render_w as f32, src.render_h as f32]
+        // The source rectangle on the render: the centre's crop, the whole frame (the periphery, even when its private
+        // output is smaller), or a ring's crop (reconstructed smaller).
+        let (rect, out_w, out_h) = match ring {
+            None if which == Pass::Center => ([r.source_x as f32, r.source_y as f32, r.input_w as f32, r.input_h as f32], r.width as f32, r.height as f32),
+            None => ([0.0, 0.0, src.render_w as f32, src.render_h as f32], src.output_w as f32, src.output_h as f32),
+            Some(ring) => {
+                let z = s.ring_zones[ring];
+                ([z.crop_x as f32, z.crop_y as f32, z.crop_w as f32, z.crop_h as f32], z.out_w as f32, z.out_h as f32)
+            }
         };
-        let motion_w = if src.low_motion { rect[2] } else if central { r.width as f32 } else { src.output_w as f32 };
-        let motion_h = if src.low_motion { rect[3] } else if central { r.height as f32 } else { src.output_h as f32 };
+        // The motion field's extent over the source rectangle: render pixels (low-res motion) or output pixels.
+        let motion_w = if src.low_motion { rect[2] } else { out_w };
+        let motion_h = if src.low_motion { rect[3] } else { out_h };
+        let shift = match ring {
+            None if which == Pass::Center => core::mem::take(&mut s.center_shift),
+            None => [0.0; 2],
+            Some(ring) => core::mem::take(&mut s.ring_shift[ring]),
+        };
         let flag_bits = (src.inverted as u32) | ((write_reactive as u32) << 1) | ((write_transparency as u32) << 2);
         let data = Constants {
             rect,
@@ -692,8 +868,8 @@ impl Gpu {
             motion_base: [src.motion_x, src.motion_y],
             pixel_scale: [src.motion_scale_x * r.input_w as f32 / motion_w, src.motion_scale_y * r.input_h as f32 / motion_h],
             flags: [src.low_motion as u32, flag_bits, src.output_w, src.output_h],
-            region: [0; 4],
-            crop_shift: if central { s.center_shift } else { [0.0; 2] },
+            motion_shift: [shift[0], shift[1], 0.0, 0.0],
+            ..Default::default()
         };
         // SAFETY (whole block): the recording list and live objects.
         unsafe {
@@ -702,7 +878,7 @@ impl Gpu {
             list.SetComputeRootSignature(&root);
             list.SetPipelineState(&prepare);
             list.SetComputeRootDescriptorTable(0, gpu);
-            gpu.ptr += (if central { 7 } else { 13 }) as u64 * s.stride as u64;
+            gpu.ptr += u64::from(SRVS + UAVS * which as u32) * s.stride as u64;
             list.SetComputeRootDescriptorTable(1, gpu);
             list.SetComputeRoot32BitConstants(2, (core::mem::size_of::<Constants>() / 4) as u32, &data as *const Constants as *const c_void, 0);
             list.Dispatch(r.input_w.div_ceil(8), r.input_h.div_ceil(8), 1);
@@ -718,14 +894,19 @@ impl Gpu {
         after: D3D12_RESOURCE_STATES,
         out: &mut Vec<D3D12_RESOURCE_BARRIER>,
     ) {
+        self.push_pass_transitions(if central { Pass::Center } else { Pass::Periphery }, before, after, out);
+    }
+    /// The same for any zone (a ring that is not there has nothing to transition).
+    pub fn push_pass_transitions(&self, which: Pass, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES, out: &mut Vec<D3D12_RESOURCE_BARRIER>) {
         let s = self.lock();
-        let pass = if central { &s.center } else { &s.periphery };
+        let pass = s.pass(which);
         for t in [&pass.color, &pass.depth, &pass.motion, &pass.reactive, &pass.transparency].into_iter().flatten() {
             out.push(transition_barrier(t, before, after));
         }
     }
 
-    /// Appends transitions for both passes' upscaler outputs (`center.output`, `periphery.output`).
+    /// Appends transitions for the passes' upscaler outputs (`center.output`, `periphery.output`, and the outputs of
+    /// the rings that are drawn).
     pub fn push_output_transitions(
         &self,
         before: D3D12_RESOURCE_STATES,
@@ -733,12 +914,13 @@ impl Gpu {
         out: &mut Vec<D3D12_RESOURCE_BARRIER>,
     ) {
         let s = self.lock();
-        for t in [&s.center.output, &s.periphery.output].into_iter().flatten() {
+        let count = s.ring_count();
+        for t in [&s.center.output, &s.periphery.output].into_iter().chain(s.rings[..count].iter().map(|r| &r.output)).flatten() {
             out.push(transition_barrier(t, before, after));
         }
     }
 
-    /// Dispatches `Composite` into `src.output` at `output_origin` without emitting barriers.
+    /// The port's Composite dispatch (0.2.8.5): into `src.output` at `output_origin`, without emitting barriers.
     pub fn composite_dispatch(
         &self,
         list: &ID3D12GraphicsCommandList,
@@ -747,7 +929,22 @@ impl Gpu {
         output_origin: [u32; 2],
         boundary: bool,
     ) -> bool {
+        self.composite_zones_dispatch(list, src, masks, output_origin, boundary, false)
+    }
+    /// Dispatches `Composite` into `src.output` at `output_origin` without emitting barriers: the zones' outputs
+    /// outside in -- the periphery, the outer ring, the inner ring, the centre -- each a rectangle with a soft edge,
+    /// or (`round`) its circle round the focus cut to it; each zone's edge in its own colour when `boundary`.
+    pub fn composite_zones_dispatch(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        src: &Source,
+        masks: Masks,
+        output_origin: [u32; 2],
+        boundary: bool,
+        round: bool,
+    ) -> bool {
         let mut s = self.lock();
+        let count = s.ring_count();
         let Some(index) = s.bind(src, masks) else { return false };
         let (Some(root), Some(composite)) = (s.root.clone(), s.composite.clone()) else {
             return false;
@@ -764,13 +961,22 @@ impl Gpu {
         if !crate::command_resources::keep(list, &keep) {
             return false;
         }
+        for ring in &s.rings[..count] {
+            if !crate::command_resources::keep(list, &[raw(&ring.output)]) {
+                return false;
+            }
+        }
         let c = s.center.region;
+        let rect_of = |z: &Zone| [z.out_x, z.out_y, z.out_w, z.out_h];
         let data = Constants {
             dimensions: [src.render_w, src.render_h, src.output_w, src.output_h],
             bases: [output_origin[0], output_origin[1], 0, 0],
-            flags: [boundary as u32, 0, 0, 0],
+            flags: [boundary as u32, round as u32, count as u32, 0],
             rect: [c.source_x as f32, c.source_y as f32, c.input_w as f32, c.input_h as f32],
             region: [c.x, c.y, c.width, c.height],
+            ring0: if count > 0 { rect_of(&s.ring_zones[0]) } else { [0; 4] },
+            ring1: if count > 1 { rect_of(&s.ring_zones[1]) } else { [0; 4] },
+            focus: [s.focus[0], s.focus[1], 0.0, 0.0],
             ..Default::default()
         };
         // SAFETY (whole block): the recording list and live objects.
@@ -780,7 +986,7 @@ impl Gpu {
             list.SetPipelineState(&composite);
             let mut gpu = heap.GetGPUDescriptorHandleForHeapStart();
             list.SetComputeRootDescriptorTable(0, gpu);
-            gpu.ptr += 7 * s.stride as u64;
+            gpu.ptr += u64::from(SRVS) * s.stride as u64;
             list.SetComputeRootDescriptorTable(1, gpu);
             list.SetComputeRoot32BitConstants(2, (core::mem::size_of::<Constants>() / 4) as u32, &data as *const Constants as *const c_void, 0);
             list.Dispatch(src.output_w.div_ceil(8), src.output_h.div_ceil(8), 1);
@@ -788,18 +994,14 @@ impl Gpu {
         true
     }
 
-    /// Prepare: the centre's (or periphery's) private colour, depth and motion from the engine's, left readable.
-    pub fn prepare(&self, list: &ID3D12GraphicsCommandList, src: &Source, central: bool) -> bool {
-        if !self.prepare_dispatch(list, src, Masks::default(), central) {
+    /// Prepare: the zone's private colour, depth and motion from the engine's, left readable; false for a ring that is
+    /// not there. The crop's move since the last Prepare shifts the motion, and is then used up.
+    pub fn prepare(&self, list: &ID3D12GraphicsCommandList, src: &Source, which: Pass) -> bool {
+        if !self.prepare_pass_dispatch(list, src, Masks::default(), which) {
             return false;
         }
         let mut barriers = Vec::with_capacity(5);
-        self.push_prepared_transitions(
-            central,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            &mut barriers,
-        );
+        self.push_pass_transitions(which, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &mut barriers);
         if !barriers.is_empty() {
             // SAFETY: the recording list and borrowed live resources.
             unsafe { list.ResourceBarrier(&barriers) };
@@ -807,9 +1009,11 @@ impl Gpu {
         true
     }
 
-    /// Composite: the centre's output over the periphery's into the source's output (a red edge when `boundary`).
-    pub fn composite(&self, list: &ID3D12GraphicsCommandList, src: &Source, boundary: bool) -> bool {
-        let mut pre = Vec::with_capacity(2);
+    /// Composite: the zones' outputs into the source's output, outside in -- the periphery, the outer ring, the inner
+    /// ring, the centre -- each a rectangle with a soft edge, or (`round`) its circle round the focus cut to it; each
+    /// zone's edge in its own colour when `boundary` ("Show zones").
+    pub fn composite(&self, list: &ID3D12GraphicsCommandList, src: &Source, boundary: bool, round: bool) -> bool {
+        let mut pre = Vec::with_capacity(4);
         self.push_output_transitions(
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -819,10 +1023,10 @@ impl Gpu {
             // SAFETY: the recording list and borrowed live resources.
             unsafe { list.ResourceBarrier(&pre) };
         }
-        if !self.composite_dispatch(list, src, Masks::default(), [0, 0], boundary) {
-            // PR #361 audit fix: restore center/periphery outputs back to UNORDERED_ACCESS if dispatch bailed
+        if !self.composite_zones_dispatch(list, src, Masks::default(), [0, 0], boundary, round) {
+            // PR #361 audit fix: restore the outputs back to UNORDERED_ACCESS if dispatch bailed
             // early (e.g. bind/keep failure) so subsequent frames never see stale NON_PIXEL_SHADER_RESOURCE state.
-            let mut undo = Vec::with_capacity(2);
+            let mut undo = Vec::with_capacity(4);
             self.push_output_transitions(
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -833,31 +1037,24 @@ impl Gpu {
             }
             return false;
         }
-        let mut post = Vec::with_capacity(13);
+        let mut post = Vec::with_capacity(25);
         post.push(uav_barrier(src.output));
         self.push_output_transitions(
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             &mut post,
         );
-        self.push_prepared_transitions(
-            true,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            &mut post,
-        );
-        self.push_prepared_transitions(
-            false,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            &mut post,
-        );
+        let count = self.lock().ring_count();
+        for which in [Pass::Center, Pass::Periphery, Pass::Ring0, Pass::Ring1].into_iter().take(2 + count) {
+            self.push_pass_transitions(which, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &mut post);
+        }
         // SAFETY: the recording list and borrowed live resources.
         unsafe { list.ResourceBarrier(&post) };
         true
     }
 
     /// Updates the central crop's origin and render-pixel motion shift (`cropShift`) without reallocating resources.
+    /// (0.2.7's crop movement; the next centre Prepare takes the shift.)
     pub fn move_center(&self, center: Region, shift: [f32; 2]) {
         let mut s = self.lock();
         if center.input_w == s.center.region.input_w
@@ -870,10 +1067,39 @@ impl Gpu {
         }
     }
 
-    /// The pass's region and resources (each one more reference, or null).
+    /// FOV-01 part b: a ring moved with the focus, its size kept (anything else is ignored); its next Prepare shifts
+    /// the motion by the move, in the ring's own (reconstructed) pixels.
+    pub fn move_ring(&self, ring: usize, moved: Zone) {
+        let mut s = self.lock();
+        let Some(&z) = s.ring_zones.get(ring) else { return };
+        if !z.enabled || !moved.enabled || moved.crop_w != z.crop_w || moved.crop_h != z.crop_h {
+            return;
+        }
+        let r = s.rings[ring].region;
+        s.ring_shift[ring][0] += (i64::from(moved.crop_x) - i64::from(z.crop_x)) as f32 * r.input_w as f32 / z.crop_w as f32;
+        s.ring_shift[ring][1] += (i64::from(moved.crop_y) - i64::from(z.crop_y)) as f32 * r.input_h as f32 / z.crop_h as f32;
+        let z = &mut s.ring_zones[ring];
+        (z.crop_x, z.crop_y, z.out_x, z.out_y) = (moved.crop_x, moved.crop_y, moved.out_x, moved.out_y);
+    }
+
+    /// FOV-01 part b: where every zone's circle is centred, output pixels.
+    pub fn set_focus(&self, x: f32, y: f32) {
+        self.lock().focus = [x, y];
+    }
+
+    /// The ring's zone as it is now (disabled: no such ring).
+    pub fn ring_zone(&self, ring: usize) -> Zone {
+        self.lock().ring_zones.get(ring).copied().unwrap_or_default()
+    }
+
+    /// The port's (0.2.8.5: foveated FSR asks by `central`): the centre's or the periphery's.
     pub fn prepared(&self, central: bool) -> (Region, [*mut c_void; 4]) {
+        self.prepared_pass(if central { Pass::Center } else { Pass::Periphery })
+    }
+    /// The pass's region and resources (each one more reference, or null).
+    pub fn prepared_pass(&self, which: Pass) -> (Region, [*mut c_void; 4]) {
         let s = self.lock();
-        let pass = if central { &s.center } else { &s.periphery };
+        let pass = s.pass(which);
         let take = |r: &Option<ID3D12Resource>| r.clone().map_or(core::ptr::null_mut(), Interface::into_raw);
         (pass.region, [take(&pass.color), take(&pass.depth), take(&pass.motion), take(&pass.output)])
     }
@@ -1179,6 +1405,8 @@ pub unsafe extern "C" fn cvr_foveated_gpu_free(gpu: *mut Gpu) {
         drop(unsafe { Box::from_raw(gpu) });
     }
 }
+/// The two-zone form the C++ header calls (no rings).
+///
 /// # Safety
 /// `gpu` is live; `device` an ID3D12Device or null.
 #[no_mangle]
@@ -1198,11 +1426,13 @@ pub unsafe extern "C" fn cvr_foveated_gpu_prepare(gpu: *const Gpu, list: *mut c_
     // SAFETY: the caller's objects.
     unsafe {
         match (gpu.as_ref(), ID3D12GraphicsCommandList::from_raw_borrowed(&list), source.as_ref()) {
-            (Some(g), Some(l), Some(s)) => g.prepare(l, s, central),
+            (Some(g), Some(l), Some(s)) => g.prepare(l, s, if central { Pass::Center } else { Pass::Periphery }),
             _ => false,
         }
     }
 }
+/// The two-zone form: the centre square, as the C++ header knows it.
+///
 /// # Safety
 /// As cvr_foveated_gpu_prepare.
 #[no_mangle]
@@ -1210,7 +1440,7 @@ pub unsafe extern "C" fn cvr_foveated_gpu_composite(gpu: *const Gpu, list: *mut 
     // SAFETY: the caller's objects.
     unsafe {
         match (gpu.as_ref(), ID3D12GraphicsCommandList::from_raw_borrowed(&list), source.as_ref()) {
-            (Some(g), Some(l), Some(s)) => g.composite(l, s, boundary),
+            (Some(g), Some(l), Some(s)) => g.composite(l, s, boundary, false),
             _ => false,
         }
     }
@@ -1374,7 +1604,7 @@ mod tests {
             let gpu = Gpu::default();
             assert!(gpu.initialize(&device, center, periphery));
 
-            // Verify `FOVEATED_COMPOSITE_CS` DXIL also binds cleanly against the 26-dword root signature.
+            // Verify `FOVEATED_COMPOSITE_CS` DXIL also binds cleanly against the root signature.
             {
                 let s = gpu.lock();
                 let root = s.root.as_ref().unwrap();
@@ -1409,11 +1639,11 @@ mod tests {
                 low_motion: true,
                 inverted: false,
             };
-            assert!(gpu.prepare(&list, &src, true));
-            assert!(gpu.prepare(&list, &src, false));
+            assert!(gpu.prepare(&list, &src, Pass::Center));
+            assert!(gpu.prepare(&list, &src, Pass::Periphery));
 
-            let take_motion = |central: bool| {
-                let (_, [c, d, m, o]) = gpu.prepared(central);
+            let take_motion = |which: Pass| {
+                let (_, [c, d, m, o]) = gpu.prepared_pass(which);
                 for p in [c, d, o] {
                     if !p.is_null() {
                         drop(ID3D12Resource::from_raw(p));
@@ -1421,8 +1651,8 @@ mod tests {
                 }
                 ID3D12Resource::from_raw(m)
             };
-            let c_motion = take_motion(true);
-            let p_motion = take_motion(false);
+            let c_motion = take_motion(Pass::Center);
+            let p_motion = take_motion(Pass::Periphery);
             let readback = make_buf(D3D12_HEAP_TYPE_READBACK, (OUT_BYTES * 2) as u64, D3D12_RESOURCE_STATE_COPY_DEST);
             for (i, m) in [&c_motion, &p_motion].iter().enumerate() {
                 barrier(&list, m, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);

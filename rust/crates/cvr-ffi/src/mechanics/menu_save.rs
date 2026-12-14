@@ -113,7 +113,7 @@ fn open() {
     }
     let prefix = Arg::new(MANUAL_PREFIX);
     let has_free_slot = b(&handler, "HasFreeSaveSlot", &[prefix.a()]);
-    cvr_host::log!(
+    cvr_host::vlog!(
         "[VRMenu] save: requested saves for save, {registered} callback(s) registered, free_slot={has_free_slot}\n"
     );
     save_lock().replace(SharedSave(Ctx {
@@ -160,7 +160,7 @@ pub(crate) fn names_ready(listener: &Handle, names: Vec<String>) {
     if !is_our_listener(listener) {
         return;
     }
-    cvr_host::log!("[VRMenu] save: {} manual save slot(s) ready\n", names.len());
+    cvr_host::vlog!("[VRMenu] save: {} manual save slot(s) ready\n", names.len());
     let Some(handler) = with(|c| {
         c.names = names.clone();
         c.revision += 1;

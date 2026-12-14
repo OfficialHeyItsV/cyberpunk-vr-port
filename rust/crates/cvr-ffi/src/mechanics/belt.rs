@@ -247,6 +247,8 @@ pub(super) fn left_handed() -> bool {
 
 // ---------------------------------------------------------------- belt.cfg
 /// The belt's config: init.lua's CFG with belt.cfg merged over it as loadCfg merges it.
+// SMK-01 (ours, r36): Cfg::default(), an empty one -- every key its default -- for the throw's use of belt_flight's rays
+#[derive(Default)]
 pub(super) struct Cfg(J);
 impl Cfg {
     pub(super) fn v(&self, k: &str) -> &J {

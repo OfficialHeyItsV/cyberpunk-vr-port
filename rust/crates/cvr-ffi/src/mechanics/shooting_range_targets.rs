@@ -924,7 +924,7 @@ impl RangeTargets {
         if mode != TargetMode::Bullseye {
             self.start_drill(now);
         }
-        log!("[Range] switched booth #{} target mode -> {:?}\n", self.booth, mode);
+        cvr_host::vlog!("[Range] switched booth #{} target mode -> {:?}\n", self.booth, mode);
     }
 
     fn start_drill(&mut self, now: f64) {
@@ -1188,7 +1188,7 @@ impl RangeTargets {
                 tgt.up = false;
                 tgt.respawn_at = now + 0.9;
                 play_target_anim(tgt.id, "up");
-                log!("[Range] NO-SHOOT PENALTY! score={}\n", self.score);
+                cvr_host::vlog!("[Range] NO-SHOOT PENALTY! score={}\n", self.score);
             } else {
                 tgt.hp -= 1;
                 self.total_hits += 1;
@@ -1213,13 +1213,13 @@ impl RangeTargets {
                         play_target_anim(tgt.id, "up");
                     }
                 }
-                log!("[Range] TARGET HIT mode={:?} headshot={headshot} score={} streak={}\n", self.mode, self.score, self.streak);
+                cvr_host::vlog!("[Range] TARGET HIT mode={:?} headshot={headshot} score={} streak={}\n", self.mode, self.score, self.streak);
             }
         }
         if wave_cleared {
             self.wave += 1;
             self.spawn_ar_wave(now);
-            log!("[Range] AR Gallery wave cleared -> starting wave {}\n", self.wave);
+            cvr_host::vlog!("[Range] AR Gallery wave cleared -> starting wave {}\n", self.wave);
         }
         self.console_dirty = true;
     }

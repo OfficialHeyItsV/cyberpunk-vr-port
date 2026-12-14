@@ -41,6 +41,8 @@ pub mod core_handles;
 pub mod cycle;
 pub mod events;
 pub mod eye_gaze;
+// FOV-01's gaze readers on 0.2.7 (r90): the gaze in each eye's image, its offset and calibration, read from eye_gaze.
+pub mod eye_gaze_fov;
 pub mod frame;
 // The frame generation's statistics panel as an XR quad (formerly src/Framegen/StatsOverlay.cpp's Prepare and Shutdown).
 pub mod framegen_overlay;
@@ -51,6 +53,11 @@ pub mod head;
 /// The panels' yaw-follow lives in cvr-body (pure, so the test benches link it without the DLL).
 pub use cvr_body::hud;
 pub mod hud_natives;
+// HUD-01, HUD-02, HUD-05 on 0.2.7 (r90): the panels on the hands, the clean HUD's gaze on the main panel (pure; drawn by
+// cvr-render's hud_frame).
+pub mod hud_hands;
+// HUD-03, MAP-01: the watch above the left hand, its place, its reveal and its buttons' column (pure).
+pub mod hud_watch;
 pub mod input;
 pub mod manager_init;
 pub mod menu;

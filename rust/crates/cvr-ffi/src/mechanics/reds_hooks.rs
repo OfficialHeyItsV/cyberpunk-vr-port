@@ -625,6 +625,10 @@ pub(super) fn install_all() {
     hooks.extend_from_slice(&super::aim_threat::HOOKS);
     hooks.extend_from_slice(&super::left_handed::HOOKS);
     hooks.extend_from_slice(&super::melee::HOOKS);
+    // MEL-37 (r111): a deflected bullet along the headset's straight ahead
+    hooks.extend_from_slice(&super::deflect_aim::HOOKS);
+    // SHOT-01 (r112): why a shot at V did not hurt
+    hooks.extend_from_slice(&super::shots_at_v::HOOKS);
     hooks.extend_from_slice(&super::blade::HOOKS);
     hooks.extend_from_slice(&super::melee_throw::HOOKS);
     hooks.extend_from_slice(&super::cyberware::HOOKS);
@@ -668,4 +672,6 @@ pub(super) fn install_all() {
         cvr_host::log!("[script-hooks] static test: hook on DefaultTransition::HasSingleWeaponEquipped installed {ok} (from Rust)\n");
     }
     cvr_host::log!("[mechanics] redscript modules from Rust: {ok} of {total} hooks ({} modules not compiled)\n", PORTED.len());
+    // HUD-05b (r88): r84 and r86 ran out of the 256 slots (the hand lists' OnPlayerAttach and Close left unhooked)
+    cvr_host::log!("[script-hooks] {} of the 512 hook slots in use (HUD-05b)\n", crate::script_hooks::slots_used());
 }

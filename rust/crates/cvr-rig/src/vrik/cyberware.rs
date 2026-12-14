@@ -130,6 +130,25 @@ struct WristBinding {
 const BINDING0: WristBinding = WristBinding { bone: -1, position: [0.0; 3], rotation: [0.0; 4] };
 
 const N_DEPLOY: usize = MANTIS_DEPLOYMENT.len();
+/// MNT-01 (r74): the blade's three sliding sections where the game's idle pose has them (VRIK off, Mantis Blades out,
+/// not attacking): l_blade03_JNT, l_blade04_JNT and l_blade05_JNT in l_blade02_JNT's frame, metres
+/// (tools/vrik_tests/fixtures/mantis/player_local.bin). MANTIS_DEPLOYMENT has them where an attack slides them furthest
+/// (0.18155, 0.44609 and 0.57143 along the blade); the right blade's are these mirrored, as the table's are.
+const MANTIS_IDLE_SECTIONS: [(&str, V3); 3] = [
+    ("blade03_JNT", [0.0553299151, 0.0, 0.0390486345]),
+    ("blade04_JNT", [0.182367489, 0.0, 0.0338463150]),
+    ("blade05_JNT", [0.307404101, 0.0, -0.00373243284]),
+];
+/// r81: how far the blade's last section (skinned to blade04_JNT) goes past blade04 along the blade, in metres: the
+/// port's Mantis Blade meshes (vrport\body\hands\a0_003_ma__mantisblade_left_6e51ed.mesh and its right, wa__ and ma__
+/// twins, exported by WolvenKit 9.1.1 and measured in blade04's own frame: x -13.97 to 14.37 cm, -14.37 to 13.97 on the
+/// right). blade05 rides 12.5 cm past blade04 (MANTIS_IDLE_SECTIONS and the table), so the visible tip is 1.8 to 1.9
+/// cm past blade05 at any slide.
+const MANTIS_TIP_PAST_BLADE04: f32 = 0.1437;
+/// r81: VRCyberwarePoint 3 lies this far (m) from the hinge (blade02) along blade02's own +Z (-Z on the right): the
+/// blade's back, the side its flat extends to (the meshes: blade02's housing -1.5 to 5.2 cm, the middle section 0 to
+/// 5.6 cm, the last 0.6 to 3.2 cm from the line through blade02 and blade05; thickness 3 cm, 1.2 cm and 0.7 cm).
+const MANTIS_BACK: f32 = 0.10;
 const N_MUSCLE: usize = MUSCLE_CURVES.len();
 static mut SIDES: [MantisSide; 2] = [MANTIS0; 2];
 static mut SKIN_FINGERS: [FingerLink; 38] = [FingerLink { source: -1, target: -1, side: 0 }; 38];
@@ -459,14 +478,16 @@ pub unsafe extern "C" fn VRIK_ConfigureCyberwareRig(names: *const *const c_char,
 }
 
 /// Cyberware's second, skinned finger chain takes the controlled model rotations, keeping its authored lengths.
-unsafe fn apply_skin_fingers(buffer: *mut u8, count: i32) {
+/// `tracked`: MNT-02 (r74), the player's tracked fingers are on that side's canonical chain (the Mantis Blades' hands).
+unsafe fn apply_skin_fingers(buffer: *mut u8, count: i32, tracked: [bool; 2]) {
     if SKIN_FINGER_COUNT == 0 {
         return;
     }
     for i in 0..SKIN_FINGER_COUNT {
         let link = SKIN_FINGERS[i];
         let parent = g_VRBoneParent[link.target as usize] as i32;
-        if !cvr_gestures_owns_hand(link.side) || !valid(parent) {
+        let tracked_here = (0..2).contains(&link.side) && tracked[link.side as usize];
+        if !(cvr_gestures_owns_hand(link.side) || tracked_here) || !valid(parent) {
             continue;
         }
         let r = g_fkRot[link.source as usize];
@@ -499,6 +520,98 @@ unsafe fn apply_launcher_wrist(buffer: *mut u8) {
     }
     VRIK_ComputeFK(buffer, VRIK_FKCount());
 }
+
+/// MNT-01 (r74): where a bone of the mantis table goes in the hand's frame with its blade `extension` out (0 the game's
+/// idle length .. 1 the table's): a sliding section (blade03 to blade05) between its idle place along the blade --
+/// from the blade's hinge joint, blade02, in that joint's frame (`hinge`, the table's) -- and the table's place;
+/// every other bone, or with no hinge, the table's place.
+fn mantis_place(bone: &MantisDeploymentBone, hinge: Option<&MantisDeploymentBone>, extension: f32) -> V3 {
+    let mut place = bone.position;
+    let section = MANTIS_IDLE_SECTIONS.iter().find(|(n, _)| bone.name.get(2..) == Some(*n));
+    if let (true, Some(blade), Some((_, idle))) = (extension < 1.0, hinge, section) {
+        let sign = if bone.name.as_bytes()[0] == b'r' { -1.0f32 } else { 1.0 };
+        let along = quat_rotate_vec(&blade.rotation, &[idle[0] * sign, idle[1] * sign, idle[2] * sign]);
+        let e = clamp(extension, 0.0, 1.0);
+        for k in 0..3 {
+            let shortest = blade.position[k] + along[k];
+            place[k] = shortest + (bone.position[k] - shortest) * e;
+        }
+    }
+    place
+}
+
+/// MNT-03 (r75): the blade's two hinges turned, as rotations of the mantis table in the hand's frame. The game's rig
+/// turns the link (blade01, on the wrist) and the blade's body (blade02, at the link's end) about one axis, the link's
+/// own +Y across the forearm (l_blade02_JNT turns about +Y only; tools/vrik_tests/fixtures/mantis: the idle and the
+/// attack differ by 15 and 38 degrees about it); the link's side plates (bladeHinge03 and its four skin joints) turn
+/// with the link, the piston (bladePiston01, at the body's hinge) keeps the link's turn.
+#[derive(Clone, Copy)]
+struct HingeTurn {
+    /// The link's hinge (blade01's place) and its turn.
+    link_pivot: V3,
+    link: Q,
+    /// bladeHinge03's place: its skin joints turn about it.
+    plate_pivot: V3,
+    /// The body's hinge, where the table has it and where the turned link takes it, and the blade's own turn.
+    blade_from: V3,
+    blade_to: V3,
+    blade: Q,
+}
+fn axis_angle(axis: &V3, radians: f32) -> Q {
+    let (s, c) = (sin(radians * 0.5), cos(radians * 0.5));
+    [axis[0] * s, axis[1] * s, axis[2] * s, c]
+}
+/// MNT-03: the turn that puts one side's link at `link` and its blade at `tilt` (degrees in the hinges' plane, from the
+/// forearm's line (+Y) towards the back of the hand (+Z)). Measured on the table's own geometry, so the mirrored right
+/// arm (its joints' axes flipped) turns the same way. None when the table lacks a joint or the plane is degenerate.
+fn hinge_turn(right: bool, link: f32, tilt: f32) -> Option<HingeTurn> {
+    let prefix = if right { "r_" } else { "l_" };
+    let get = |suffix: &str| MANTIS_DEPLOYMENT.iter().find(|b| b.name.starts_with(prefix) && b.name.get(2..) == Some(suffix));
+    let (b1, b2, b5, h3) = (get("blade01_JNT")?, get("blade02_JNT")?, get("blade05_JNT")?, get("bladeHinge03_JNT")?);
+    let mut axis = quat_rotate_vec(&b1.rotation, &[0.0, 1.0, 0.0]);
+    if !(norm3(&mut axis) > 1e-6) {
+        return None;
+    }
+    let along = axis[1];
+    let mut forward = [-along * axis[0], 1.0 - along * axis[1], -along * axis[2]];
+    if !(norm3(&mut forward) > 1e-3) {
+        return None;
+    }
+    let mut up = cross3(&axis, &forward);
+    norm3(&mut up);
+    if up[2] < 0.0 {
+        up = [-up[0], -up[1], -up[2]];
+    }
+    let mut turn_axis = cross3(&forward, &up);
+    norm3(&mut turn_axis);
+    let angle = |d: &V3| atan2(dot3(d, &up), dot3(d, &forward));
+    let arm = sub3(&b2.position, &b1.position);
+    let blade = sub3(&b5.position, &b2.position);
+    let q_link = axis_angle(&turn_axis, link.to_radians() - angle(&arm));
+    let q_blade = axis_angle(&turn_axis, tilt.to_radians() - angle(&blade));
+    let blade_to = add3(&b1.position, &quat_rotate_vec(&q_link, &arm));
+    let ok = q_link.iter().chain(q_blade.iter()).chain(blade_to.iter()).all(|v| v.is_finite());
+    ok.then_some(HingeTurn { link_pivot: b1.position, link: q_link, plate_pivot: h3.position, blade_from: b2.position, blade_to, blade: q_blade })
+}
+/// MNT-03: a table bone's place (`place`, after MNT-01's slide) and rotation with the hinges turned.
+fn hinged(bone: &MantisDeploymentBone, place: V3, turn: Option<&HingeTurn>) -> (V3, Q) {
+    let Some(t) = turn else { return (place, bone.rotation) };
+    let about = |pivot: &V3, q: &Q| add3(pivot, &quat_rotate_vec(q, &sub3(&place, pivot)));
+    match bone.name.get(2..).unwrap_or("") {
+        "blade01_JNT" | "bladeHinge03_JNT" => (place, quat_mul(&t.link, &bone.rotation)),
+        "bladePiston01_JNT" => (about(&t.link_pivot, &t.link), quat_mul(&t.link, &bone.rotation)),
+        "bladeLeftRealSkinn01_JNT" | "bladeRightRealSkinn01_JNT" | "bladeLeftRealSkinn02_JNT" | "bladeRightRealSkinn02_JNT" => {
+            (about(&t.plate_pivot, &t.link), quat_mul(&t.link, &bone.rotation))
+        }
+        "blade02_JNT" | "blade03_JNT" | "blade04_JNT" | "blade05_JNT" => {
+            (add3(&t.blade_to, &quat_rotate_vec(&t.blade, &sub3(&place, &t.blade_from))), quat_mul(&t.blade, &bone.rotation))
+        }
+        _ => (place, bone.rotation),
+    }
+}
+/// MNT-04 (r75): the block's weight per side (0..1, eased) and the clock it was last eased at (cvr_settings::mantis).
+static mut BLOCK_WEIGHT: [f32; 2] = [0.0; 2];
+static mut BLOCK_CLOCK: u64 = 0;
 
 /// The mantis assembly mounted round the tracked wrist socket, its native shape kept.
 unsafe fn apply_mantis_pose(buffer: *mut u8) {
@@ -542,6 +655,124 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         }
         tracked_wrist[side] = true;
     }
+    // MNT-01 (r74): THE BLADE SLIDES OUT AS THE ARM STRAIGHTENS. Each blade's sections are where the game's idle pose
+    // has them with the elbow bent to the shortest angle, where its attack slides them furthest (the table) from the
+    // full angle on, in proportion between (cvr_settings::mantis). Off: the table's, always (as before r74).
+    // MNT-03 (r75): THE HINGES OPEN WITH IT. By the same reach the link swings from the guard's angle (folded back, the
+    // blade low and parallel to the forearm) to the reach's (forward over the hand, the blade ahead). Off: the table's.
+    // MNT-04 (r75): THE GAME'S BLOCK folds the hinges to the guard and slides the sections all the way out, eased over
+    // BLOCK_EASE_S. Off: the block changes nothing.
+    use cvr_settings::mantis as mb;
+    let (slide, hinges_on, block_slide) = (mb::reach_on(), mb::hinges_on(), mb::block_slide_on());
+    let (short_angle, full_angle) = (mb::short_angle(), mb::full_angle());
+    let (guard, out) = mb::hinge_angles();
+    let now = mb::clock_ms();
+    let dt = if BLOCK_CLOCK != 0 && now >= BLOCK_CLOCK { (now - BLOCK_CLOCK) as f32 * 0.001 } else { 0.0 };
+    BLOCK_CLOCK = now;
+    let block_target = if block_slide && mb::blocking() { 1.0 } else { 0.0 };
+    let mut extension = [1.0f32; 2];
+    let mut hinge: [Option<&MantisDeploymentBone>; 2] = [None, None];
+    let mut turns: [Option<HingeTurn>; 2] = [None, None];
+    for side in 0..2 {
+        let s = SIDES[side];
+        let upper = if side != 0 { g_VRRightUpperArmIdx } else { g_VRLeftUpperArmIdx };
+        BLOCK_WEIGHT[side] = mb::approach(BLOCK_WEIGHT[side], block_target, dt, mb::BLOCK_EASE_S);
+        if !(slide || hinges_on || block_slide) || !mounted[side] {
+            continue;
+        }
+        let angle = if valid(upper) && valid(s.forearm) && valid(s.hand) {
+            mb::elbow_angle(g_fkPos[upper as usize], g_fkPos[s.forearm as usize], g_fkPos[s.hand as usize])
+        } else {
+            None
+        };
+        // MNT-05 (r79): the real hand's distance from its calibrated shoulder, when the arm is calibrated; else the angle.
+        let (reach, share) = mb::reach_for(side, angle, short_angle, full_angle);
+        let pose = mb::blade_pose(reach, BLOCK_WEIGHT[side], slide, hinges_on, block_slide, guard, out);
+        extension[side] = pose.sections;
+        mb::note_blade(side, angle, extension[side]);
+        mb::note_share(side, share);
+        if let (Some(link), Some(tilt)) = (pose.link, pose.tilt) {
+            turns[side] = hinge_turn(side != 0, link, tilt);
+        }
+        mb::note_hinges(side, turns[side].and(pose.link), turns[side].and(pose.tilt), BLOCK_WEIGHT[side]);
+        let which = if side != 0 { "right" } else { "left" };
+        if let (Some(a), true, None) = (angle, slide, share) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[cyberware] the Mantis Blades slide with the arm's reach (MNT-01): first this session the {} blade, {:.0} percent out at an elbow angle of {:.0} degrees (the game's idle length at {:.0}, full from {:.0})\n",
+                    which,
+                    100.0 * extension[side],
+                    a,
+                    short_angle,
+                    full_angle
+                );
+            }
+            // MNT-08 (r83): the elbow's bend drives them from launch; MNT-05 (the hand's distance) is F10's, off
+            if !mb::body_reach_on() {
+                static TOLD_ELBOW: AtomicBool = AtomicBool::new(false);
+                if !TOLD_ELBOW.swap(true, Ordering::Relaxed) {
+                    cvr_host::log!(
+                        "[cyberware] the Mantis Blades go by the elbow's bend (MNT-08, r83): the {} arm's elbow at {:.0} degrees as drawn; MNT-05's reach from the hand's distance to the body is off at launch (F10 > Controls > MANTIS BLADES)\n",
+                        which,
+                        a
+                    );
+                }
+            }
+        }
+        if let (Some(a), Some(link), Some(tilt), true, None) = (angle, pose.link, pose.tilt, turns[side].is_some(), share) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[cyberware] the Mantis Blades' hinges open with the arm's reach (MNT-03): first this session the {} blade, the link at {:.0} degrees and the blade at {:.0} for an elbow angle of {:.0} (guard {:.0} and {:.0}, reach {:.0} and {:.0})\n",
+                    which,
+                    link,
+                    tilt,
+                    a,
+                    guard.0,
+                    guard.1,
+                    out.0,
+                    out.1
+                );
+            }
+        }
+        if let (Some(sh), mb::Hand::At(_, distance, arm)) = (share, mb::hand(side)) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[cyberware] the Mantis Blades follow the real hand's distance from the body (MNT-05): first this session the {} blade, {:.0} percent out with the hand {:.0} cm from its shoulder, {:.0} percent of the calibrated arm ({:.0} cm, {}), a real elbow of {:.0} deg (folded at the guard's {:.0} deg and under, all the way out from {:.0})\n",
+                    which,
+                    100.0 * reach.unwrap_or(1.0),
+                    100.0 * distance,
+                    100.0 * sh,
+                    100.0 * arm,
+                    // MNT-06 (r81): the arm saved in vrik_calibration.ini until this session calibrates one
+                    if mb::hand_arm_saved(side) { "the arm saved in vrik_calibration.ini at launch (MNT-06)" } else { "calibrated this session" },
+                    mb::real_elbow_angle(sh).unwrap_or(f32::NAN),
+                    short_angle,
+                    full_angle
+                );
+            }
+        } else if mb::body_reach_on() && matches!(mb::hand(side), mb::Hand::NotCalibrated) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[cyberware] MNT-05: no calibrated arm length yet (none saved in vrik_calibration.ini, MNT-06, and no T-pose or height this session; F10's T-pose auto-calibration measures it and saves it), so the elbow's angle drives the Mantis Blades (MNT-01) until there is one\n"
+                );
+            }
+        }
+        if BLOCK_WEIGHT[side] > 0.5 {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                cvr_host::log!(
+                    "[cyberware] the game's block with the Mantis Blades: the hinges fold to the guard and the blade slides all the way out (MNT-04; first this session, the {} blade)\n",
+                    which
+                );
+            }
+        }
+        let name = if side != 0 { "r_blade02_JNT" } else { "l_blade02_JNT" };
+        hinge[side] = MANTIS_DEPLOYMENT.iter().find(|b| b.name == name);
+    }
     for (i, pose) in MANTIS_DEPLOYMENT.iter().enumerate() {
         let bone = DEPLOYMENT_INDICES[i];
         if !valid(bone) {
@@ -553,11 +784,12 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         if !mounted[side] || !valid(parent) {
             continue;
         }
-        let mut pos = quat_rotate_vec(&mounts[side], &pose.position);
+        let (place, turned) = hinged(pose, mantis_place(pose, hinge[side], extension[side]), turns[side].as_ref());
+        let mut pos = quat_rotate_vec(&mounts[side], &place);
         for k in 0..3 {
             pos[k] = mount_origin[side][k] + pos[k] * DEPLOYMENT_SCALE[side];
         }
-        let mut rotation = quat_mul(&mounts[side], &pose.rotation);
+        let mut rotation = quat_mul(&mounts[side], &turned);
         quat_norm(&mut rotation);
         model_position(buffer, bone, &pos);
         write_local_rot(buffer, bone, &g_fkRot[parent as usize], &rotation);
@@ -672,13 +904,24 @@ pub unsafe extern "C" fn VRIK_ApplyCyberwarePose(buffer: *mut u8, tracks: *mut f
         return;
     }
     cvr_gestures_apply(buffer);
+    // MNT-02 (r74): FINGER TRACKING ON THE MANTIS BLADES' HANDS. The gloves' layer (finger tracking) poses the canonical
+    // fingers in the player's base pass only, and the skinned chain below took the canonical fingers only from the
+    // controllers' gestures: with the blades out the hands kept the game's grip. Now the tracked fingers are put on the
+    // canonical chain again here, in every pass this runs in (the same absolute pose each time), and the skinned chain
+    // takes them.
+    let mut tracked = [false; 2];
+    if g_VRCyberwareFamily == 2 {
+        for side in 0..2 {
+            tracked[side] = super::gestures::tracked_fingers_on_cyberware(buffer, side as i32);
+        }
+    }
     if g_VRCyberwareFamily == 2 {
         apply_mantis_pose(buffer);
     } else {
         VRIK_ComputeFK(buffer, VRIK_FKCount());
     }
     apply_launcher_wrist(buffer);
-    apply_skin_fingers(buffer, VRIK_FKCount());
+    apply_skin_fingers(buffer, VRIK_FKCount(), tracked);
     apply_muscles(buffer);
     if g_VRCyberwareFamily == 2 {
         VRIK_ComputeFK(buffer, VRIK_FKCount());
@@ -819,16 +1062,43 @@ pub unsafe extern "C" fn VRIK_ApplyCyberwarePose(buffer: *mut u8, tracks: *mut f
         } else if g_VRCyberwareFamily == 2 {
             let s = SIDES[side];
             let mut tip = -1;
+            let mut last = -1;
             let name = if side != 0 { "r_blade05_JNT" } else { "l_blade05_JNT" };
+            let last_name = if side != 0 { "r_blade04_JNT" } else { "l_blade04_JNT" };
             for (i, bone) in MANTIS_DEPLOYMENT.iter().enumerate() {
                 if bone.name == name {
                     tip = DEPLOYMENT_INDICES[i];
+                }
+                if bone.name == last_name {
+                    last = DEPLOYMENT_INDICES[i];
                 }
             }
             if valid(s.blade_joint) && valid(tip) {
                 output.count[side] = 2;
                 output.points[side][0] = world(s.blade_joint);
                 output.points[side][1] = world(tip);
+                // r81, for MEL-18's boxes (the melee thread's r82): past the chain's two points, which stay its count
+                // (VRCyberwareFrame is unchanged), VRCyberwarePoint gives 2, the blade's visible tip, and 3, a point
+                // MANTIS_BACK m from the hinge towards the blade's back (its flat lies between the line 0..1 and 5.6 cm
+                // that way). The mirrored right rig has the blade along -X and its back along -Z.
+                let sign = if side != 0 { -1.0f32 } else { 1.0 };
+                if valid(last) {
+                    let along = rotated(&world_rot, rotated(&g_fkRot[last as usize], v3(sign * MANTIS_TIP_PAST_BLADE04, 0.0, 0.0)));
+                    output.points[side][2] = world(last) + along;
+                }
+                let back = rotated(&world_rot, rotated(&g_fkRot[s.blade_joint as usize], v3(0.0, 0.0, sign * MANTIS_BACK)));
+                output.points[side][3] = output.points[side][0] + back;
+                if valid(last) {
+                    static TOLD: AtomicBool = AtomicBool::new(false);
+                    if !TOLD.swap(true, Ordering::Relaxed) {
+                        cvr_host::log!(
+                            "[cyberware] the Mantis Blades' visible tip and back for the hit boxes (r81, VRCyberwarePoint 2 and 3): first this session the {} blade, its tip {:.1} cm past its last joint (blade05), {:.1} cm from its hinge\n",
+                            if side != 0 { "right" } else { "left" },
+                            100.0 * length(output.points[side][2] - output.points[side][1]),
+                            100.0 * length(output.points[side][2] - output.points[side][0])
+                        );
+                    }
+                }
             }
         } else if g_VRCyberwareFamily == 1 && valid(c.knuckle) {
             output.count[side] = 2;
@@ -980,4 +1250,29 @@ pub unsafe extern "C" fn cvr_cyberware_wire_step(
 ) {
     let v = |p: *const f32| v3(*p, *p.add(1), *p.add(2));
     (*wire).step(v(anchor), v(direction), grip, dt, length, v(carry));
+}
+
+/// MNT-05 (r79): the real hand's distance (m) from its calibrated shoulder, the vector VRIK_BuildHandTarget (arm.rs)
+/// takes for the hand's target: the controller (`vr_pos`) turned into the body's frame by the head's (`hmd_rel`, a
+/// near-zero one taken as none), less the T-pose's shoulder (`shoulder_body`), before any scale or offset.
+pub fn real_hand_distance(shoulder_body: &V3, hmd_rel: &Q, vr_pos: &V3) -> f32 {
+    let mut hq = *hmd_rel;
+    if (hq[0] * hq[0] + hq[1] * hq[1] + hq[2] * hq[2] + hq[3] * hq[3]) > 1e-4 {
+        quat_norm(&mut hq);
+    } else {
+        hq = [0.0, 0.0, 0.0, 1.0];
+    }
+    let c = quat_rotate_vec(&hq, vr_pos);
+    let d = [c[0] - shoulder_body[0], c[1] - shoulder_body[1], c[2] - shoulder_body[2]];
+    sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+}
+
+/// MNT-05 (r79): pose_hook's report of a hand (side 0 left, 1 right) each frame its arm is built from the controller,
+/// with the same shoulder, head and controller as that hand's VRIK_BuildHandTarget, and the T-pose's arm for it.
+///
+/// # Safety
+/// Reads the rig's calibration globals, from the pose hook's thread.
+pub(super) unsafe fn note_real_hand(side: usize, shoulder_body: &V3, hmd_rel: &Q, vr_pos: &V3) {
+    let arm = if side != 0 { g_VRUserArmLenR } else { g_VRUserArmLenL };
+    cvr_settings::mantis::note_hand(side, real_hand_distance(shoulder_body, hmd_rel, vr_pos), arm);
 }

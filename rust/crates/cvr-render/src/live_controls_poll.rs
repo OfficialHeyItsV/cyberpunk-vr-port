@@ -396,9 +396,7 @@ fn poll_vrik_recenter_request() {
             (r.request_recenter)();
             // THE SAME SIGNAL MARKS THE LOAD for the overlay's pacing guard.
             cvr_overlay_arm_load_guard(c"save load".as_ptr());
-            log(&format!(
-                "VRIK recenter request (save load) -> recentering. counter={counter}\n"
-            ));
+            cvr_host::vlog_to!(log, "VRIK recenter request (save load) -> recentering. counter={counter}\n"); // LOG-02 (r101)
         }
     }
 }

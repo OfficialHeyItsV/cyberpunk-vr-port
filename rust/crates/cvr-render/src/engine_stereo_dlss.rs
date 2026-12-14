@@ -1698,6 +1698,18 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
         || input.width % 2 != 0
         || out.width % 2 != 0
     {
+        // FOV-03 (r91): said once, in the normal log: without the split there is no foveated DLSS, and this went unsaid
+        // for two builds (an odd render width with DLSS Dynamic).
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            log!(
+                "[engine-stereo-dlss] not split per eye: input {}x{}, output {}x{} (each needs an even width of at least 2); foveated DLSS is off while this lasts (FOV-03)\n",
+                if have_in { input.width } else { 0 },
+                if have_in { input.height } else { 0 },
+                if have_out { out.width } else { 0 },
+                if have_out { out.height } else { 0 }
+            );
+        }
         debug()[4] += 1;
         return false;
     }

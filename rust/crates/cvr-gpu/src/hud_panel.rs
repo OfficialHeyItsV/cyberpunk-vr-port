@@ -24,11 +24,20 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory4, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
-pub const CHANNELS: usize = 6;
+// HUD-02: seven channels, the ammo counter's the seventh (it was 6).
+// HUD-05 and HUD-03 (r60): nine: 7 the phone's, 8 the watch's (it was 7).
+pub const CHANNELS: usize = 9;
 /// The canvas's mips: a panel drawn smaller than its canvas (the projected map, 3 to 4 times) reads through them.
 const CANVAS_MIPS: u16 = 4;
 /// cvr::hud::Channel::VehicleMinimap.
 pub const VEHICLE_MINIMAP: u32 = 5;
+/// HUD-02: the ammo counter, on the right wrist or by the gun (our fork's Channel::Ammo).
+pub const AMMO: u32 = 6;
+/// HUD-05: the phone's screens and the game's car and radio lists, in the right hand (our fork's Channel::Phone).
+pub const PHONE: u32 = 7;
+/// HUD-03: the watch, the minimap, quest tracker, wanted stars and the D-pad's buttons above the left hand (our
+/// fork's Channel::Watch).
+pub const WATCH: u32 = 8;
 /// cvr::hud::MaxSprites: the sprites one channel's snapshot takes.
 pub const MAX_SPRITES: usize = 64;
 const STAGE_HUD_SPRITES: u32 = 7;
@@ -131,6 +140,8 @@ struct Snapshot {
     windshield_map: bool,
     windshield_split: f32,
     hud_rect: [f32; 4],
+    /// HUD-03: a clip per sprite (x, y, width, height on the canvas; none or no area: all of it), publish_clipped's.
+    clips: Vec<[f32; 4]>,
 }
 // SAFETY: the leases are the C++ half's shared pointers, released once from any thread.
 unsafe impl Send for Snapshot {}
@@ -655,6 +666,43 @@ pub unsafe extern "C" fn cvr_hud_panel_publish(view: *const SnapshotView, channe
             windshield_map: v.windshield_map,
             windshield_split: v.windshield_split,
             hud_rect: v.hud_rect,
+            clips: Vec::new(),
+        })
+    });
+    let previous = {
+        let mut s = p.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        core::mem::replace(&mut *s, value)
+    };
+    drop(previous);
+}
+
+/// HUD-03: cvr_hud_panel_publish with a clip for each sprite, in the sprites' order (the watch's buttons column: the
+/// buttons' window drawn once per button, each copy clipped to its button).
+///
+/// # Safety
+/// As cvr_hud_panel_publish.
+pub unsafe fn publish_clipped(view: *const SnapshotView, clips: &[[f32; 4]], channel: u32) {
+    let Some(p) = pipeline(channel) else { return };
+    // SAFETY: as the caller vouches.
+    let value = unsafe { view.as_ref() }.map(|v| {
+        Arc::new(Snapshot {
+            width: v.width,
+            height: v.height,
+            stamp: v.stamp,
+            generation: v.generation,
+            masked: v.masked,
+            loot_visible: v.loot_visible,
+            empty_content: v.empty_content,
+            sprites: if v.sprites.is_null() {
+                Vec::new()
+            } else {
+                // SAFETY: as the caller vouches.
+                unsafe { core::slice::from_raw_parts(v.sprites, v.count) }.to_vec()
+            },
+            windshield_map: v.windshield_map,
+            windshield_split: v.windshield_split,
+            hud_rect: v.hud_rect,
+            clips: clips.to_vec(),
         })
     });
     let previous = {
@@ -868,12 +916,12 @@ pub unsafe extern "C" fn cvr_hud_panel_capture(
             let sprites = scope(STAGE_HUD_SPRITES);
             transition(&cmd, &raw, psr, rt, 0);
             cmd.ClearRenderTargetView(rtv.GetCPUDescriptorHandleForHeapStart(), &[0.0; 4], None);
-            for sprite in &source.sprites {
+            for (i, sprite) in source.sprites.iter().enumerate() {
                 // Native separate-window textures rest in PIXEL|NON_PIXEL_SHADER_RESOURCE. Sampling needs no
                 // transition and leaves the game's resource-state tracker intact.
                 let resource = ID3D12Resource::from_raw_borrowed(&sprite.resource);
                 ok &= resource.is_some_and(|src| {
-                    slot.blit.record_overlay(
+                    slot.blit.record_overlay_clipped(
                         &cmd,
                         src,
                         &raw,
@@ -886,6 +934,7 @@ pub unsafe extern "C" fn cvr_hud_panel_capture(
                         0,
                         0,
                         0.0,
+                        source.clips.get(i).copied(), // HUD-03
                     )
                 });
             }

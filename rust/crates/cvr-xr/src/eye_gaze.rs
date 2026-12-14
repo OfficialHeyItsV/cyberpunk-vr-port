@@ -659,6 +659,42 @@ fn sample_openxr_at(session: u64, view_space: u64, display_time: i64, sync_ok: b
     st.publish(sample_valid, duplicate_sample);
 }
 
+/// SCN-01g (r93, ours, on this module's gaze space): the gaze direction in VIEW located at `time`, the cycle's target
+/// (the instant the game builds its frame for, which its head and camera are located at), for our gaze readers -- the
+/// scanner, the clean HUD, the rings, VRS follow -- as our own eye gaze located it before 0.2.7. The sample above, at
+/// the display time, stays the one 0.2.7's foveation reads. None without the extension, the space, a view space or a
+/// time, while a test gaze is injected, or when the runtime does not give a tracked orientation there.
+pub fn locate_view_dir_at(view_space: u64, time: i64) -> Option<[f32; 3]> {
+    if TEST_MODE.load(Ordering::Relaxed) != 0 || view_space == 0 || time <= 0 {
+        return None;
+    }
+    let st = lock_state();
+    if !st.extension_enabled || st.gaze_space == 0 {
+        return None;
+    }
+    // SAFETY: a zeroed out-structure with its type set; the gaze space stays live while the state's lock is held
+    // (on_session_destroying takes it before destroying the space), the view space is the session's.
+    let (res, loc) = unsafe {
+        let mut loc: xr::SpaceLocation = core::mem::zeroed();
+        loc.ty = xr::StructureType::SPACE_LOCATION;
+        let res = xrLocateSpace(xr::Space::from_raw(st.gaze_space), xr::Space::from_raw(view_space), xr::Time::from_nanos(time), &mut loc);
+        (res, loc)
+    };
+    drop(st);
+    let need = xr::SpaceLocationFlags::ORIENTATION_VALID | xr::SpaceLocationFlags::ORIENTATION_TRACKED;
+    if res.into_raw() < 0 || (loc.location_flags & need) != need {
+        return None;
+    }
+    let q = loc.pose.orientation;
+    let len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    if !len_sq.is_finite() || len_sq <= 1e-6 {
+        return None;
+    }
+    let inv = 1.0 / len_sq.sqrt();
+    let fwd = rotate_vector(Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }, Vec3 { x: 0.0, y: 0.0, z: -1.0 });
+    normalize_dir([fwd.x, fwd.y, fwd.z])
+}
+
 /// Reads the latest published OpenXR eye-gaze snapshot.
 pub fn snapshot() -> XrGazeSnapshot {
     let guard = SNAPSHOT_LOCK.lock();

@@ -325,6 +325,64 @@ pub extern "C" fn cvr_hud_layout_count() -> usize {
     COUNT
 }
 
+// ---- HUD-02: where the ammo counter goes, and HUD-01: the clean HUD (F10 > HUD), kept here as haptic_route keeps
+// r34's gain: parsed by live_controls.rs, shown and written back by cvr-render's live_controls_ui.rs, read by the HUD
+// natives and the quads.
+use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+/// HUD-02: the ammo counter on the back of the right wrist, on the skin (ini xr_hud_ammo_wrist, new; on by default).
+static AMMO_WRIST: AtomicI32 = AtomicI32::new(1);
+/// HUD-02: with the wrist off, our old counter by the gun, shown down the sights (ini xr_hud_ammo_gun, our old key and
+/// default, 1); 0 with the wrist off leaves the counter in the HUD.
+static AMMO_GUN: AtomicI32 = AtomicI32::new(1);
+/// HUD-02: the counter by the gun shows within this angle of the barrel's line, degrees (ini xr_hud_ammo_sight_deg, our
+/// old key and default, 15; 5..45).
+static AMMO_SIGHT_DEG: AtomicI32 = AtomicI32::new(15);
+pub fn ammo_wrist() -> i32 {
+    AMMO_WRIST.load(Relaxed)
+}
+pub fn set_ammo_wrist(value: i32) {
+    AMMO_WRIST.store((value != 0) as i32, Relaxed);
+}
+pub fn ammo_gun() -> i32 {
+    AMMO_GUN.load(Relaxed)
+}
+pub fn set_ammo_gun(value: i32) {
+    AMMO_GUN.store((value != 0) as i32, Relaxed);
+}
+pub fn ammo_sight_deg() -> i32 {
+    AMMO_SIGHT_DEG.load(Relaxed)
+}
+pub fn set_ammo_sight_deg(value: i32) {
+    AMMO_SIGHT_DEG.store(value.clamp(5, 45), Relaxed);
+}
+/// HUD-02: the ammo counter's place: 0 in the HUD, 1 on the right wrist, 2 by the gun.
+pub fn ammo_place() -> i32 {
+    if ammo_wrist() != 0 {
+        1
+    } else if ammo_gun() != 0 {
+        2
+    } else {
+        0
+    }
+}
+static HUD_CLEAN: AtomicI32 = AtomicI32::new(0);
+pub fn hud_clean() -> i32 {
+    HUD_CLEAN.load(Relaxed)
+}
+pub fn set_hud_clean(value: i32) {
+    HUD_CLEAN.store((value != 0) as i32, Relaxed);
+}
+/// HUD-05: the phone's own screens (its contacts and messages) and the game's car and radio lists in the right hand
+/// while the clean HUD is on (ini xr_hud_phone_hand, our old key and default, 1); 0 leaves the phone where the game
+/// shows it, in the HUD. Calls keep their usual projection either way.
+static PHONE_HAND: AtomicI32 = AtomicI32::new(1);
+pub fn phone_hand() -> i32 {
+    PHONE_HAND.load(Relaxed)
+}
+pub fn set_phone_hand(value: i32) {
+    PHONE_HAND.store((value != 0) as i32, Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

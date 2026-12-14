@@ -101,7 +101,7 @@ const SHADERS: &[Shader] = &[
     Shader { entry: "color_blit::dot_vs", out: "color_blit_dot_vs", bindings: &[(0, Reg::B(0))] },
     Shader { entry: "color_blit::dot_ps", out: "color_blit_dot_ps", bindings: &[(0, Reg::B(0))] },
     // foveated_gpu.rs: b0 the constants, t0-t4 Color, Depth, Motion, Center, Peripheral, u0-u3 ColorOut, DepthOut,
-    // MotionOut, Output, s0 linear clamp
+    // MotionOut, Output, s0 linear clamp, t5-t6 Ring0, Ring1 (FOV-01 part b's rings)
     Shader {
         entry: "foveated::prepare",
         out: "foveated_prepare_cs",
@@ -119,7 +119,7 @@ const SHADERS: &[Shader] = &[
     Shader {
         entry: "foveated::composite",
         out: "foveated_composite_cs",
-        bindings: &[(0, Reg::B(0)), (4, Reg::T(3)), (5, Reg::T(4)), (9, Reg::U(3)), (10, Reg::S(0))],
+        bindings: &[(0, Reg::B(0)), (4, Reg::T(3)), (5, Reg::T(4)), (9, Reg::U(3)), (10, Reg::S(0)), (11, Reg::T(5)), (12, Reg::T(6))],
     },
     // stereo_depth.rs: b0 the parameters, t0 the source depth, t1 B's motion vectors (a midpoint's), u0 the output
     Shader { entry: "stereo_depth::main", out: "stereo_depth_cs", bindings: &[(0, Reg::B(0)), (1, Reg::T(0)), (2, Reg::T(1)), (3, Reg::U(0))] },

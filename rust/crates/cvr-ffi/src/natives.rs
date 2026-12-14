@@ -257,6 +257,7 @@ extern "C" {
     fn VRTwoHandStatus(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn SetVRWeaponClass(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRHapticEvent(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
+    fn SetVRHapticPulse(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn GetVRCarryNear(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn GetVRCarryReach(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRRestFingerCaptureRight(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
@@ -386,6 +387,7 @@ extern "C" {
     fn VRBladeFindPuppetJoint(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRVehicleHandWorld(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRVehicleHandClaim(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
+    fn VRHandClaim(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRVehicleHandBusy(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRHairDangles(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
     fn VRHairPoints(context: *mut c_void, frame: *mut StackFrame, out: *mut c_void, a4: i64);
@@ -774,6 +776,7 @@ static NATIVES: &[Native] = &[
     now(c"VRTwoHandStatus", VRTwoHandStatus, Some(c"Int32"), &[]),
     now(c"SetVRWeaponClass", SetVRWeaponClass, None, &[p(c"Int32", c"cls")]),
     now(c"VRHapticEvent", VRHapticEvent, None, &[p(c"Int32", c"kind"), p(c"Int32", c"hands")]),
+    now(c"SetVRHapticPulse", SetVRHapticPulse, None, &[p(c"Int32", c"hand"), p(c"Float", c"amplitude"), p(c"Int32", c"durationMs")]),
     now(c"GetVRCarryNear", GetVRCarryNear, Some(c"Int32"), &[]),
     now(c"GetVRCarryReach", GetVRCarryReach, Some(c"Float"), &[]),
     now(c"VRRestFingerCaptureRight", VRRestFingerCaptureRight, Some(c"Int32"), &[]),
@@ -908,6 +911,7 @@ static NATIVES: &[Native] = &[
     // main's hands in a car (VehicleHands.cpp)
     now(c"VRVehicleHandWorld", VRVehicleHandWorld, Some(c"Vector4"), &[p(c"Int32", c"side")]),
     now(c"VRVehicleHandClaim", VRVehicleHandClaim, None, &[p(c"Int32", c"side"), p(c"Bool", c"on")]),
+    now(c"VRHandClaim", VRHandClaim, None, &[p(c"Int32", c"side"), p(c"Bool", c"on")]),
     now(c"VRVehicleHandBusy", VRVehicleHandBusy, Some(c"Bool"), &[p(c"Int32", c"side")]),
     // main's hair the hands move (HairDangle.cpp) and the grip on a living person (NpcArmGrip.cpp)
     later(c"VRHairDangles", VRHairDangles, Some(c"String"), &[p(c"handle:entEntity", c"entity")]),
@@ -1112,6 +1116,9 @@ static NATIVES: &[Native] = &[
     now(c"VRVrcamSettled", crate::mechanics::VRVrcamSettled, Some(c"Bool"), &[]),
     now(c"VRStereoOverlayOpen", crate::mechanics::VRStereoOverlayOpen, Some(c"Bool"), &[]),
     now(c"VRMenuModOpen", crate::mechanics::VRMenuModOpen, None, &[p(c"Bool", c"open")]),
+    // CMP-01..04 (r105): the hand's pointer on computer screens, for a script (found by name: Reflection.GetGlobalFunction).
+    now(c"VRComputerPointer", crate::mechanics::VRComputerPointer, Some(c"Bool"), &[p(c"Bool", c"on")]),
+    now(c"VRComputerScreenKeep", crate::mechanics::VRComputerScreenKeep, Some(c"Bool"), &[p(c"Bool", c"on")]),
     now(c"VRReachMark", crate::mechanics::VRReachMark, None, &[p(c"Int32", c"hand"), p(c"Vector4", c"pos"), p(c"Float", c"radius"), p(c"Float", c"lift"), p(c"Int32", c"kind"), p(c"Bool", c"ready"), p(c"Vector4", c"from")]),
     now(c"VRReachPin", crate::mechanics::VRReachPin, None, &[p(c"Int32", c"hand"), p(c"Vector4", c"pos"), p(c"Float", c"radius"), p(c"Float", c"lift"), p(c"Int32", c"kind"), p(c"Bool", c"ready"), p(c"Vector4", c"from")]),
     now(c"VRReachHold", crate::mechanics::VRReachHold, None, &[p(c"Vector4", c"point"), p(c"Float", c"seconds")]),

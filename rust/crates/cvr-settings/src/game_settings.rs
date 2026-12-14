@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::os::windows::ffi::OsStringExt;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, GENERIC_WRITE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CopyFileW, CreateFileW, DeleteFileW, FlushFileBuffers, MoveFileExW, WriteFile, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH,
+    CopyFileW, CreateFileW, DeleteFileW, FlushFileBuffers, MoveFileExW, WriteFile, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, MOVEFILE_COPY_ALLOWED,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -164,7 +164,10 @@ fn write_atomically(player: &[u16], bytes: &[u8], suffix: &[u16], backup: Option
                 }
             }
             if error.is_empty() {
-                if MoveFileExW(temporary.as_ptr(), player_z.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0 {
+                // r59 SET-01: COPY_ALLOWED, as Mod Organizer's profile settings (LocalSettings) put the player's file on
+                // another drive than the temporary beside its path: the move failed there with error 17.
+                let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED;
+                if MoveFileExW(temporary.as_ptr(), player_z.as_ptr(), flags) != 0 {
                     ok = true;
                 } else {
                     error = win_error("Cannot install settings");

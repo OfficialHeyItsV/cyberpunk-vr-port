@@ -4,14 +4,18 @@
 //! src/Core/ScriptCompiler.cpp), and the launcher's DEBUG gate over the diagnostic flags (`debug_gate`,
 //! src/Utils/DebugGate.cpp), and the probe's internal-command flag the D3D12 hooks honour (`probe`,
 //! include/Render/RenderProbeScope.hpp).
-/// The release this build is (the package's version; Cargo's own stays three-part semver).
-pub const RELEASE: &str = "0.2.8.5";
+/// The release this build is (the package's version; Cargo's own stays three-part semver). r90: a tag GitHub does not
+/// have, so the updater takes this build for a development one and never offers to replace it with a release.
+/// r102: the port's 0.2.8.5 with our patch on top.
+pub const RELEASE: &str = "0.2.8.5-r102";
 
+pub mod consume;
 pub mod debug_gate;
 pub mod fast;
 pub mod guard;
 pub mod hitch;
 pub mod log;
+pub mod pace;
 pub mod paths;
 pub mod probe;
 pub mod rifle_elbow;

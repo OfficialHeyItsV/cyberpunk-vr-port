@@ -5,7 +5,7 @@ pub(super) enum Row {
     Slider { key: &'static str, label: &'static str, lo: f32, hi: f32, int: bool },
     Check { key: &'static str, label: &'static str },
 }
-pub(super) static ROWS: [Row; 108] = [
+pub(super) static ROWS: [Row; 112] = [
     Row::Group("RENDERING  (the plane and the tint live in the asset now -- nothing here writes them)"),
     Row::Check { key: "glitch_hook", label: "suppress StartGlitching (needs a mod reload)" },
     Row::Slider { key: "fix_window", label: "backstop: freeze after N s armed if the transition is missed", lo: 0.0, hi: 4.0, int: false },
@@ -77,6 +77,11 @@ pub(super) static ROWS: [Row; 108] = [
     Row::Slider { key: "track_cr", label: "spent part red", lo: 0.0, hi: 3.0, int: false },
     Row::Slider { key: "track_cg", label: "spent part green", lo: 0.0, hi: 3.0, int: false },
     Row::Slider { key: "track_cb", label: "spent part blue", lo: 0.0, hi: 3.0, int: false },
+    // HUD-04: the stamina bar's group (our WristHud init.lua SPEC, in its place there).
+    Row::Group("STAMINA BAR  (under the health bar, in its colours)"),
+    Row::Slider { key: "stam_h", label: "thickness", lo: 1.0, hi: 30.0, int: false },
+    Row::Slider { key: "stam_y", label: "up / down", lo: -200.0, hi: 300.0, int: false },
+    Row::Slider { key: "stam_alpha", label: "opacity", lo: 0.0, hi: 1.0, int: false },
     Row::Group("OVERSHIELD  (the gold overfill: health above the maximum, as the HUD shows it)"),
     Row::Slider { key: "over_alpha", label: "opacity", lo: 0.0, hi: 1.0, int: false },
     Row::Slider { key: "over_h", label: "thickness (0 = as the bar)", lo: 0.0, hi: 40.0, int: false },

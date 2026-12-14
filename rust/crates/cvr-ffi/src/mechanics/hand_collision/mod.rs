@@ -64,6 +64,46 @@ pub(super) fn mul(a: &V3, k: f32) -> V3 {
 pub(super) fn dot(a: &V3, b: &V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// MEL-18 (r80): the turn that takes +Y onto the unit direction `d` (x y z w); None for a direction that is not one.
+pub(super) fn turn_from_y(d: &V3) -> Option<Q> {
+    if !d.iter().all(|v| v.is_finite()) || (len(d) - 1.0).abs() > 0.01 {
+        return None;
+    }
+    // y x d = (d.z, 0, -d.x), and 1 + y.d; straight down: half a turn about X
+    let w = 1.0 + d[1];
+    if w < 1e-5 {
+        return Some([1.0, 0.0, 0.0, 0.0]);
+    }
+    let q = [d[2], 0.0, -d[0], w];
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    Some([q[0] / n, q[1] / n, q[2] / n, q[3] / n])
+}
+/// MEL-24 (r82): the turn that takes +Y onto the unit `y` and +Z onto the unit `z` square to it (x y z w); None when
+/// they are not that.
+pub(super) fn turn_from_yz(y: &V3, z: &V3) -> Option<Q> {
+    if !(y.iter().chain(z.iter()).all(|v| v.is_finite()) && (len(y) - 1.0).abs() <= 0.01 && (len(z) - 1.0).abs() <= 0.01 && dot(y, z).abs() <= 0.01) {
+        return None;
+    }
+    let x = [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]];
+    // the matrix's columns x, y, z
+    let (m00, m11, m22) = (x[0], y[1], z[2]);
+    let trace = m00 + m11 + m22;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, 0.25 * s]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [(y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s, (z[0] - x[2]) / s]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [(z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s, (x[1] - y[0]) / s]
+    };
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    (n.is_finite() && n > 0.5).then(|| [q[0] / n, q[1] / n, q[2] / n, q[3] / n])
+}
 pub(super) fn len2(a: &V3) -> f32 {
     dot(a, a)
 }
@@ -288,6 +328,12 @@ struct State {
     carry: carry::Carry,
     hair: hair::Hair,
     view: view::View,
+    /// MEL-18 (r80): each forearm's Mantis blade boxes sent (to take back), and said in the log
+    implant_sent: [bool; 2],
+    implant_said: [bool; 2],
+    /// MEL-21 (r82): each blade's boxes' length as last laid (m; 0 none), and the latches told
+    implant_kept: [f32; 2],
+    implant_latch_told: u32,
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread, where the mechanics tick.
 unsafe impl Send for State {}
@@ -344,6 +390,10 @@ impl State {
             carry: carry::Carry::new(),
             hair: hair::Hair::default(),
             view: view::View::default(),
+            implant_sent: [false; 2],
+            implant_said: [false; 2],
+            implant_kept: [0.0; 2],
+            implant_latch_told: 0,
         }
     }
     /// sayOnce: a first in the log, once a session.
@@ -631,6 +681,10 @@ impl State {
     /// are in the gun's frame (origin at the grip, +Y along the barrel, +Z up); the gun's frame is measured in the hand
     /// bone's, a hand still enough that the bone and the entity, read at different moments, agree.
     fn weapon_body(&mut self, holder: Option<i32>) {
+        // MEL-18 (r80): the Mantis Blades: a blade's boxes on each forearm's hand, in place of the held weapon's
+        if self.implant_body() {
+            return;
+        }
         let w = self.held_weapon();
         let hand = holder.and_then(|h| data::data().hand[h as usize]);
         let (Some(holder), Some(hand), false) = (holder, hand, w.is_null()) else {
@@ -716,6 +770,117 @@ impl State {
             self.wb.sent_at = now;
         }
     }
+    /// MEL-18 (r80): THE MANTIS BLADES' BODIES. Each forearm's blade as weapon_combat last drew it (melee_collide's
+    /// implant_line: its hinge, its tip, in the world) is a line of boxes on that hand's PhysX body, from the hinge to the
+    /// tip (melee_collide::implant_boxes), measured in the hand bone's frame and sent every frame, for the blade slides and
+    /// turns with the arm (MNT-01, MNT-03, MNT-04). True while a blade is given; the held weapon's own boxes give way.
+    fn implant_body(&mut self) -> bool {
+        let lines = [super::melee_collide::implant_line(0), super::melee_collide::implant_line(1)];
+        if lines.iter().all(Option::is_none) {
+            self.implant_kept = [0.0; 2];
+            for side in 0..2 {
+                if std::mem::replace(&mut self.implant_sent[side], false) {
+                    // SAFETY: the physics hands' script-side staging.
+                    unsafe { cvr_rig::vrik::physhands::api::set_weapon(side, 0, None) };
+                }
+            }
+            return false;
+        }
+        if self.wb.side >= 0 {
+            self.weapon_body_clear();
+        }
+        self.wb.key = None;
+        let Some(f) = self.frame() else { return true };
+        // MEL-24 (r82): the boxes this much bigger than the blade on every side (F10)
+        let pad = cvr_settings::melee_force::mantis_pad();
+        for side in 0..2 {
+            let kept = self.implant_kept[side];
+            let sent = (|| {
+                let line = lines[side]?;
+                let hand = data::data().hand[side]?;
+                let (hp, hq) = self.bone(data::data().caps[hand].index)?;
+                let iq = conj(&hq);
+                let a = qrot(&iq, &sub(&f.to_model(&line.base), &hp));
+                let b = qrot(&iq, &sub(&f.to_model(&line.tip), &hp));
+                let d = sub(&b, &a);
+                // MEL-24 (r82): with the blade's back, its boxes are the blade as measured, laid along its line (hinge
+                // through blade05) with +Z towards its back, to the tip; without it, on the line to the tip as in r80
+                let laid_on = line.back.and_then(|k| {
+                    let y = qrot(&iq, &qrot(&f.i, &line.along));
+                    let z = qrot(&iq, &qrot(&f.i, &k));
+                    let z = sub(&z, &mul(&y, dot(&z, &y)));
+                    let z = mul(&z, 1.0 / len(&z));
+                    Some((turn_from_yz(&y, &z)?, dot(&d, &y)))
+                });
+                let (q, reach) = match laid_on {
+                    Some((q, reach)) => (Some(q), reach),
+                    None => (None, len(&d)),
+                };
+                // a blade on this forearm: its hinge within 40 cm of the hand bone, 5 cm to 1.5 m long
+                if !(reach.is_finite() && (0.05..=1.5).contains(&reach)) || !(len2(&a) <= 0.16) {
+                    return None;
+                }
+                let measured = q.is_some();
+                let q = match q {
+                    Some(q) => q,
+                    None => turn_from_y(&mul(&d, 1.0 / reach))?,
+                };
+                // whole centimetres: the boxes' size changes no more often than that as the blade slides. MEL-21 (r82): by
+                // 2 cm or more, and never shorter while the blade touches a body -- held at a corpse, the hand bent the
+                // drawn elbow, the blade slid in off the body, the hand sprang on into it, and so on every frame
+                let touching = cvr_settings::melee_force::corpse_steady_on() && cvr_rig::vrik::physhands::melee::touched(side, 300).is_some();
+                let laid = if cvr_settings::melee_force::corpse_steady_on() {
+                    cvr_settings::melee_force::blade_box_reach(kept, reach, touching)
+                } else {
+                    (reach * 100.0).round() / 100.0
+                };
+                let parts = if measured {
+                    cvr_settings::melee_force::mantis_boxes(laid, pad)
+                } else {
+                    super::melee_collide::implant_boxes_w(laid, 0.012 + pad)
+                };
+                if parts.is_empty() {
+                    return None;
+                }
+                for (i, p) in parts.iter().enumerate() {
+                    // SAFETY: the physics hands' script-side staging.
+                    unsafe { cvr_rig::vrik::physhands::api::set_weapon_part(side, i, &[p[0], p[2], p[4]], &[p[1], p[3], p[5]]) };
+                }
+                // SAFETY: as above; the frame as VRPhysHandWeapon passes it (turn x y z w, then the place).
+                unsafe { cvr_rig::vrik::physhands::api::set_weapon(side, parts.len() as i32, Some(&[q[0], q[1], q[2], q[3], a[0], a[1], a[2]])) };
+                Some((parts.len(), reach, laid))
+            })();
+            match sent {
+                Some((n, reach, laid)) => {
+                    self.implant_sent[side] = true;
+                    if laid > reach + 0.02 && kept <= reach + 0.02 {
+                        self.implant_latch_told += 1;
+                        if self.implant_latch_told <= 10 {
+                            log!(
+                                "[HandColl] the {} Mantis blade slid in to {reach:.2} m while it touches a body: its boxes kept at {laid:.2} m until it is off (MEL-21)\n",
+                                if side == 1 { "right" } else { "left" }
+                            );
+                        }
+                    }
+                    self.implant_kept[side] = laid;
+                    if !std::mem::replace(&mut self.implant_said[side], true) {
+                        log!(
+                            "[HandColl] the {} Mantis blade is {n} boxes on that hand, {reach:.2} m from its hinge to its tip (MEL-18)\n",
+                            if side == 1 { "right" } else { "left" }
+                        );
+                    }
+                }
+                None => {
+                    self.implant_kept[side] = 0.0;
+                    if std::mem::replace(&mut self.implant_sent[side], false) {
+                        // SAFETY: the physics hands' script-side staging.
+                        unsafe { cvr_rig::vrik::physhands::api::set_weapon(side, 0, None) };
+                    }
+                }
+            }
+        }
+        true
+    }
     /// Old player templates may still contain the previous kinematic push capsules: kept disabled, the dynamic PhysX
     /// hand owns every contact.
     fn disable_template_hands(&mut self) {
@@ -773,7 +938,7 @@ impl State {
         if self.self_pad != Some(pad) {
             self.self_pad = Some(pad);
             let show = |s: &Option<String>| s.clone().unwrap_or_else(|| "nil".into());
-            log!("[HandColl] V's own body padded {:.1} cm (outer {}, inner {})\n", pad * 100.0, show(&outer), show(&inner));
+            cvr_host::vlog!("[HandColl] V's own body padded {:.1} cm (outer {}, inner {})\n", pad * 100.0, show(&outer), show(&inner));
         }
     }
     /// bodyCapsulesForVehicle(): the body's capsule components (VRPortBody_*, from the archive) kept off: their physics
@@ -919,6 +1084,10 @@ pub(in crate::mechanics) fn weapon_parts(w: &Handle) -> Option<(Vec<[f32; 6]>, S
                 }
             }
         }
+    }
+    // MEL-02 (r71): a melee weapon whose mesh family has no boxes gets a line of them to its end (melee_collide.rs)
+    if family.is_none() && cvr_settings::melee_force::collide_on() {
+        return super::melee_collide::melee_boxes(w);
     }
     let family = family?;
     let shapes = &d.shapes[&family];
@@ -1089,13 +1258,18 @@ pub(in crate::mechanics) fn tick(dt: f32) {
             has_w
         );
     }
-    // People, on foot, with empty hands or a gun.
+    // People, on foot, with empty hands or a gun -- and, MEL-11 (r76), with a melee weapon while its boxes are asked to
+    // meet them (melee_collide.rs): left out, the weapon had no body to stop on.
     s.people.n = 0;
     let mut npc_on = world_on;
+    s.people.corpses = false;
     if npc_on && holder.is_some() {
         let w = s.last_w.lock();
         if !w.is_null() {
-            npc_on = s.weapon_ranged(&w);
+            let ranged = s.weapon_ranged(&w);
+            npc_on = ranged || super::melee_collide::people_wanted();
+            // MEL-17 (r78): with a melee weapon's people, the dead bodies near too -- none while a hand carries anything
+            s.people.corpses = npc_on && !ranged && cvr_settings::melee_force::corpses_on() && s.carry.hold.iter().all(|h| h.is_none());
         }
     }
     s.pf("reading");
@@ -1210,4 +1384,35 @@ pub(in crate::mechanics) fn shutdown() {
 pub(in crate::mechanics) fn holding(side: usize) -> bool {
     let g = STATE.lock().unwrap_or_else(|p| p.into_inner());
     side < 2 && g.as_ref().is_some_and(|s| s.carry.hold[side].is_some())
+}
+
+/// MEL-25 (r82): a person's capsule as the physics hands name it (people.rs's owner: their id * 32 + the capsule's
+/// place - 1) as that person (their entity), the part it belongs to (npc_grip's: 0 the left arm, 1 the right arm, 2 the
+/// left leg, 3 the right leg, 4 the head, 5 the chest) and a point of that part (the world's): its joint. None for a
+/// dead body, a person no longer listed or a capsule of no part.
+pub(in crate::mechanics) fn person_part(owner: i32) -> Option<(Handle, usize, V3)> {
+    if owner <= 0 {
+        return None;
+    }
+    let (uid, place) = (owner / 32, (owner % 32 + 1) as usize);
+    let g = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    let s = g.as_ref()?;
+    let rec = s.people.recs.values().find(|r| {
+        let r = r.borrow();
+        r.uid == uid && !r.dead
+    })?;
+    let r = rec.borrow();
+    let part = usize::try_from(r.kinds.get(place).copied().flatten()?).ok().filter(|k| *k < 6)?;
+    let segment = r.segments.get(place).copied().flatten().and_then(|v| usize::try_from(v).ok()).unwrap_or(1).min(2);
+    // 1 Head, 2 Chest, 4 5 the arms, 6 7 the forearms, 8 9 the hands, 10 11 the knees (1-based slots)
+    let slot = match part {
+        0 => [4, 6, 8][segment],
+        1 => [5, 7, 9][segment],
+        2 => 10,
+        3 => 11,
+        4 => 1,
+        _ => 2,
+    };
+    let p = r.at[slot - 1]?;
+    Some((r.e.clone(), part, p))
 }

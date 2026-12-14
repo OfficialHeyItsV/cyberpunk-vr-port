@@ -603,11 +603,15 @@ fn load_line(line: *const c_char, l: &mut Loaded, version: &mut i32, camera_vers
             l.camera[i] = val;
         }
     }
+    // MNT-06 (r81): the saved arms also go to the Mantis Blades' reach (MNT-05, cvr_settings::mantis, side 0 left, 1
+    // right), which uses them until a T-pose or a height this session gives the rig its own; nothing else changes here.
     if is("userArmLenR") && (0.45..=0.95).contains(&val) {
         SHARED.user_arm_len_r.store(val);
+        cvr_settings::mantis::set_saved_arm(1, val);
     }
     if is("userArmLenL") && (0.45..=0.95).contains(&val) {
         SHARED.user_arm_len_l.store(val);
+        cvr_settings::mantis::set_saved_arm(0, val);
     }
     if is("userEyeHeight") && val > 0.0 && val <= 2.2 {
         SHARED.user_eye_height.store(val);

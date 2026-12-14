@@ -31,6 +31,18 @@ const WINDOW: f64 = 0.09;
 const MIN_SPAN: f64 = 0.04;
 const TELEPORT: f64 = 0.30;
 const EQUIP_MUTE: f64 = 0.8;
+const JUMP_MIN: f64 = 0.45;
+const JUMP_SPEED: f64 = 30.0;
+const POINT_JUMP_MIN: f64 = 1.2;
+const POINT_JUMP_SPEED: f64 = 60.0;
+const JUMP_MUTE: f64 = 0.05;
+/// MEL-38: what happened, counted per launch -- 0 a fast move kept as a stroke (r112 dropped it), 1 a jump that started
+/// the stroke over, 2 a hand's tracking lost mid-play; the first few of each told always, the rest with DEBUG
+static FAST_TOLD: [std::sync::atomic::AtomicU32; 3] = [const { std::sync::atomic::AtomicU32::new(0) }; 3];
+fn fast_told(which: usize) -> Option<u32> {
+    let n = FAST_TOLD[which].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    (n <= [4, 8, 8][which] || cvr_host::log::verbose()).then_some(n)
+}
 const FIREARM_BASH_COOLDOWN: f64 = 0.70;
 
 type V3 = [f64; 3];
@@ -149,6 +161,8 @@ struct Hand {
     wire_live_until: f64,
     began_on_hit: bool,
     peak: f64,
+    /// MEL-38 (r113): the hand's tracking lost since its last sample (told once)
+    lost: bool,
 }
 fn fresh(now: f64) -> Hand {
     Hand {
@@ -174,6 +188,7 @@ fn fresh(now: f64) -> Hand {
         wire_live_until: -1.0,
         began_on_hit: false,
         peak: 0.0,
+        lost: false,
     }
 }
 
@@ -210,6 +225,8 @@ struct Ordinary {
     peak: f64,
     live_until: f64,
     repeat_age: f64,
+    /// MEL-38 (r113): the grip's tracking lost (or a long frame) since its last sample (told once)
+    lost: bool,
 }
 
 /// physical_throw.lua's state.
@@ -262,6 +279,13 @@ struct State {
     errors: Vec<String>,
     reported: bool,
     classified: bool,
+    /// MEL-22 (r82): the player last seen (its object; 0 none), the loads seen, and the throw tried and not ready: since
+    /// when (real time), the reason last told, how many told for this player
+    player: usize,
+    loads: u32,
+    trying_since: Option<f64>,
+    not_ready_said: Option<String>,
+    not_ready_told: u32,
 }
 // SAFETY: the mechanics tick on the game's main thread only.
 unsafe impl Send for State {}
@@ -335,8 +359,12 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
     if kind == 4 {
         return Ok(());
     }
-    if dt <= 0.0 || dt > 0.1 || paused() {
+    if dt <= 0.0 || paused() {
         s.hands = [None, None];
+        return Ok(());
+    }
+    // MEL-38 (r113): one long frame keeps the hands; their next sample goes on or starts over (the gap past 0.1 s)
+    if dt > 0.1 {
         return Ok(());
     }
     let Some(data) = native_frame("VRCyberwareFrame") else {
@@ -371,11 +399,29 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         if s.hands[side].is_none() {
             s.hands[side] = Some(fresh(now));
         }
+        // MEL-38 (r113): a hand's tracking lost mid-play (a swing too fast for the cameras) keeps its stroke: the next
+        // tracked sample goes on from it within 0.1 s, or starts over muted 0.05 s and armed
+        if count >= 2 && data[tracking + side][3] <= 0.0 {
+            if let Some(h) = s.hands[side].as_mut().filter(|h| h.time.is_some()) {
+                if !h.lost {
+                    h.lost = true;
+                    if let Some(n) = fast_told(2) {
+                        log!(
+                            "[melee-swing] the {} hand's tracking was lost {}: its stroke kept, not muted 0.8 s (MEL-38; {n} this launch)\n",
+                            if side == 0 { "left" } else { "right" },
+                            if h.episode { "during a stroke" } else { "between strokes" }
+                        );
+                    }
+                }
+                continue;
+            }
+        }
         if count < 2 || data[tracking + side][3] <= 0.0 {
             s.hands[side] = Some(fresh(now));
             continue;
         }
         let mut h = s.hands[side].take().unwrap_or_else(|| fresh(now));
+        h.lost = false;
         if h.epoch == Some(header[3]) || h.time.is_some_and(|t| now - t < 0.004) {
             s.hands[side] = Some(h);
             continue;
@@ -388,26 +434,37 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         }
         let rel: Vec<V3> = points.iter().map(|p| sub(v3(*p), origin)).collect();
         let (control, rotation) = (data[tracking + side], data[tracking + 2 + side]);
-        let mut teleport = h.origin.is_some_and(|o| len(sub(origin, o)) > 0.6);
+        let leap_move = super::melee::is_leap_movement(player);
+        let origin_jump = h.origin.is_some_and(|o| len(sub(origin, o)) > 0.6);
+        let mut bad_track = false;
         if h.track_origin.is_some_and(|t| t != control[3]) {
-            teleport = true;
+            bad_track = true;
         }
         if h.time.is_some_and(|t| now - t > 0.1) {
-            teleport = true;
+            bad_track = true;
         }
+        // MEL-38 (r113): the fastest move past r112's limit that this sample keeps as motion (m/s), 0 none
+        let mut kept_fast = 0.0f64;
         if let (Some(c), Some(t)) = (h.control, h.time) {
-            if len(sub(v3(control), v3(c))) > TELEPORT.max((now - t) * 20.0) {
-                teleport = true;
+            let moved = len(sub(v3(control), v3(c)));
+            if moved > JUMP_MIN.max((now - t) * JUMP_SPEED) {
+                bad_track = true;
+            } else if moved > TELEPORT.max((now - t) * 20.0) {
+                kept_fast = moved / (now - t).max(0.001);
             }
         }
+        let mut teleport = origin_jump || bad_track;
         let (mut instant, mut fastest) = (0.0f64, [0.0; 3]);
         if let (Some(prev), Some(t)) = (&h.rel, h.time) {
             if prev.len() == count {
                 for i in 0..count {
                     let mv = sub(rel[i], prev[i]);
                     let d = len(mv);
-                    if kind != 3 && d > 0.65f64.max((now - t) * 25.0) {
+                    if kind != 3 && d > POINT_JUMP_MIN.max((now - t) * POINT_JUMP_SPEED) {
+                        bad_track = true;
                         teleport = true;
+                    } else if kind != 3 && d > 0.65f64.max((now - t) * 25.0) {
+                        kept_fast = kept_fast.max(d / (now - t).max(0.001));
                     }
                     let speed = d / (now - t).max(0.001);
                     if speed > instant {
@@ -417,7 +474,30 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             }
         }
         if teleport {
+            let gap = h.time.map(|t| now - t).unwrap_or(0.0);
             h = fresh(now);
+            if leap_move && origin_jump && !bad_track {
+                h.mute = now;
+                h.armed = true;
+            } else if bad_track && !origin_jump {
+                // MEL-38 (r113): mid-play, not an equip
+                h.mute = now + JUMP_MUTE;
+                h.armed = true;
+                if let Some(n) = fast_told(1) {
+                    log!(
+                        "[melee-swing] the {} hand's tracking jumped or paused ({:.0} ms since its last sample): the stroke starts over, muted 0.05 s, armed (MEL-38; {n} this launch)\n",
+                        if side == 0 { "left" } else { "right" },
+                        gap * 1000.0
+                    );
+                }
+            }
+        } else if kept_fast > 0.0 {
+            if let Some(n) = fast_told(0) {
+                log!(
+                    "[melee-swing] a {kept_fast:.1} m/s move of the {} hand kept as a stroke, past r112's jump limit (MEL-38; {n} this launch)\n",
+                    if side == 0 { "left" } else { "right" }
+                );
+            }
         }
         let wire_motion = instant;
         let lever = match kind {
@@ -485,7 +565,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             h.quiet_since = None;
         }
         if h.armed && speed >= threshold && now >= h.mute && now - h.last_begin >= 0.12 {
-            h.strong = shared(if side == 0 { 154 } else { 160 }) > 0.5;
+            h.strong = shared(if side == 0 { 154 } else { 160 }) > 0.5 || super::melee::post_leap_strong(player);
             (h.episode, h.began_on_hit, h.peak) = (true, false, speed);
             h.last_begin = now;
             if kind == 3 && h.episode {
@@ -500,6 +580,10 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             super::melee::whoosh(weapon, sound_speed >= FAST_SPEED, h.strong);
             (h.whoosh, h.last_whoosh) = (true, now);
         }
+        // MEL-18 (r80): the Mantis Blades stop on bodies as a melee weapon in hand does -- each forearm's blade asked to
+        // meet the people, and its strike swept where the hand is while the blade is held at one (both blades at once,
+        // each its own side)
+        let points = if kind == 2 { super::melee_collide::implant_frame(side, &points, speed) } else { points };
         if let Some(prev) = h.points.clone().filter(|p| p.len() == count) {
             let active = (h.episode && instant >= threshold) || (kind == 3 && now < h.wire_live_until && wire_motion >= threshold);
             let radius = if kind == 3 { 0.035 } else { 0.08 };
@@ -507,6 +591,10 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             let hit = super::melee::contacts(player, weapon, side as i32, &d3(&points), &d3(&prev), radius, !active, !h.began_on_hit, h.strong, peak);
             if hit > 0 {
                 h.began_on_hit = true;
+                // MEL-19 (r80): both blades striking at once, each its own stroke, said
+                if kind == 2 {
+                    super::melee_collide::implant_struck(side, hit);
+                }
             }
         }
         (h.rel, h.points, h.origin, h.time) = (Some(rel), Some(points), Some(origin), Some(now));
@@ -575,16 +663,18 @@ fn tracked_world_motion(a: &OSample, b: &OSample) -> V4 {
     [(bx * d[0] + by * d[2]) as f32, (by * d[0] - bx * d[2]) as f32, d[1] as f32, 0.0]
 }
 /// sweep: the latest solved interval swept (VRMeleeSweepHit) -- probed in a stroke, or a short contact stroke of a
-/// blade; the stroke begun on its first contact.
+/// blade; the stroke begun on its first contact. MEL-12 (r76): a short stroke's speed is the solved item's motion no
+/// faster than `hand`, the grip's own physical speed (ordinary_update's stroke speed): a turn of the wrist swings a
+/// katana's tip past the strike speed with the hand all but still, and it struck.
 #[allow(clippy::too_many_arguments)]
-fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample, forward: V3, reach: f64, active: bool, allow_short: bool, motion: V4, dt: f64) {
+fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample, forward: V3, reach: f64, active: bool, allow_short: bool, motion: V4, dt: f64, hand: f64) {
     let old = std::mem::replace(&mut o.geometry, sample.clone());
     let travel = len(solved_motion(sample, &old));
     let edge = m::<V4>(weapon, "GetWorldForward", &[]).ok().map(v3);
     let short = allow_short && super::blade::kind(weapon) > 0 && o.history.first().is_some_and(|first| contact_motion(sample, first, forward, edge, reach));
     let probe = travel > 0.001 && (active || short);
-    let strong = probe && ((active && o.strong) || (!active && weapon_trigger()));
-    let speed = if active { o.peak } else { travel / dt.max(1e-6) };
+    let strong = probe && ((active && o.strong) || (!active && (weapon_trigger() || super::melee::post_leap_strong(player))));
+    let speed = if active { o.peak } else { cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand, cvr_settings::melee_force::arm_strike_on()) };
     let hit = super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, motion, !(active && o.began_on_hit), strong, speed);
     if trace() && (probe || hit != 0) {
         log!(
@@ -599,8 +689,24 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
 /// the XR grip's sample for the blade's pose (before any virtual resistance).
 fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, position: V4, forward: V4, origin: V3) -> R<Option<V4>> {
     let input = native_frame("VRMeleeInputFrame");
-    let Some(input) = input.filter(|i| i.len() == 5 && i[2][3] > 0.0 && dt > 0.0 && dt <= 0.25 && !paused()) else {
-        s.ordinary = None;
+    let shaped = input.as_ref().is_some_and(|i| i.len() == 5);
+    let usable = input.as_ref().is_some_and(|i| i.len() == 5 && i[2][3] > 0.0 && dt > 0.0 && dt <= 0.25 && !paused());
+    let Some(input) = input.filter(|_| usable) else {
+        // MEL-38 (r113): the grip's tracking lost mid-play (a swing too fast for the cameras), or one long frame, keeps
+        // the stroke: the next sample goes on from it within 0.1 s, or starts over muted 0.05 s and armed
+        if shaped && dt > 0.0 && !paused() && s.ordinary.is_some() {
+            if let Some(o) = s.ordinary.as_mut().filter(|o| !o.lost) {
+                o.lost = true;
+                if let Some(n) = fast_told(2) {
+                    log!(
+                        "[melee-swing] the weapon hand's tracking was lost or a frame ran long {}: its stroke kept, not muted 0.8 s (MEL-38; {n} this launch)\n",
+                        if o.episode { "during a stroke" } else { "between strokes" }
+                    );
+                }
+            }
+        } else {
+            s.ordinary = None;
+        }
         return Ok(None);
     };
     let reach = super::melee::reach(weapon).min(1.25);
@@ -630,6 +736,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     }
     let tracking = Some(input[2]);
     let mut previous = s.ordinary.as_ref().map(|o| o.sample.clone());
+    let leap_move = super::melee::is_leap_movement(player);
     let repeated = previous.as_ref().is_some_and(|p| p.epoch == sample.epoch);
     let mut span = previous.as_ref().map(|p| age(sample.stamp, p.stamp)).unwrap_or(0.0);
     if repeated {
@@ -637,12 +744,21 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         let o = s.ordinary.as_mut().ok_or("no ordinary state")?;
         o.repeat_age += dt;
         if len(sub(origin, o.geometry.origin)) > 0.6 {
-            s.ordinary = None;
+            if leap_move {
+                o.geometry = sample.clone();
+                o.sample = sample.clone();
+                o.history = vec![sample];
+                o.armed = true;
+                o.sound_armed = true;
+                o.mute = o.mute.min(s.ordinary_clock);
+            } else {
+                s.ordinary = None;
+            }
             return Ok(tracking);
         }
         if o.repeat_age > 0.06 {
             // the passive contacts still polled; a stale input interval never replayed
-            o_sweep(o, player, weapon, &sample, f3, reach, false, false, [0.0; 4], dt);
+            o_sweep(o, player, weapon, &sample, f3, reach, false, false, [0.0; 4], dt, 0.0);
             return Ok(tracking);
         }
     } else if previous.is_some() && span < 0.004 {
@@ -651,14 +767,36 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     s.ordinary_clock += span.min(0.25);
     let clock = s.ordinary_clock;
     sample.time = clock;
+    let mut leap_reset = false;
+    // MEL-38 (r113): a jump, a long gap or lost tracking mid-play starts over muted 0.05 s and armed, not as an equip
+    let mut jump_reset = false;
+    if let Some(o) = s.ordinary.as_mut() {
+        o.lost = false;
+    }
     if let Some(p) = &previous {
-        if span > 0.1
-            || p.control[3] != sample.control[3]
-            || len(sub(v3(sample.control), v3(p.control))) > TELEPORT.max(span * 15.0)
-            || len(sub(origin, p.origin)) > 0.6
-        {
+        let origin_jump = len(sub(origin, p.origin)) > 0.6;
+        let moved = len(sub(v3(sample.control), v3(p.control)));
+        let bad_track = span > 0.1 || p.control[3] != sample.control[3] || moved > JUMP_MIN.max(span * JUMP_SPEED);
+        if bad_track || origin_jump {
+            leap_reset = leap_move && origin_jump && !bad_track;
+            jump_reset = bad_track && !origin_jump;
+            if jump_reset {
+                if let Some(n) = fast_told(1) {
+                    log!(
+                        "[melee-swing] the weapon hand's tracking jumped or paused ({:.0} ms since its last sample): the stroke starts over, muted 0.05 s, armed (MEL-38; {n} this launch)\n",
+                        span * 1000.0
+                    );
+                }
+            }
             s.ordinary = None;
             previous = None;
+        } else if moved > TELEPORT.max(span * 15.0) {
+            if let Some(n) = fast_told(0) {
+                log!(
+                    "[melee-swing] a {:.1} m/s move of the weapon hand kept as a stroke, past r112's jump limit (MEL-38; {n} this launch)\n",
+                    moved / span.max(0.001)
+                );
+            }
         }
     }
     let (Some(o), Some(mut previous)) = (s.ordinary.as_mut(), previous) else {
@@ -666,9 +804,15 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             sample: sample.clone(),
             geometry: sample.clone(),
             history: vec![sample],
-            mute: clock + EQUIP_MUTE,
-            armed: false,
-            sound_armed: false,
+            mute: if leap_reset {
+                clock
+            } else if jump_reset {
+                clock + JUMP_MUTE
+            } else {
+                clock + EQUIP_MUTE
+            },
+            armed: leap_reset || jump_reset,
+            sound_armed: leap_reset || jump_reset,
             last_begin: -10.0,
             last_sound: -10.0,
             quiet: None,
@@ -679,6 +823,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             peak: 0.0,
             live_until: -1.0,
             repeat_age: 0.0,
+            lost: false,
         });
         return Ok(tracking);
     };
@@ -731,7 +876,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         }
     }
     if clock >= o.mute && speed >= SWING_SPEED && o.armed && clock - o.last_begin >= 0.12 {
-        o.strong = weapon_trigger();
+        o.strong = weapon_trigger() || super::melee::post_leap_strong(player);
         (o.episode, o.began_on_hit, o.peak) = (true, false, speed);
         (o.armed, o.last_begin, o.direction) = (false, clock, Some(velocity));
     }
@@ -756,7 +901,11 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     }
     let short = !repeated && clock >= o.mute && controller_travel(&sample, &previous, reach) > 0.0015;
     let motion = tracked_world_motion(&sample, &previous);
-    o_sweep(o, player, weapon, &sample, f3, reach, active, short, motion, if repeated { dt } else { span });
+    // MEL-02 (r71): a blade moved tip first is a thrust (its boxes kept off people a moment, melee_collide.rs)
+    if !repeated {
+        super::melee_collide::note_motion(weapon, motion, span, f3);
+    }
+    o_sweep(o, player, weapon, &sample, f3, reach, active, short, motion, if repeated { dt } else { span }, speed);
     o.sample = sample;
     Ok(tracking)
 }
@@ -807,8 +956,55 @@ fn throw_reset(s: &mut State, player: &Handle) {
 }
 /// physical_throw.lua's M.update; true while the throw owns the weapon (no melee swing then).
 fn throw_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle) -> R<bool> {
+    // MEL-20 (r80): the throw let go of followed to its launch (the log says where it stopped)
+    super::melee_throw::watch(player);
     let ready = !player.is_null() && !weapon.is_null() && super::melee_throw::ready(player, weapon);
+    // MEL-22 (r82): a throw tried (the other hand's trigger and this hand's grip held) with a throwable weapon in hand
+    // that is not ready for 0.3 s: why, told when the reason changes (the first 12 of a player)
+    if ready {
+        (s.trying_since, s.not_ready_said) = (None, None);
+    } else if !player.is_null() && !weapon.is_null() && !paused() {
+        let trying = native_frame("VRMeleeThrowFrame").filter(|f| f.len() >= 4).map(|f| f[2][2] >= 0.5 && f[2][3] >= 0.65);
+        match trying {
+            Some(true) => {
+                let now = super::melee::real_time();
+                let since = *s.trying_since.get_or_insert(now);
+                if now - since >= 0.3 {
+                    if let Some(why) = super::melee_throw::not_ready_why(player, weapon) {
+                        if s.not_ready_said.as_deref() != Some(&why) {
+                            s.not_ready_told += 1;
+                            if s.not_ready_told <= 12 {
+                                log!("[melee-throw] a throw tried with the knife in hand (trigger and grip held) is not ready: {why} (MEL-22)\n");
+                            }
+                            s.not_ready_said = Some(why);
+                        }
+                    }
+                }
+            }
+            Some(false) => s.trying_since = None,
+            None => {
+                // no frame from the throwing hand (a menu, the vehicle, the head-aimed mode, the hand's tracking) for 2 s
+                // with a throwable weapon in hand: said once a player
+                let now = super::melee::real_time();
+                let since = *s.trying_since.get_or_insert(now);
+                const NO_FRAME: &str = "no frame from the throwing hand (a menu, a vehicle, the head-aimed mode, or its tracking lost)";
+                if now - since >= 2.0 && s.not_ready_said.as_deref() != Some(NO_FRAME) && super::melee_throw::not_ready_why(player, weapon).is_some() {
+                    s.not_ready_told += 1;
+                    if s.not_ready_told <= 12 {
+                        log!("[melee-throw] the knife is in hand and the throw has {NO_FRAME} for 2 s (MEL-22)\n");
+                    }
+                    s.not_ready_said = Some(NO_FRAME.into());
+                }
+            }
+        }
+    }
     if !ready || dt <= 0.0 || dt > 0.1 || paused() {
+        // MEL-20 (r80): a throw let go of and not launched yet is kept for its 0.30 s -- the machine leaving its aim
+        // (MeleeWeapon 9) on the way to the throw no longer takes the throw back before the throw state reads it
+        if !player.is_null() && !weapon.is_null() && super::melee_throw::pending(weapon) {
+            s.throw = None;
+            return Ok(true);
+        }
         throw_reset(s, player);
         return Ok(!player.is_null() && super::melee_throw::recovering(weapon));
     }
@@ -893,7 +1089,10 @@ fn throw_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle) -> R<b
         if age(hd[0], t.started) >= 0.04 {
             let (dw, ow) = (world(direction, b), world(own, b));
             let accepted = super::melee_throw::release(player, weapon, v3(dw), f64::from(launch as f32), f64::from(speed as f32), v3(ow), v3(look), v3(eye_offset));
-            log!("[CyberpunkVRPort_Weapon] throw: {} (hand {speed:.2} m/s, launch {launch:.1} m/s) from Rust\n", if accepted { "released" } else { "rejected" });
+            // LOG-02 (r101): a released throw only with the launcher's DEBUG; a rejected one always
+            if !accepted || cvr_host::log::verbose() {
+                log!("[CyberpunkVRPort_Weapon] throw: {} (hand {speed:.2} m/s, launch {launch:.1} m/s) from Rust\n", if accepted { "released" } else { "rejected" });
+            }
         }
         t.history.clear();
     }
@@ -904,10 +1103,62 @@ fn throw_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle) -> R<b
     Ok(held || releasing || super::melee_throw::pending(weapon))
 }
 
+static LEFT_THE_WORLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(in crate::mechanics) fn let_go_of_the_world(after_load: bool) {
+    let release = || {
+        let strokes = super::melee::session_end();
+        let blade = super::blade::session_end();
+        let notes = super::melee_force::session_end();
+        super::melee_nudge::reset();
+        super::melee_flinch::reset();
+        let cells = super::menu_wheel::session_end();
+        super::reload::session_end();
+        (strokes, blade, notes, cells)
+    };
+    if !after_load {
+        let (strokes, blade, notes, cells) = release();
+        LEFT_THE_WORLD.store(true, std::sync::atomic::Ordering::Relaxed);
+        log!(
+            "[mechanics] V leaves the world (a load, a death's reload or the main menu): the melee strokes, the blade's notes and the weapon wheel's items let go of while it still stands: strokes {}, blade entries {blade}, stroke notes {notes}, wheel cells {cells} (MEL-33)\n",
+            if strokes { "held" } else { "none" }
+        );
+        return;
+    }
+    let ((strokes, blade, notes, cells), kept) = red4ext_abi::handle::keep_last_references(release);
+    log!(
+        "[mechanics] a new player with no leave of the old one seen: the old world's melee strokes, blade notes and weapon wheel items let go of now, {kept} of their objects kept, not deleted (strokes {}, blade entries {blade}, stroke notes {notes}, wheel cells {cells}) (MEL-33)\n",
+        if strokes { "held" } else { "none" }
+    );
+}
+
 fn combat_frame(s: &mut State, dt: f64) -> R<()> {
     let mut pl = Handle::null();
     // SAFETY: GetPlayer(GameInstance) into a handle of ours.
     unsafe { crate::anim_lookup::get_player(&mut pl) };
+    if !pl.is_null() && s.player != pl.instance as usize {
+        if s.player != 0 {
+            s.loads += 1;
+            // MEL-33 (r94): the old world's objects, if its leave was not seen (before the resets below let go of any)
+            if !LEFT_THE_WORLD.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                let_go_of_the_world(true);
+            }
+            s.throw = None;
+            s.hands = [None, None];
+            s.previous_stamp = None;
+            s.ordinary = None;
+            s.cached_id = None;
+            s.classified = false;
+            (s.trying_since, s.not_ready_said, s.not_ready_told) = (None, None, 0);
+            super::melee_collide::player_changed();
+            super::melee_throw::player_changed();
+            super::melee_nudge::reset();
+            // CAM-04 (r86): the dead-body notes and lines, and the view's hold
+            super::melee_force::player_changed();
+            log!("[CyberpunkVRPort_Weapon] a new player (load {} of this launch): the swings and the throw start over (MEL-22)\n", s.loads);
+        }
+        LEFT_THE_WORLD.store(false, std::sync::atomic::Ordering::Relaxed);
+        s.player = pl.instance as usize;
+    }
     // the frame's one GetActiveWeapon (mechanics.rs frame_active_weapon: weapon::tick asked it already), the physical
     // blade put in its place below
     let wpn = if pl.is_null() { Handle::null() } else { super::frame_active_weapon(&pl).unwrap_or_else(|_| Handle::null()) };
@@ -918,7 +1169,12 @@ fn combat_frame(s: &mut State, dt: f64) -> R<()> {
             wpn = held;
         }
     }
-    if native::<bool>("VRCyberwareChordTake", &[]) == Some(true) {
+    if !pl.is_null() {
+        super::melee::tick_post_leap(&pl);
+    }
+    // MEL-36 (r110): the deflect dot while blocking
+    super::deflect_aim::tick(&pl, paused());
+    if !pl.is_null() && !paused() && native::<bool>("VRCyberwareChordTake", &[]) == Some(true) {
         super::cyberware::activate_iconic(&pl);
     }
     let k = kind(s, &wpn, &pl);
@@ -933,7 +1189,9 @@ fn combat_frame(s: &mut State, dt: f64) -> R<()> {
         let pos = m::<V4>(&wpn, "GetWorldPosition", &[])?;
         let fwd = super::melee::direction(&wpn);
         let origin = v3(m::<V4>(&pl, "GetWorldPosition", &[])?);
-        let tracking = ordinary_update(s, dt, &pl, &wpn, pos, fwd, origin)?;
+        // MEL-02 (r71): the weapon's boxes may meet people; while one holds it the strike sweeps where the hand is
+        let (strike_pos, strike_fwd) = super::melee_collide::frame(&wpn, pos, fwd);
+        let tracking = ordinary_update(s, dt, &pl, &wpn, strike_pos, strike_fwd, origin)?;
         blade_frame = true;
         super::blade::pose_update(dt, &pl, &wpn, pos, fwd, tracking);
     } else if s.classified && k == 0 && !wpn.is_null() && !throwing && !super::gun_flight::active_is_loose(&wpn) {
@@ -943,6 +1201,10 @@ fn combat_frame(s: &mut State, dt: f64) -> R<()> {
     }
     if !blade_frame {
         super::blade::pose_reset();
+    }
+    // MEL-02 (r71): no ordinary melee weapon this frame: nothing asked of the physics hands
+    if !blade_frame {
+        super::melee_collide::idle();
     }
     if !s.reported && !pl.is_null() {
         s.reported = true;
@@ -1070,7 +1332,7 @@ fn firearm_bash_update(s: &mut State, dt: f64, pl: &Handle, wpn: &Handle) {
                 2
             };
             let ok = super::melee::firearm_impact_attack(pl, wpn, &npc, hit_pos, vel, body_part, true, false, hit_hands);
-            log!(
+            cvr_host::vlog!(
                 "[FirearmMelee] bash hit npc={npc_id} clock={clock:.3} mute_until={:.3} part={body_part} speed={speed:.2} m/s hands={hit_hands} started={ok}\n",
                 b.mute_until
             );
@@ -1102,9 +1364,16 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         errors: Vec::new(),
         reported: false,
         classified: false,
+        player: 0,
+        loads: 0,
+        trying_since: None,
+        not_ready_said: None,
+        not_ready_told: 0,
     });
     crate::blade_mesh::poll();
     super::blade::tick();
+    // MNT-04 (r75): the game's block, for the Mantis Blades' rig.
+    super::cyberware::mantis_block_tick();
     if let Err(e) = combat_frame(s, f64::from(dt)) {
         super::blade::pose_reset();
         if !s.errors.contains(&e) {

@@ -4,6 +4,8 @@
 //!   math, pose, skeleton, gestures, ladder, printf, data, wire, wheel   pure pieces, tested here
 //!   menu_swipe                               the VR menu's summon swipe (formerly include/Natives/MenuSwipe.hpp)
 //!   reflex                                   NVIDIA Reflex's options policy and timing ABI (the hook is vrik::reflex_hook)
+//!   weapon_align                             every gun on the rifles' line: a hand's turn (our r44 include/Anim/WeaponAlignSolve.hpp)
+//!   weapon_grip_solve                        the trigger finger's solve and lift (our r43 include/Anim/WeaponGripSolve.hpp)
 //!   vrik (feature `engine`)                  the solve itself, on the globals it shares with the C++ half; linked
 //!                                            only where those are defined (the DLL, tools/vrik_tests)
 pub mod data;
@@ -16,6 +18,8 @@ pub mod pose;
 pub mod printf;
 pub mod reflex;
 pub mod skeleton;
+pub mod weapon_align;
+pub mod weapon_grip_solve;
 pub mod wheel;
 pub mod wire;
 #[cfg(feature = "engine")]

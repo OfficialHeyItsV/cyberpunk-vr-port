@@ -227,7 +227,7 @@ unsafe fn log_interaction_profiles(instance: xr::Instance, session: xr::Session)
             if prof_id != 0 {
                 ACTIVE_CONTROLLER_PROFILE.store(prof_id, Ordering::Relaxed);
             }
-            log!(
+            cvr_host::vlog!( // LOG-02 (r101): only with the launcher's DEBUG
                 "OpenXRManager[Input]: hand={} profile={} id={} result={} actions={} xinput={} disable_mouse_y={}\n",
                 if hand == 0 { "left" } else { "right" },
                 name,
@@ -310,7 +310,7 @@ pub unsafe extern "C" fn cvr_xr_poll_events(instance: u64, session: u64) {
                 let active_type = TRACKING_SPACE_TYPE.load(Ordering::Acquire);
                 let event_type = changed.reference_space_type.into_raw();
                 if active_type != 0 && event_type != active_type {
-                    log!(
+                    cvr_host::vlog!( // LOG-02 (r101): only with the launcher's DEBUG, as the recenter lines below
                         "OpenXRManager: Ignoring reference space change for refSpace={} (tracking in {}).\n",
                         event_type,
                         active_type
@@ -322,13 +322,13 @@ pub unsafe extern "C" fn cvr_xr_poll_events(instance: u64, session: u64) {
                         // Coalesce multiple pending events until display_time reaches change_time so we snapshot
                         // the NEW space pose once instead of double-bumping against the old space.
                         PENDING_SPACE_CHANGE_NS.store(change_ns, Ordering::Release);
-                        log!(
+                        cvr_host::vlog!( // LOG-02 (r101): only with the launcher's DEBUG
                             "OpenXRManager: Tracking space change pending (native recenter), refSpace={} changeTime={} -> deferred local recenter.\n",
                             event_type,
                             change_ns
                         );
                     } else {
-                        log!(
+                        cvr_host::vlog!( // LOG-02 (r101): only with the launcher's DEBUG
                             "OpenXRManager: Tracking space change pending (native recenter), refSpace={} -> local recenter.\n",
                             event_type
                         );

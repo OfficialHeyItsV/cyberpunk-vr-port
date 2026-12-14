@@ -238,7 +238,7 @@ pub(in crate::mechanics) fn update(side: usize, player: &Handle, gun: Option<&Ha
     if Some(scale) != hand.scale {
         super::belt::native::<()>("SetVRAttachmentRecoil", &[crate::script_call::Value::Int32(side as i32), crate::script_call::Value::Float(scale as f32)]);
         if (scale - 1.0).abs() > 1e-6 {
-            cvr_host::log!("[CyberpunkVRPort_Weapon] attachment recoil: hand {side} x{scale:.3} (from Rust)\n");
+            cvr_host::vlog!("[CyberpunkVRPort_Weapon] attachment recoil: hand {side} x{scale:.3} (from Rust)\n");
         }
     }
     hand.wid = wid;

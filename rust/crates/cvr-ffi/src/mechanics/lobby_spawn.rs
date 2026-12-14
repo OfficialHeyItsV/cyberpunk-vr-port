@@ -457,6 +457,8 @@ pub(super) struct Beams {
     beams: [Beam; 2],
     look: BeamLook,
     max_len: f64,
+    /// CMP-02 (r105): the tag its two entities are spawned with and deleted by (BEAM_TAG unless made by `tagged`).
+    tag: &'static str,
 }
 impl Default for Beams {
     fn default() -> Beams {
@@ -464,6 +466,7 @@ impl Default for Beams {
             beams: Default::default(),
             look: BeamLook { glow: [0.43, 0.86, 1.0], glow_op: 0.25, core: [0.94, 0.98, 1.0], core_op: 0.90 },
             max_len: LEN,
+            tag: BEAM_TAG,
         }
     }
 }
@@ -529,6 +532,11 @@ fn beam_lay(h: &mut Beam, length: f64, max_len: f64) {
     }
 }
 impl Beams {
+    /// CMP-02 (r105): beams whose entities carry a tag of their own, so that closing them deletes no other owner's
+    /// (the lobby's and the range's beams keep BEAM_TAG; the computer pointer's have "VRComputerBeam").
+    pub(super) fn tagged(tag: &'static str) -> Beams {
+        Beams { tag, ..Default::default() }
+    }
     pub(super) fn open(&mut self, at: V3, look: Option<BeamLook>) {
         self.open_long(at, LEN, look);
     }
@@ -538,9 +546,10 @@ impl Beams {
         if let Some(l) = look {
             self.look = l;
         }
+        let tag = self.tag;
         for b in self.beams.iter_mut() {
             if b.s.id.is_none() {
-                *b = Beam { s: Surface { id: spawn(BEAM_ENT, at, quad_pose([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), BEAM_TAG), ..Default::default() }, ..Default::default() };
+                *b = Beam { s: Surface { id: spawn(BEAM_ENT, at, quad_pose([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), tag), ..Default::default() }, ..Default::default() };
             }
         }
     }
@@ -586,7 +595,7 @@ impl Beams {
         }
     }
     pub(super) fn close(&mut self) {
-        clear(BEAM_TAG);
+        clear(self.tag);
         self.beams = Default::default();
     }
 }

@@ -149,7 +149,9 @@ fn game_ypr_quat(yaw: f32, pitch: f32, roll: f32) -> [f32; 4] {
     qmul(qmul(qy, qp), qr)
 }
 
-/// SurveillanceFollow: the motor consumes zoom-scaled head deltas; the view keeps a manual base plus the matching scaled HMD.
+/// SurveillanceFollow: the motor consumes zoom-scaled head deltas plus unscaled 1:1 owner yaw deltas (countering
+/// native DeviceCameraControlComponent world-space gyro-stabilization on vehicle-mounted turrets like Panam's car
+/// turret in q104); the view keeps a manual base plus the matching scaled HMD.
 #[derive(Clone, Copy)]
 struct Follow {
     source: usize,
@@ -157,6 +159,7 @@ struct Follow {
     origin: u64,
     stamp: u64,
     last: Angles,
+    last_owner_yaw: f32,
     scaled_hmd: Angles,
     zoom_offset_active: bool,
     local_yaw: f32,
@@ -173,6 +176,7 @@ impl Follow {
             origin: 0,
             stamp: 0,
             last: Angles { yaw: 0.0, pitch: 0.0 },
+            last_owner_yaw: 0.0,
             scaled_hmd: Angles { yaw: 0.0, pitch: 0.0 },
             zoom_offset_active: false,
             local_yaw: 0.0,
@@ -204,12 +208,14 @@ impl Follow {
             return Angles::default();
         }
         let sens = cpp_clamp(sens, 0.06, 1.0);
-        if !self.valid || self.source != source || self.entity != entity || self.origin != origin || now < self.stamp || now - self.stamp > 500 {
+        let fresh = !self.valid || self.source != source || self.entity != entity || self.origin != origin || now < self.stamp || now - self.stamp > 500;
+        if fresh {
             self.source = source;
             self.entity = entity;
             self.origin = origin;
             self.local_yaw = wrap(native_yaw - owner_yaw);
             self.local_pitch = 0.0;
+            self.last_owner_yaw = owner_yaw;
             self.scaled_hmd = head;
             self.zoom_offset_active = false;
             self.valid = true;
@@ -222,30 +228,56 @@ impl Follow {
         }
         let mut delta = Angles::default();
         if enabled && self.alignment_pending {
-            // The sniper fires along its physical barrel: the rendered base + scaled HMD on acquisition.
+            // The sniper/turret fires along its physical barrel: the rendered base + scaled HMD on acquisition.
             self.scaled_hmd = head;
             delta = Angles {
                 yaw: wrap(owner_yaw + self.local_yaw + self.scaled_hmd.yaw - native_yaw - manual_yaw),
                 pitch: self.local_pitch + self.scaled_hmd.pitch - native_pitch - manual_pitch,
             };
+            self.last_owner_yaw = owner_yaw;
             self.alignment_pending = false;
         } else if enabled && self.head_ready && now >= self.stamp && now - self.stamp <= 250 {
             let raw = Angles { yaw: wrap(head.yaw - self.last.yaw), pitch: head.pitch - self.last.pitch };
             // A tracking discontinuity must not slam the motor through a turn.
             if raw.yaw.abs() <= PI * 0.5 && raw.pitch.abs() <= PI * 0.5 {
-                delta = Angles { yaw: raw.yaw * sens, pitch: raw.pitch * sens };
+                let hmd_delta = Angles { yaw: raw.yaw * sens, pitch: raw.pitch * sens };
+                delta = hmd_delta;
                 if sens < 0.999 {
                     self.zoom_offset_active = true;
                 }
                 if self.zoom_offset_active {
-                    self.scaled_hmd.yaw = wrap(self.scaled_hmd.yaw + delta.yaw);
-                    self.scaled_hmd.pitch = cpp_clamp(self.scaled_hmd.pitch + delta.pitch, -1.48, 1.48);
+                    self.scaled_hmd.yaw = wrap(self.scaled_hmd.yaw + hmd_delta.yaw);
+                    self.scaled_hmd.pitch = cpp_clamp(self.scaled_hmd.pitch + hmd_delta.pitch, -1.48, 1.48);
                 } else {
                     self.scaled_hmd = head;
                 }
             }
-        } else if !self.zoom_offset_active {
-            self.scaled_hmd = head;
+            // Native DeviceCameraControlComponent::Update subtracts the owner's per-frame world rotation
+            // (`inv(Q_owner_prev) * Q_owner_now`) to gyro-stabilize the turret in world space, while `view()` rotates
+            // with `owner_yaw`. Inject the unscaled 1:1 owner yaw delta so moving turrets (e.g. q104 car turret)
+            // turn with the vehicle instead of counter-rotating away from the VR view.
+            let owner_delta = wrap(owner_yaw - self.last_owner_yaw);
+            if owner_delta.abs() <= PI * 0.5 {
+                delta.yaw += owner_delta;
+            }
+            self.last_owner_yaw = owner_yaw;
+        } else {
+            if !self.zoom_offset_active {
+                self.scaled_hmd = head;
+            }
+            if enabled {
+                if !fresh {
+                    let owner_delta = wrap(owner_yaw - self.last_owner_yaw);
+                    if owner_delta.abs() > 1e-6 {
+                        if owner_delta.abs() <= PI * 0.5 {
+                            delta.yaw += owner_delta;
+                        } else if align_view {
+                            delta.yaw = wrap(owner_yaw + self.local_yaw + self.scaled_hmd.yaw - native_yaw - manual_yaw);
+                        }
+                    }
+                }
+                self.last_owner_yaw = owner_yaw;
+            }
         }
         self.last = head;
         self.stamp = now;
@@ -463,6 +495,7 @@ pub unsafe extern "C" fn CvrSurveillanceInputAfter(component: usize, delta: *mut
         let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
         let Some(angles) = head_angles(head.ori[0], head.ori[1], head.ori[2], head.ori[3], s.follow.last.yaw) else { return };
         let sens = current_zoom_sensitivity();
+        let owner_before = s.follow.last_owner_yaw;
         let added = s.follow.step(
             component,
             entity,
@@ -478,6 +511,10 @@ pub unsafe extern "C" fn CvrSurveillanceInputAfter(component: usize, delta: *mut
             *delta.add(1) * RADIANS,
             sens,
         );
+        static OWNER_TURN_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if enabled && (owner_yaw - owner_before).abs() > 1e-3 && !OWNER_TURN_SAID.swap(true, Ordering::Relaxed) {
+            cvr_host::log!("[surveillance] the turret's vehicle turned: the turret follows its yaw 1:1 (r108, from 0.2.9's q104 fix)\n");
+        }
         let stamp = now_ms();
         s.source_lens = lens;
         s.source_owner = owner;
@@ -780,5 +817,66 @@ mod tests {
         assert!((vy - 0.25).abs() < 1e-4, "expected 0.25, got {vy}");
         assert!((vp - 0.08).abs() < 1e-4, "expected 0.08, got {vp}");
         assert!((vr - 0.15).abs() < 1e-4, "roll preserved 1:1, got {vr}");
+    }
+    #[test]
+    fn moving_vehicle_turret_compensates_gyro_stabilizer_yaw() {
+        // Simulate DeviceCameraControlComponent::Update (0x142391800) on Panam's car turret (q104):
+        // local_turret_yaw = local_turret_yaw + input_yaw - (owner_yaw - prev_owner_yaw)
+        // world_turret_yaw = owner_yaw + local_turret_yaw
+        let mut f = Follow::new();
+        let mut owner_yaw = 0.0f32;
+        let mut local_turret_yaw = 0.0f32;
+        let head0 = Angles { yaw: 0.15, pitch: 0.05 };
+        // Acquisition tick: align barrel to view + head.
+        let d0 = f.step(1, 2, 3, 100, head0, owner_yaw + local_turret_yaw, owner_yaw, 0.0, true, true, 0.0, 0.0, 1.0);
+        local_turret_yaw = wrap(local_turret_yaw + d0.yaw);
+        assert!((wrap((owner_yaw + local_turret_yaw) - (owner_yaw + head0.yaw))).abs() < 1e-5);
+
+        // Car turns left +90 deg (+PI/2) across 60 frames while head is still: turret must stay facing
+        // straight ahead + head0.yaw relative to the car (NOT stay behind at old world yaw!).
+        for i in 1..=60 {
+            let prev_owner = owner_yaw;
+            owner_yaw = wrap(owner_yaw + (PI * 0.5) / 60.0);
+            let t = 100 + i * 16;
+            let d = f.step(1, 2, 3, t, head0, wrap(owner_yaw + local_turret_yaw), owner_yaw, 0.0, true, true, 0.05, 0.0, 1.0);
+            // Engine applies input then subtracts vehicle turn (gyro-stabilizer).
+            local_turret_yaw = wrap(local_turret_yaw + d.yaw - wrap(owner_yaw - prev_owner));
+            let view = f.view(1, 2, 3, t, owner_yaw).unwrap();
+            let vr_cam_world = wrap(view + head0.yaw);
+            let barrel_world = wrap(owner_yaw + local_turret_yaw);
+            assert!(wrap(barrel_world - vr_cam_world).abs() < 1e-4, "frame {i}: barrel {barrel_world} != view {vr_cam_world}");
+        }
+        assert!(wrap(local_turret_yaw - head0.yaw).abs() < 1e-4, "turret drifted relative to car: {local_turret_yaw}");
+
+        // Zoomed (10x) car turn across +/-PI wrap + simultaneous head turn: owner yaw must apply 1:1 to motor
+        // without leaking into scaled_hmd, while head delta scales by 0.1x for both motor and VR camera.
+        owner_yaw = PI - 0.05;
+        f = Follow::new();
+        local_turret_yaw = 0.0;
+        let sens = zoom_sensitivity(10.0);
+        let d_init = f.step(1, 2, 3, 2000, Angles { yaw: 0.2, pitch: 0.0 }, owner_yaw, owner_yaw, 0.0, true, true, 0.0, 0.0, 1.0);
+        local_turret_yaw = wrap(local_turret_yaw + d_init.yaw);
+        let prev_owner = owner_yaw;
+        owner_yaw = wrap(owner_yaw + 0.12); // crosses +PI -> -PI
+        let d_zoom = f.step(1, 2, 3, 2016, Angles { yaw: 0.7, pitch: 0.0 }, wrap(owner_yaw + local_turret_yaw), owner_yaw, 0.0, true, true, 0.0, 0.0, sens);
+        assert!((d_zoom.yaw - (0.05 + 0.12)).abs() < 1e-4, "expected 0.05 head + 0.12 owner, got {}", d_zoom.yaw);
+        local_turret_yaw = wrap(local_turret_yaw + d_zoom.yaw - wrap(owner_yaw - prev_owner));
+        let view = f.view(1, 2, 3, 2016, owner_yaw).unwrap();
+        let q = f.scaled_hmd_quat(1, 2, 3, 2016, game_ypr_quat(0.7, 0.0, 0.0), sens).unwrap();
+        let (eff_hmd_yaw, _, _) = game_quat_ypr(q, 0.0).unwrap();
+        assert!((eff_hmd_yaw - 0.25).abs() < 1e-4, "owner yaw leaked into scaled_hmd: {eff_hmd_yaw}");
+        let vr_cam_world = wrap(view + eff_hmd_yaw);
+        let barrel_world = wrap(owner_yaw + local_turret_yaw);
+        assert!(wrap(barrel_world - vr_cam_world).abs() < 1e-4, "zoomed barrel {barrel_world} != view {vr_cam_world}");
+
+        // Overlay/menu open (`enabled=false`) while car turns +0.4 rad, then closed (`enabled=true`):
+        // menu tick outputs 0, resume tick catches up the +0.4 rad car turn without applying menu head motion.
+        let prev_owner2 = owner_yaw;
+        owner_yaw = wrap(owner_yaw + 0.4);
+        let d_menu = f.step(1, 2, 3, 2032, Angles { yaw: 1.2, pitch: 0.0 }, wrap(owner_yaw + local_turret_yaw), owner_yaw, 0.0, false, true, 0.0, 0.0, 1.0);
+        assert_eq!(d_menu.yaw, 0.0);
+        local_turret_yaw = wrap(local_turret_yaw - wrap(owner_yaw - prev_owner2));
+        let d_resume = f.step(1, 2, 3, 2048, Angles { yaw: 1.3, pitch: 0.0 }, wrap(owner_yaw + local_turret_yaw), owner_yaw, 0.0, true, true, 0.0, 0.0, 1.0);
+        assert!((d_resume.yaw - 0.4).abs() < 1e-4, "expected +0.4 owner catch-up on resume, got {}", d_resume.yaw);
     }
 }

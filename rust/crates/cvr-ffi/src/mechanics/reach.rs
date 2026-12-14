@@ -14,6 +14,7 @@ use cvr_host::log;
 use red4ext_abi::cname::CName;
 use red4ext_abi::handle::Handle;
 use red4ext_abi::rtti::{Class, IType, RttiKind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 type R<T> = Result<T, String>;
@@ -151,6 +152,8 @@ pub(in crate::mechanics) enum Kind {
     Aim,
     Lock,
     Pull,
+    /// pointed at by the controller, holstered (ours: the reach's choosePointed)
+    Point,
 }
 /// One frame's mark of a hand: the thing's centre, its size (how far before the centre the ring hangs when `lift`
 /// does not say), the kind, whether it is in reach (near), the hand (where the ring opens to).
@@ -453,6 +456,122 @@ const MOUTH_NEAR: f64 = 0.17;
 const EAT_WAIT: f64 = 1.5;
 const ASK_WAIT: f64 = 0.6;
 const HAND_SLOTS: [&str; 2] = ["WeaponLeft", "WeaponRight"];
+// HOLSTERED, THE CONTROLLER POINTS (ours, r25-r29). With nothing in the weapon hand, a container or a body -- dead,
+// knocked out or defeated -- is chosen by the controller's own pointer ray, as far as POINT_REACH from the controller:
+// within POINTER_CONE of the ray or POINT_RADIUS of it (m), whichever is wider there; the thing already chosen keeps it
+// to POINT_KEEP times that. The ray pointing further down than POINT_DOWN chooses nothing. A body is pointed at by its
+// parts (the targeting system's points, which follow it as it lies); without them, BODY_LIFT above where it stands.
+const POINT_REACH: f64 = 2.66;
+const POINTER_CONE: f64 = 6.0 * core::f64::consts::PI / 180.0;
+const POINT_RADIUS: f64 = 0.15;
+const POINT_KEEP: f64 = 1.8;
+const POINT_DOWN: f64 = 0.94;
+// THE TRIGGER'S LASER (r27): a hand whose trigger is held (TRIG_ON, let go under TRIG_OFF) shows its pointer ray as a
+// world line (VRDebugLine) to the surface it meets or POINT_REACH: red, yellow while what it chose waits for the game
+// (LASER_WAIT, r29), green once the game offers it; LASER_DOT the size of the cross where it ends (m). While the
+// trigger stays held, what it chose stays chosen.
+const TRIG_ON: f64 = 0.6;
+const TRIG_OFF: f64 = 0.3;
+const LASER_RED: i32 = 2;
+const LASER_GREEN: i32 = 1;
+const LASER_WAIT: i32 = 4;
+const LASER_DOT: f32 = 0.012;
+const BODY_LIFT: f64 = 0.25;
+// A TALL OR WIDE CONTAINER (a locker, a wardrobe) is pointed at anywhere on it: the ray traced to the first surface it
+// meets (HIT_GROUPS, from HIT_START along it), and a container whose origin is within EXTENT_SIDE of that point across,
+// and from EXTENT_BELOW under to EXTENT_UP over it, is pointed at there -- the look-at aimed HIT_INTO into the surface,
+// so the game itself says which thing it is on. What the targeting system does not list is found by the probe: with
+// nothing chosen and a ray resting PROBE_STEADY s within PROBE_STILL m, the look-at turned onto that point for up to
+// PROBE_FOR s; a point with nothing is not asked again for PROBE_NO s within PROBE_NO_R m.
+const HIT_GROUPS: [&str; 6] = ["Static", "Terrain", "Dynamic", "Destructible", "AI", "Ragdoll"];
+const HIT_START: f64 = 0.25;
+const HIT_INTO: f64 = 0.03;
+const EXTENT_SIDE: f64 = 0.8;
+const EXTENT_BELOW: f64 = 0.3;
+const EXTENT_UP: f64 = 2.4;
+const PROBE_STEADY: f64 = 0.15;
+const PROBE_STILL: f64 = 0.12;
+const PROBE_FOR: f64 = 0.2;
+const PROBE_NO: f64 = 2.5;
+const PROBE_NO_R: f64 = 0.4;
+// A STEADIER CHOICE (r28): a thing pointed at is offered only when the game's loot prompt is on that very thing. The
+// game has POINT_CONFIRM s for it (found by a surface, CONFIRM_WITHIN); from POINT_NUDGE on, every NUDGE_EVERY s, its
+// look-at lets go for NUDGE_GAP s and comes back onto another of its points. One still not offered rests POINT_REST s
+// (found by a surface, SURFACE_REST s), only while a ray stays on it: off it UNDER_GONE s, it is asked again at once.
+// Of two things on the ray the nearer wins, the one chosen by KEEP_MARGIN m; between two hands, GAZE_PICK per radian
+// off the eyes' line. The outline is asked again every frame for OUTLINE_SETTLE s, then every OUTLINE_RENEW s (the
+// HUD's repaint took it off); a choice gone less than OUTLINE_GRACE s keeps it.
+const POINT_CONFIRM: f64 = 0.8;
+const POINT_NUDGE: f64 = 0.2;
+const NUDGE_EVERY: f64 = 0.15;
+const NUDGE_GAP: f64 = 0.05;
+const POINT_REST: f64 = 1.5;
+const SURFACE_REST: f64 = 3.0;
+const UNDER_GONE: f64 = 0.2;
+const KEEP_MARGIN: f64 = 0.05;
+const GAZE_PICK: f64 = 0.4;
+const OUTLINE_SETTLE: f64 = 0.5;
+const OUTLINE_RENEW: f64 = 0.1;
+const OUTLINE_GRACE: f64 = 0.12;
+// HOLSTERED, A LOOK OPENS NO LOOT (r28). With no hand choosing, the eyes resting on a container, a body or loot turn the
+// game's look-at away (straight up, HUSH_UP m over the eyes) while they stay on it: the eyes' ray within HUSH_NEAR m of
+// it, or within HUSH_TURN of where it was with the head within HUSH_MOVE m. And the game's loot list shows only what a
+// hand chose (LootingGameController.OnUpdateData given any other prompt as no prompt). HUSH_SWITCH (under the port's
+// lua folder) brings looking to loot back, read once.
+const HUSH_TURN: f64 = 6.0 * core::f64::consts::PI / 180.0;
+const HUSH_NEAR: f64 = 0.35;
+const HUSH_MOVE: f64 = 0.4;
+const HUSH_UP: f64 = 3.0;
+const HUSH_SWITCH: &str = "CyberpunkVRPort_Reach\\look_loot.txt";
+// STEADIER STILL (r29): a body the ray itself meets (BODY_GROUPS, within BODY_HIT m of one of its parts) is pointed at
+// where the ray meets it, and a ray that meets a body never makes the container behind or under it the one pointed at.
+const BODY_HIT: f64 = 0.45;
+const BODY_GROUPS: [&str; 2] = ["Ragdoll", "AI"];
+
+/// Whose look the game's look-at object is this frame (ours, S.aimKind): the eyes', a hand's, or none (turned away).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Eyes,
+    Hand,
+    Away,
+}
+/// How a thing pointed at was found (ours, T.via): the ray near its origin or a body's part; the surface the ray meets
+/// on it; the look-at on that surface on it (the one kept, or just found by the probe); a body where the ray meets it.
+/// Wide: all of its points (pointsOf, while the laser waits).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    Origin,
+    Extent,
+    Look,
+    Body,
+    Wide,
+}
+/// What a hand takes instead of a look (ours: pointable, handLoot).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lootable {
+    Container,
+    Body,
+    Loot,
+}
+/// What the eyes rest on while a look opens no loot, and where they were then (ours, S.hush).
+struct Hush {
+    thing: Thing,
+    o: V3,
+    d: V3,
+}
+/// The look-at turned onto the surface a resting ray is on (ours, S.probe).
+struct Probe {
+    hand: usize,
+    p: V3,
+    since: f64,
+}
+/// Pointed at and not offered yet: the look-at let go and put on the next of its points (ours, T.nudge).
+#[derive(Clone, Copy)]
+struct Nudge {
+    k: u32,
+    gap_till: Option<f64>,
+    next: f64,
+}
 
 #[derive(Clone, Copy)]
 struct Edible {
@@ -476,6 +595,20 @@ struct Thing {
     pos: Option<V3>,
     edible: Option<Edible>,
     far: bool,
+    /// ours: a body to loot, a container (a stash, a wardrobe), a body's targeting parts and where they are this frame,
+    /// found by the probe (when, by which hand), when the game's look-at was last on it
+    body: bool,
+    container: bool,
+    parts: Vec<Handle>,
+    points: Vec<V3>,
+    adopted: Option<(f64, usize)>,
+    look_seen: f64,
+}
+impl Thing {
+    /// A thing known by its entity alone (ours: a body, what the probe or the eyes found).
+    fn found(id: u64, entity: Handle) -> Thing {
+        Thing { id, entity, item: false, pos: None, edible: None, far: false, body: false, container: false, parts: Vec::new(), points: Vec::new(), adopted: None, look_seen: -9.0 }
+    }
 }
 /// What a hand holds to eat (S.eating).
 struct Eating {
@@ -505,6 +638,14 @@ struct WHand {
     grip: bool,
     grip_prev: bool,
     busy: bool,
+    /// ours: the trigger held (TRIG_ON / TRIG_OFF); holstered, the surface the pointer ray meets and its group
+    /// (HIT_GROUPS), where it rests and for how long; where the trigger's laser ends
+    trigger: bool,
+    hit: Option<V3>,
+    hit_group: Option<usize>,
+    still: Option<V3>,
+    steady_for: f64,
+    laser_end: Option<V3>,
 }
 struct Target {
     hand: usize,
@@ -518,6 +659,18 @@ struct Target {
     /// what the grip would take (main's T.offered)
     offered: Option<Thing>,
     said: bool,
+    /// ours, pointed at holstered: when first chosen, by what it was found, the point the look-at is on, the nudge, how
+    /// often the laser waited for it, held by the trigger, when the game last offered it, where the game's loot prompt
+    /// and its look-at were
+    first: f64,
+    via: Option<Via>,
+    at: Option<V3>,
+    nudge: Option<Nudge>,
+    waits: u32,
+    held: bool,
+    offered_at: Option<f64>,
+    prompt: Option<u64>,
+    looked: Option<u64>,
 }
 struct Flight {
     hand: usize,
@@ -558,6 +711,35 @@ struct World {
     swallow: Option<Swallow>,
     lit: Option<(Thing, i32)>,
     said_outline: bool,
+    /// ours (holstered pointing): what the game's look-at is on this frame, whose look it is and was last frame, a look
+    /// opening no loot this frame and on what, the probe and the points it found nothing at, what it found, the rests
+    /// of things pointed at (till, every way) and when a ray was last on each, the laser, the outline's times (on, sent,
+    /// wanted), the gate's last signal, and the log's counts
+    looked: Handle,
+    looked_id: Option<u64>,
+    look: Look,
+    look_was: Look,
+    hush_on: bool,
+    hush: Option<Hush>,
+    probe: Option<Probe>,
+    probe_no: Vec<(V3, f64)>,
+    probe_turn: usize,
+    adopted: std::collections::HashMap<u64, Thing>,
+    point_rest: std::collections::HashMap<u64, (f64, bool)>,
+    under: std::collections::HashMap<u64, f64>,
+    laser_at: Option<f64>,
+    laser_drew: bool,
+    lit_at: [f64; 3],
+    gate_at: f64,
+    hushes: u32,
+    point_says: u32,
+    lasers: u32,
+    outline_fails: u32,
+    /// SLOT-REFIND (our r32): when the slot component was last looked for among the player's, how it was found last (1
+    /// by its name, 2 by the scan) and how many kept ones were found on a player no longer in the world
+    slot_at: f64,
+    slot_how: u8,
+    slot_gone: u32,
 }
 
 struct State {
@@ -595,6 +777,29 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
             swallow: None,
             lit: None,
             said_outline: false,
+            looked: Handle::null(),
+            looked_id: None,
+            look: Look::Eyes,
+            look_was: Look::Eyes,
+            hush_on: false,
+            hush: None,
+            probe: None,
+            probe_no: Vec::new(),
+            probe_turn: 1,
+            adopted: Default::default(),
+            point_rest: Default::default(),
+            under: Default::default(),
+            laser_at: None,
+            laser_drew: false,
+            lit_at: [0.0; 3],
+            gate_at: -9.0,
+            hushes: 0,
+            point_says: 0,
+            lasers: 0,
+            outline_fails: 0,
+            slot_at: -99.0,
+            slot_how: 0,
+            slot_gone: 0,
         },
     });
     f(s)
@@ -656,7 +861,7 @@ const FREE_MEMO_MAX: usize = 64;
 /// or what the port put there (VRHandHolds). `ts` is the transaction system for both hands of a frame, fetched by the
 /// first hand that needs it (it was fetched once per hand).
 fn holds(memo: &mut FreeMemo, ts: &mut Option<Handle>, pl: &Handle, hand: usize) -> bool {
-    if cvr_rig::vrik::reach::hand_holds(hand as i32 - 1) {
+    if cvr_rig::vrik::reach::hand_holds(hand as i32 - 1) || cvr_rig::vrik::hand_claim::claimed(hand.wrapping_sub(1)) {
         return true;
     }
     let ts = ts.get_or_insert_with(|| super::game_system("GetTransactionSystem")).instance;
@@ -703,12 +908,35 @@ fn weapon_hand() -> usize {
         2
     }
 }
-/// Where a weapon sits in hand `hand`: that hand's hold slot of the player's ItemAttachmentSlots.
-fn hold_slot(w: &mut World, pl: &Handle, hand: usize) -> Option<(V3, Q)> {
+/// SLOT-REFIND (our r32, world.lua slotsOf): the scan below is looked for again every SLOT_RECHECK s regardless.
+const SLOT_RECHECK: f64 = 1.0;
+fn slots_of(w: &mut World, pl: &Handle) -> Option<Handle> {
+    let named = h(pl, "FindComponentByName", &[Value::U64(CName::hashed("ItemAttachmentSlots").0)]).unwrap_or(Handle::null());
+    if !named.is_null() {
+        if w.slot_how != 1 {
+            w.slot_how = 1;
+            log!("[VRReach] the hands' slots: the player's ItemAttachmentSlots, by its name (from Rust)\n");
+        }
+        w.slot_comp = None;
+        return Some(named);
+    }
     let owner = entity_id(pl).ok();
-    if owner != w.slot_owner {
+    if owner != w.slot_owner || w.time - w.slot_at >= SLOT_RECHECK {
         w.slot_comp = None;
         w.slot_owner = owner;
+    }
+    if let Some(c) = w.slot_comp.as_ref() {
+        let gone = match h(c, "GetEntity", &[]) {
+            Ok(e) => e.is_null() || m::<bool>(&e, "IsAttached", &[]) == Ok(false),
+            Err(_) => false,
+        };
+        if gone {
+            w.slot_comp = None;
+            w.slot_gone += 1;
+            if w.slot_gone <= 3 {
+                log!("[VRReach] the hands' slots: the component kept is on a player no longer in the world (a save loaded): found again (from Rust)\n");
+            }
+        }
     }
     if w.slot_comp.is_none() {
         for c in crate::engine_objects::entity_components(pl) {
@@ -717,8 +945,17 @@ fn hold_slot(w: &mut World, pl: &Handle, hand: usize) -> Option<(V3, Q)> {
                 break;
             }
         }
+        w.slot_at = w.time;
+        if w.slot_comp.is_some() && w.slot_how != 2 {
+            w.slot_how = 2;
+            log!("[VRReach] the hands' slots: no component by the name ItemAttachmentSlots; found among the player's components (from Rust)\n");
+        }
     }
-    let comp = w.slot_comp.clone()?;
+    w.slot_comp.clone()
+}
+/// Where a weapon sits in hand `hand`: that hand's hold slot of the player's ItemAttachmentSlots.
+fn hold_slot(w: &mut World, pl: &Handle, hand: usize) -> Option<(V3, Q)> {
+    let comp = slots_of(w, pl)?;
     let mut t = WorldTransform([0; 0x20]);
     let name = CName::hashed(if hand == 1 { "WeaponLeft" } else { "WeaponRight" });
     // SAFETY: the slot component, held; the transform's storage for the out parameter.
@@ -736,8 +973,18 @@ fn hold_slot(w: &mut World, pl: &Handle, hand: usize) -> Option<(V3, Q)> {
         }
     }
 }
-fn blocked_now(pl: &Handle) -> R<bool> {
+/// LOOT-06 (r85): V was in a vehicle at the last ask, and the times V got in that were told (the first ten).
+static IN_VEHICLE_WAS: AtomicBool = AtomicBool::new(false);
+static IN_VEHICLE_SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(in crate::mechanics) fn blocked_now(pl: &Handle) -> R<bool> {
     if cvr_render::menu_lobby::active() {
+        return Ok(true);
+    }
+    let in_vehicle = unsafe { core::ptr::read_volatile(&raw const cvr_rig::vrik::env::g_isInVehicle) };
+    if in_vehicle != IN_VEHICLE_WAS.swap(in_vehicle, Ordering::Relaxed) && in_vehicle && IN_VEHICLE_SAID.fetch_add(1, Ordering::Relaxed) < 10 {
+        cvr_host::vlog!("[VRReach] in a vehicle: no loot pointer and no loot chosen until V gets out; the triggers drive (LOOT-06) (from Rust)\n");
+    }
+    if in_vehicle {
         return Ok(true);
     }
     let r = super::requests_handler()?;
@@ -808,6 +1055,60 @@ fn offers() -> (Option<u64>, bool) {
 fn usable(e: &Handle) -> bool {
     is_a(e, "gameItemDropObject") || is_a(e, "gameItemObject") || is_a(e, "gameLootContainerBase") || is_a(e, "Device")
 }
+/// The class a live object is (IScriptable.GetClassName), "?" for none.
+fn class_of(e: &Handle) -> &'static str {
+    if e.is_null() {
+        return "?";
+    }
+    // SAFETY: the caller's live object, held.
+    unsafe { red4ext_abi::rtti::object_class(e.instance) }.map_or("?", |c| c.class_name().text())
+}
+/// A stash or a wardrobe (ours): a device with things in it, pointed at as a container is.
+fn is_storage(e: &Handle) -> bool {
+    if e.is_null() {
+        return false;
+    }
+    if is_a(e, "Stash") {
+        return true;
+    }
+    let n = class_of(e).to_lowercase();
+    ["wardrobe", "stash", "locker", "closet"].iter().any(|k| n.contains(k))
+}
+/// A body to loot (ours): a person dead, knocked out or defeated -- never the player. Whether it has anything on it is
+/// the game's to say: it offers its loot prompt or not, as for a look.
+fn body(e: &Handle) -> bool {
+    (|| -> R<bool> {
+        if !is_a(e, "ScriptedPuppet") || m::<bool>(e, "IsPlayer", &[])? {
+            return Ok(false);
+        }
+        Ok(m::<bool>(e, "IsDead", &[])?
+            || m::<bool>(e, "IsIncapacitated", &[])?
+            || super::lobby_rtti::static_call("ScriptedPuppet", "IsDefeated", &[super::lobby_rtti::A::H(e)])
+                .map(|o| super::lobby_rtti::Val::of(&o).bool())
+                .ok_or("IsDefeated failed")?)
+    })()
+    .unwrap_or(false)
+}
+/// What the look-at is on, if it is something to point at (ours): a container, a stash or a wardrobe, a body.
+fn pointable(e: &Handle) -> Option<Lootable> {
+    if e.is_null() {
+        None
+    } else if is_a(e, "gameLootContainerBase") || is_storage(e) {
+        Some(Lootable::Container)
+    } else if body(e) {
+        Some(Lootable::Body)
+    } else {
+        None
+    }
+}
+/// What a look opens no more, holstered (ours): what a hand could take instead -- a container or a body, listed or not,
+/// loot the targeting system lists (`t`), or loot just dropped that the next refresh lists.
+fn hand_loot(e: &Handle, t: Option<&Thing>) -> Option<Lootable> {
+    pointable(e).or_else(|| match t {
+        Some(t) => t.item.then_some(Lootable::Loot),
+        None => is_a(e, "gameItemDropObject").then_some(Lootable::Loot),
+    })
+}
 fn refresh(w: &mut World, pl: &Handle) {
     let mut list = Vec::new();
     let result = (|| -> R<(bool, u32)> {
@@ -841,6 +1142,7 @@ fn refresh(w: &mut World, pl: &Handle) {
         }
         let get = native_class_function("TS_TargetPartInfo", "GetComponent").ok_or("no TS_TargetPartInfo.GetComponent")?;
         let mut seen = std::collections::HashSet::new();
+        let mut bodies: std::collections::HashMap<u64, Vec<Handle>> = Default::default();
         let count;
         // SAFETY: the array's elements by its own type.
         unsafe {
@@ -857,9 +1159,18 @@ fn refresh(w: &mut World, pl: &Handle) {
                     continue;
                 }
                 let id = entity_id(&e)?;
-                if seen.insert(id) && usable(&e) {
+                if !seen.insert(id) {
+                    // ours: a body's further parts, each a point it is pointed at by
+                    if let Some(parts) = bodies.get_mut(&id) {
+                        parts.push(c);
+                    }
+                } else if body(&e) {
+                    bodies.insert(id, vec![c]);
+                    list.push(Thing { body: true, ..Thing::found(id, e) });
+                } else if usable(&e) {
                     let item = is_a(&e, "gameItemDropObject") || is_a(&e, "gameItemObject");
-                    let mut thing = Thing { id, entity: e, item, pos: None, edible: None, far: false };
+                    let container = is_a(&e, "gameLootContainerBase") || is_storage(&e);
+                    let mut thing = Thing { item, container, ..Thing::found(id, e) };
                     if item {
                         if !w.edible.contains_key(&id) {
                             if let Some(e) = edible_of(&thing.entity) {
@@ -871,6 +1182,11 @@ fn refresh(w: &mut World, pl: &Handle) {
                     }
                     list.push(thing);
                 }
+            }
+        }
+        for t in list.iter_mut() {
+            if let Some(parts) = bodies.remove(&t.id) {
+                t.parts = parts;
             }
         }
         Ok((true, count))
@@ -893,9 +1209,27 @@ fn refresh(w: &mut World, pl: &Handle) {
             }
         }
     }
+    // ours: what the look-at found that the list does not have (the probe), kept while it is there and near
+    let pp = m::<[f32; 4]>(pl, "GetWorldPosition", &[]).ok().map(v3_of);
+    let old = std::mem::take(&mut w.things);
+    w.adopted.retain(|id, t| {
+        if list.iter().any(|x| x.id == *id) {
+            return true;
+        }
+        let here = if alive(&t.entity) { m::<[f32; 4]>(&t.entity, "GetWorldPosition", &[]).ok().map(v3_of) } else { None };
+        if !here.zip(pp).is_some_and(|(here, pp)| len(sub(here, pp)) < EDIBLE_RANGE + 1.0) {
+            return false;
+        }
+        let mut t = t.clone();
+        t.look_seen = old.iter().find(|x| x.id == *id).map_or(t.look_seen, |x| x.look_seen);
+        list.push(t);
+        true
+    });
     w.things = list;
     let time = w.time;
     w.snubbed.retain(|_, till| *till >= time);
+    w.under.retain(|_, at| time - *at <= 5.0);
+    w.point_rest.retain(|_, r| r.0 >= time);
 }
 /// What an item lying about is to eat or drink (ItemActionsHelper's eat and drink actions): None before its item
 /// object answers, Some(None) for neither.
@@ -917,7 +1251,16 @@ fn edible_of(e: &Handle) -> Option<Option<Edible>> {
 /// Where a thing is this frame: its origin, nudged up a little for loot (a drop's origin is its bottom).
 fn where_of(t: &Thing) -> Option<V3> {
     let p = v3_of(m::<[f32; 4]>(&t.entity, "GetWorldPosition", &[]).ok()?);
-    Some([p[0], p[1], p[2] + if t.item { 0.02 } else { 0.0 }])
+    Some([p[0], p[1], p[2] + if t.item { 0.02 } else if t.body { BODY_LIFT } else { 0.0 }])
+}
+/// The points a body is pointed at by this frame (ours): its targeting parts where they are now (they follow it as it
+/// lies), or its place without them.
+fn body_points(t: &Thing) -> Vec<V3> {
+    let mut pts: Vec<V3> = t.parts.iter().filter_map(|c| m::<[[f32; 4]; 4]>(c, "GetLocalToWorld", &[]).ok()).map(|l2w| v3_of(l2w[3])).filter(|p| !p[0].is_nan()).collect();
+    if pts.is_empty() {
+        pts.extend(t.pos);
+    }
+    pts
 }
 fn hands(w: &mut World, pl: &Handle, dt: f64) -> R<()> {
     let wp = m::<[f32; 4]>(pl, "GetWorldPosition", &[])?;
@@ -946,10 +1289,15 @@ fn hands(w: &mut World, pl: &Handle, dt: f64) -> R<()> {
             hd.palm = Some((add(pos, qrot(pq, qrot(r, PALM_AT[hand - 1]))), qrot(pq, qrot(r, PALM_OUT[hand - 1]))));
         }
         let mut grip = 0.0;
+        let mut trig = 0.0;
         let was = hd.rel.take();
         if let Some(hits) = &hits {
             let (o, e) = (hits[4 * hand - 2], hits[4 * hand - 1]);
             grip = e[3] as f64;
+            trig = o[3] as f64;
+            if super::computer_pointer::live_hand() == hand {
+                trig = 0.0; // CMP-03 (r105): this hand's ray is a computer's pointer now, its trigger that pointer's click
+            }
             let d = sub(v3_of(e), v3_of(o));
             let l = len(d);
             if l > 1e-3 {
@@ -971,6 +1319,7 @@ fn hands(w: &mut World, pl: &Handle, dt: f64) -> R<()> {
         }
         hd.grip_prev = hd.grip;
         hd.grip = grip >= GRIP_ON || (hd.grip && grip > GRIP_OFF);
+        hd.trigger = trig >= TRIG_ON || (hd.trigger && trig > TRIG_OFF);
         hd.busy = busy;
     }
     Ok(())
@@ -981,7 +1330,7 @@ fn choose(w: &World, hd: &WHand) -> Option<(usize, Kind, f64)> {
     let fresh = |t: &Thing| w.snubbed.get(&t.id).copied().unwrap_or(-1.0) < w.time;
     let mut best: Option<(usize, f64)> = None;
     for (i, t) in w.things.iter().enumerate() {
-        if let Some(tp) = t.pos.filter(|_| fresh(t)) {
+        if let Some(tp) = t.pos.filter(|_| fresh(t) && !t.body) {
             let d = len(sub(tp, pos));
             if d < NEAR && best.is_none_or(|(_, bd)| d < bd) {
                 best = Some((i, d));
@@ -998,7 +1347,7 @@ fn choose(w: &World, hd: &WHand) -> Option<(usize, Kind, f64)> {
         (along > 0.1).then(|| (len(sub(v, mul(d, along))) - RAY_RADIUS).max(0.0).atan2(along))
     };
     for (i, t) in w.things.iter().enumerate() {
-        if let Some(tp) = t.pos.filter(|tp| fresh(t) && len(sub(*tp, pos)) <= if t.far { EDIBLE_RANGE } else { PULL_RANGE }) {
+        if let Some(tp) = t.pos.filter(|tp| fresh(t) && !t.body && len(sub(*tp, pos)) <= if t.far { EDIBLE_RANGE } else { PULL_RANGE }) {
             if let Some(mut a) = angle(sub(tp, o), dir) {
                 if a < if t.far { EDIBLE_CONE } else { POINT_CONE } {
                     if t.far {
@@ -1023,6 +1372,7 @@ fn choose(w: &World, hd: &WHand) -> Option<(usize, Kind, f64)> {
     best_a.map(|(i, a)| (i, Kind::Aim, a))
 }
 fn aim(w: &mut World, p: Option<V3>) {
+    w.look = if p.is_some() { Look::Hand } else { Look::Eyes };
     match p {
         Some(p) => {
             cvr_rig::vrik::reach::set_aim_point([p[0] as f32, p[1] as f32, p[2] as f32, 1.0]);
@@ -1039,6 +1389,258 @@ fn use_(w: &mut World) {
     cvr_rig::vrik::reach::set_use_seconds(USE_FOR);
     w.uses += 1;
 }
+
+// ---- holstered, the controller points (ours: POINT_*, HIT_*, EXTENT_*, PROBE_* at the top)
+
+/// The first surface the controller's ray meets within `reach` (m): the point, how far along the ray, and its group
+/// (HIT_GROUPS' index: a body's ragdoll is Ragdoll or AI). A group this build lacks finds nothing.
+fn pointer_hit(o: V3, d: V3, reach: f64) -> Option<(V3, f64, usize)> {
+    let sq = super::game_system("GetSpatialQueriesSystem");
+    if sq.is_null() {
+        return None;
+    }
+    let (a, b) = (add(o, mul(d, HIT_START)), add(o, mul(d, reach)));
+    let mut best: Option<(V3, f64, usize)> = None;
+    for (g, group) in HIT_GROUPS.iter().enumerate() {
+        if let Ok(Some(p)) = super::view::raycast(sq.instance, "SyncRaycastByCollisionGroup", a, b, group, &[Value::Bool(false), Value::Bool(false)]) {
+            let on = dot(sub(p, o), d);
+            if on > HIT_START * 0.5 && best.is_none_or(|(_, nearest, _)| on < nearest) {
+                best = Some((p, on, g));
+            }
+        }
+    }
+    best
+}
+/// The point the look-at is turned onto for the surface a hand's ray hit: a little into it, so the line from the eyes
+/// meets it.
+fn into_hit(hd: &WHand) -> Option<V3> {
+    hd.hit.zip(hd.ray).map(|(hit, (_, d))| add(hit, mul(d, HIT_INTO)))
+}
+/// The surface a hand's ray hit is a body's (BODY_GROUPS).
+fn body_hit(hd: &WHand) -> bool {
+    hd.hit.is_some() && hd.hit_group.is_some_and(|g| BODY_GROUPS.contains(&HIT_GROUPS[g]))
+}
+/// A ray is on a thing (touch): one no ray has been on for UNDER_GONE s is asked again at once.
+fn touch(w: &mut World, id: u64) {
+    let last = w.under.get(&id).copied();
+    if last != Some(w.time) {
+        if last.is_none_or(|l| w.time - l > UNDER_GONE) {
+            w.point_rest.remove(&id);
+        }
+        w.under.insert(id, w.time);
+    }
+}
+/// A thing pointed at the game would not offer rests (POINT_REST): found by the surface the ray meets (`surface`), only
+/// that way of finding it rests; by its origin or a body's parts, every way.
+fn resting(w: &mut World, id: u64, surface: bool) -> bool {
+    let Some(&(till, all)) = w.point_rest.get(&id) else { return false };
+    if w.time >= till {
+        w.point_rest.remove(&id);
+        return false;
+    }
+    all || surface
+}
+/// The points of a thing the look-at is turned onto by turns while the game offers nothing for it (POINT_NUDGE): a
+/// body's parts and its middle (where the ray meets it first, r29); a container's surface where the ray meets it, a
+/// little over its origin, and its origin. Found by the surface the ray meets, only that surface.
+fn points_of(t: &Thing, hd: &WHand, via: Option<Via>) -> Vec<V3> {
+    let into = into_hit(hd);
+    let mut pts = Vec::new();
+    if matches!(via, Some(Via::Extent | Via::Look)) {
+        pts.extend(into);
+    } else if t.body {
+        if matches!(via, Some(Via::Body | Via::Wide)) && body_hit(hd) {
+            pts.extend(into);
+        }
+        pts.extend(t.points.iter().copied());
+        pts.extend(t.pos);
+    } else if let Some(pos) = t.pos {
+        if let (Some(hit), Some(p)) = (hd.hit, into) {
+            let (dx, dy, up) = (hit[0] - pos[0], hit[1] - pos[1], hit[2] - pos[2]);
+            if (dx * dx + dy * dy).sqrt() <= EXTENT_SIDE && up >= -EXTENT_BELOW && up <= EXTENT_UP {
+                pts.push(p);
+            }
+        }
+        pts.push(add(pos, [0.0, 0.0, 0.35]));
+        pts.push(pos);
+    }
+    pts
+}
+/// HOLSTERED (choosePointed): the container or body the controller's ray is on within POINT_REACH -- the one already
+/// chosen (`keep`, and how it was found) with POINT_KEEP times the room: its index, how far off the ray beyond
+/// POINT_RADIUS (rad; below 0 within it: m), the point the look-at is turned onto, and by what it was found. Nothing
+/// while the ray points at the floor by the feet. What a ray is on is touched whether it rests or not.
+fn choose_pointed(w: &mut World, hand: usize, keep: Option<(u64, Option<Via>)>) -> Option<(usize, f64, V3, Via)> {
+    let hd = &w.hands[hand - 1];
+    let (o, d) = hd.ray?;
+    if hd.busy || d[2] < -POINT_DOWN {
+        return None;
+    }
+    let (hit, into, on_body) = (hd.hit, into_hit(hd), body_hit(hd));
+    let time = w.time;
+    // (what it is on: index, how far off, the point, by what, found by a surface)
+    let mut on: Vec<(usize, f64, V3, Via, bool)> = Vec::new();
+    for (i, t) in w.things.iter().enumerate() {
+        let Some(pos) = t.pos.filter(|_| t.container || t.body) else { continue };
+        let kept = keep.is_some_and(|(id, _)| id == t.id);
+        // (the look-at may miss a frame or two: a thing already chosen is kept that long)
+        let on_it = w.looked_id == Some(t.id) || (kept && time - t.look_seen < 0.15);
+        if let (Some(p), true) = (into, on_it) {
+            if (kept && keep.is_some_and(|(_, via)| via != Some(Via::Origin))) || t.adopted.is_some_and(|(at, by)| by == hand && time - at < 1.0) {
+                on.push((i, POINTER_CONE * 0.4, p, Via::Look, true));
+            }
+        }
+        // the ray meets a body: that body, never the container behind or under it (r29)
+        if let (true, true, Some(hit), Some(p)) = (t.body, on_body, hit, into) {
+            let mut near: Option<f64> = None;
+            for q in &t.points {
+                let dq = len(sub(*q, hit));
+                if near.is_none_or(|n| dq < n) {
+                    near = Some(dq);
+                }
+            }
+            if let Some(near) = near.filter(|n| *n <= BODY_HIT) {
+                on.push((i, -POINT_RADIUS - KEEP_MARGIN - 0.01 - near * 0.1, p, Via::Body, false));
+            }
+        }
+        if let (true, false, Some(hit), Some(p)) = (t.container, on_body, hit, into) {
+            let (dx, dy) = (hit[0] - pos[0], hit[1] - pos[1]);
+            let (across, up) = ((dx * dx + dy * dy).sqrt(), hit[2] - pos[2]);
+            let room = if kept { 1.25 } else { 1.0 };
+            if across <= EXTENT_SIDE * room && up >= -EXTENT_BELOW && up <= EXTENT_UP && len(sub(pos, o)) <= POINT_REACH + EXTENT_SIDE {
+                let mut a = POINTER_CONE * (0.5 + 0.5 * (across / EXTENT_SIDE).min(1.0));
+                if w.looked_id == Some(t.id) {
+                    // of containers side by side, the one the look-at is on
+                    a *= 0.5;
+                }
+                on.push((i, a, p, Via::Extent, true));
+            }
+        }
+        if w.snubbed.get(&t.id).copied().unwrap_or(-1.0) < time {
+            // kept within POINT_KEEP times the room; but between two things near the ray the nearer wins, by its
+            // distance from the ray (m, below 0 within POINT_RADIUS), the one kept by KEEP_MARGIN
+            let room = if kept { POINT_KEEP } else { 1.0 };
+            let mut here: Option<(f64, V3)> = None;
+            let points = if t.body { t.points.as_slice() } else { core::slice::from_ref(&pos) };
+            for &p in points {
+                let v = sub(p, o);
+                let along = dot(v, d);
+                if along > 0.1 && len(v) <= POINT_REACH * if kept { 1.1 } else { 1.0 } {
+                    let off = len(sub(v, mul(d, along)));
+                    if (off - POINT_RADIUS * room).atan2(along) < POINTER_CONE * room {
+                        let mut a = off - POINT_RADIUS - if kept { KEEP_MARGIN } else { 0.0 };
+                        if a > 0.0 {
+                            a = a.atan2(along);
+                        }
+                        if here.is_none_or(|(h, _)| a < h) {
+                            here = Some((a, p));
+                        }
+                    }
+                }
+            }
+            if let Some((a, p)) = here {
+                on.push((i, a, p, Via::Origin, false));
+            }
+        }
+    }
+    let mut best: Option<(usize, f64, V3, Via)> = None;
+    for (i, a, p, via, surface) in on {
+        let id = w.things[i].id;
+        touch(w, id);
+        if !resting(w, id, surface) && best.is_none_or(|(_, b, _, _)| a < b) {
+            best = Some((i, a, p, via));
+        }
+    }
+    best
+}
+/// What the game's look-at is on now (GetLookAtObject), and its id.
+fn looking(pl: &Handle) -> Option<(Handle, u64)> {
+    let targeting_held = super::game_system("GetTargetingSystem");
+    if targeting_held.is_null() {
+        return None;
+    }
+    // SAFETY: the targeting system with the player held.
+    let o = unsafe { call_handle(targeting_held.instance, "GetLookAtObject", &[Value::Handle(pl), Value::Bool(false), Value::Bool(false)]) }.filter(|o| !o.is_null())?;
+    let id = entity_id(&o).ok()?;
+    Some((o, id))
+}
+/// A point the probe found nothing at: not asked again for PROBE_NO s within PROBE_NO_R.
+fn refused(w: &mut World, p: V3) -> bool {
+    let time = w.time;
+    w.probe_no.retain(|(_, till)| *till >= time);
+    w.probe_no.iter().any(|(q, _)| len(sub(*q, p)) < PROBE_NO_R)
+}
+fn refuse(w: &mut World, p: Option<V3>) {
+    if let Some(p) = p {
+        w.probe_no.push((p, w.time + PROBE_NO));
+    }
+}
+/// With nothing chosen (the probe): the look-at turned onto the surface a resting ray is on, and what it finds there
+/// taken into the list. True while it holds the look-at.
+fn probe(w: &mut World) -> bool {
+    if let Some(pr) = w.probe.as_ref() {
+        let (hand, p, since) = (pr.hand, pr.p, pr.since);
+        let hd = &w.hands[hand - 1];
+        let (Some(hit), Some((ro, _)), false) = (hd.hit, hd.ray, hd.busy) else {
+            w.probe = None;
+            return false;
+        };
+        let into = into_hit(hd);
+        let kind = if w.time - since > 0.04 { pointable(&w.looked) } else { None };
+        if let (Some(kind), Some(id)) = (kind, w.looked_id) {
+            if !resting(w, id, true) {
+                let i = match w.things.iter().position(|t| t.id == id) {
+                    Some(i) => i,
+                    None => {
+                        let (container, body) = (kind == Lootable::Container, kind == Lootable::Body);
+                        w.things.push(Thing { container, body, ..Thing::found(id, w.looked.clone()) });
+                        w.things.len() - 1
+                    }
+                };
+                let time = w.time;
+                let t = &mut w.things[i];
+                t.adopted = Some((time, hand));
+                t.pos = where_of(t);
+                let t = t.clone();
+                w.adopted.insert(id, t);
+                w.probe = None;
+                log!(
+                    "[VRReach] the look-at on the pointer found {} {id} ({}) {:.2} m off (from Rust)\n",
+                    if kind == Lootable::Body { "a body" } else { "a container" },
+                    class_of(&w.looked),
+                    len(sub(hit, ro))
+                );
+                aim(w, into);
+                return true;
+            }
+        }
+        if w.time - since > PROBE_FOR {
+            refuse(w, Some(p));
+            w.probe = None;
+            return false;
+        }
+        aim(w, into);
+        return true;
+    }
+    // the hands take turns, so a ray resting on a wall does not keep the other hand's from being asked
+    for k in 0..2 {
+        let h = (w.probe_turn + k) % 2 + 1;
+        let (hit, busy, steady) = (w.hands[h - 1].hit, w.hands[h - 1].busy, w.hands[h - 1].steady_for);
+        let Some(hit) = hit.filter(|_| !busy) else { continue };
+        if steady >= PROBE_STEADY && !refused(w, hit) {
+            let (owner, hub) = offers();
+            if owner.is_some() || hub {
+                return false;
+            }
+            w.probe = Some(Probe { hand: h, p: hit, since: w.time });
+            w.probe_turn = h % 2;
+            let into = into_hit(&w.hands[h - 1]);
+            aim(w, into);
+            return true;
+        }
+    }
+    false
+}
 /// The weapon a thing on the ground is (its ItemID), or None.
 fn weapon_in(t: &Thing) -> Option<[u8; 16]> {
     let io = if is_a(&t.entity, "gameItemDropObject") { h(&t.entity, "GetItemObject", &[]).ok()? } else { t.entity.clone() };
@@ -1051,6 +1653,8 @@ fn weapon_in(t: &Thing) -> Option<[u8; 16]> {
 /// What hand `hand` takes: the interaction button pressed on it, and a weapon taken by the weapon hand drawn into it.
 fn take(w: &mut World, hand: usize, t: &Thing) {
     use_(w);
+    // SHD-03 (our r29, world.lua take): a data shard read as it is taken appears in this hand (data_shard.rs TOOK)
+    *LAST_TAKE.lock().unwrap_or_else(|p| p.into_inner()) = Some((hand, std::time::Instant::now()));
     if hand == weapon_hand() {
         if let Some(id) = weapon_in(t) {
             w.draw = Some(Draw { id, till: w.time + DRAW_WITHIN });
@@ -1304,6 +1908,440 @@ fn swallow_frame(w: &mut World, pl: &Handle) {
     }
 }
 
+// ---- holstered, a look opens no loot (ours: HUSH_* at the top)
+
+/// The eyes: the game's camera, where its look-at ray starts, and the way it looks; None without one.
+fn eyes_ray() -> Option<(V3, V3)> {
+    let (o, f) = super::view::camera().ok().flatten()?;
+    let d = v3_of(f);
+    if o[0].is_nan() || d[0].is_nan() {
+        return None;
+    }
+    let l = len(d);
+    (l >= 1e-3).then(|| (o, mul(d, 1.0 / l)))
+}
+/// The look-at turned away from everything: straight up from the eyes.
+fn look_away(w: &mut World) {
+    match eyes_ray() {
+        Some((o, _)) => {
+            aim(w, Some(add(o, [0.0, 0.0, HUSH_UP])));
+            w.look = Look::Away;
+        }
+        None => aim(w, None),
+    }
+}
+/// Whether the eyes' ray passes within HUSH_NEAR of a thing: of a body's parts, of a container from its foot up its
+/// height, of loot.
+fn eyes_on(o: V3, d: V3, t: &Thing) -> bool {
+    let near = |p: V3| {
+        let v = sub(p, o);
+        let on = dot(v, d);
+        on > 0.05 && on < POINT_REACH + 2.0 && len(sub(v, mul(d, on))) <= HUSH_NEAR
+    };
+    if t.body {
+        return body_points(t).into_iter().any(near);
+    }
+    let Some(p) = t.pos else { return false };
+    near(p) || (t.container && (1..=4).any(|k| near(add(p, [0.0, 0.0, EXTENT_UP * f64::from(k) / 4.0]))))
+}
+fn hush_say(w: &mut World, t: &Thing, why: &str) {
+    w.hushes += 1;
+    if w.hushes > 12 {
+        return;
+    }
+    let what = if t.body { "a body " } else if t.container { "a container " } else { "loot " };
+    cvr_host::vlog!(
+        "[VRReach] holstered, looking opens no loot: the look-at turned away from {what}{} ({why}){} (from Rust)\n",
+        t.id,
+        if w.hushes == 12 { "; no more of these lines" } else { "" }
+    );
+}
+/// With no hand choosing, holstered: while the eyes rest on a container, a body or loot, the game's look-at is turned
+/// away from it, so the game offers nothing there. `was`: what a hand chose until this frame. True while it is turned
+/// away.
+fn hush_frame(w: &mut World, was: Option<&Target>) -> bool {
+    if !w.hush_on {
+        w.hush = None;
+        return false;
+    }
+    let Some((o, d)) = eyes_ray() else {
+        w.hush = None;
+        return false;
+    };
+    let mut hs = w.hush.take();
+    // a hand has just let go of what the eyes are on: away at once, before a look opens it again
+    if let Some(t) = was.map(|t| &t.thing).filter(|t| hs.is_none() && alive(&t.entity) && (t.container || t.body || t.item) && eyes_on(o, d, t)) {
+        hush_say(w, t, "a hand let go of it with the eyes on it");
+        hs = Some(Hush { thing: t.clone(), o, d });
+    }
+    // the eyes' own look-at, last frame, on one
+    if let (true, Look::Eyes, false, Some(id)) = (hs.is_none(), w.look_was, w.looked.is_null(), w.looked_id) {
+        let i = w.things.iter().position(|t| t.id == id);
+        if let Some(kind) = hand_loot(&w.looked, i.map(|i| &w.things[i])) {
+            let t = match i {
+                Some(i) => w.things[i].clone(),
+                None => {
+                    let (body, container, item) = (kind == Lootable::Body, kind == Lootable::Container, kind == Lootable::Loot);
+                    let mut t = Thing { body, container, item, ..Thing::found(id, w.looked.clone()) };
+                    t.pos = where_of(&t);
+                    t
+                }
+            };
+            hush_say(w, &t, "the eyes are on it");
+            hs = Some(Hush { thing: t, o, d });
+        }
+    }
+    let Some(hs) = hs else { return false };
+    // kept while the eyes stay on it; once they leave, the eyes' own look-at for a frame, and what it rests on decides
+    // again
+    let still = alive(&hs.thing.entity) && (eyes_on(o, d, &hs.thing) || (len(sub(o, hs.o)) <= HUSH_MOVE && dot(d, hs.d) >= HUSH_TURN.cos()));
+    if !still {
+        return false;
+    }
+    w.hush = Some(hs);
+    aim(w, Some(add(o, [0.0, 0.0, HUSH_UP])));
+    w.look = Look::Away;
+    true
+}
+
+// ---- holstered, the loot list shows only what a hand chose (ours: the loot list's gate)
+
+/// What the gate's hook reads, set by each tick's gate_frame: kept out of STATE, since the hook runs inside the game's
+/// own UI updates and inside the signal below, and never takes STATE (nor holds this across a game call).
+struct Gate {
+    /// the hook is in, and not turned off by its failures
+    on: bool,
+    fails: u32,
+    /// holstered and in play at the last tick, and when that tick was
+    hush_on: bool,
+    tick_at: Option<std::time::Instant>,
+    /// any prompt shows (the probe asking, the look-at held for a test); and the owners one shows for (what a hand
+    /// chose and the game offers it, for the palm's loot one beside it, a flight, a meal, what the probe just found)
+    any: bool,
+    allowed: Vec<u64>,
+    /// the things round the player, and whether each is what a hand takes instead (loot, a container, a body)
+    listed: Vec<(u64, bool)>,
+    /// what the list was last given: its owner, and whether as no prompt (None: a failure)
+    saw: Option<(Option<u64>, bool)>,
+}
+static GATE: Mutex<Gate> = Mutex::new(Gate { on: false, fails: 0, hush_on: false, tick_at: None, any: false, allowed: Vec::new(), listed: Vec::new(), saw: None });
+static GATE_TRIED: AtomicBool = AtomicBool::new(false);
+/// HUSH_SWITCH is there: a look loots as the game lets it
+static HUSH_OFF: AtomicBool = AtomicBool::new(false);
+/// The list's prompt to be given again, once STATE is let go.
+static GATE_SIGNAL: AtomicBool = AtomicBool::new(false);
+fn gate() -> std::sync::MutexGuard<'static, Gate> {
+    GATE.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// Once: the switch file read at the first tick; without it, the gate hooked at the first tick the port's hooks may go
+/// in (after NightCoop's wraps). With it, nothing is hooked.
+fn gate_install() {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| {
+        let switch = cvr_host::paths::file(cvr_host::paths::Folder::Lua, HUSH_SWITCH);
+        if std::fs::File::open(&switch).is_ok() {
+            HUSH_OFF.store(true, Ordering::Relaxed);
+            log!("[VRReach] holstered, looking loots as the game lets it: {} is there (from Rust)\n", switch.display());
+        }
+    });
+    if HUSH_OFF.load(Ordering::Relaxed) || GATE_TRIED.load(Ordering::Relaxed) || !super::coop_gate::hooks_may_install() {
+        return;
+    }
+    GATE_TRIED.store(true, Ordering::Relaxed);
+    let ok = crate::script_hooks::install("LootingGameController", "OnUpdateData", crate::script_hooks::Kind::Override, gate_hook);
+    gate().on = ok;
+    log!(
+        "[VRReach] holstered, the loot list shows only what a hand chose: {} (no {}) (from Rust)\n",
+        if ok { "gated" } else { "not gated: LootingGameController.OnUpdateData not hooked" },
+        cvr_host::paths::file(cvr_host::paths::Folder::Lua, HUSH_SWITCH).display()
+    );
+}
+/// LootingGameController.OnUpdateData: a prompt the gate holds back is given to the list as no prompt.
+fn gate_hook(call: &mut crate::script_hooks::Call) {
+    if let Err(e) = gate_value(call) {
+        let (fails, off) = {
+            let mut g = gate();
+            g.saw = None;
+            g.fails += 1;
+            let off = g.fails >= 20 && g.on;
+            if off {
+                g.on = false;
+            }
+            (g.fails, off)
+        };
+        if fails == 1 {
+            log!("[VRReach] the loot list's gate: {e} (from Rust)\n");
+        }
+        if off {
+            log!("[VRReach] the loot list's gate is off for this session: it failed 20 times (from Rust)\n");
+        }
+    }
+}
+/// The list's data as the gate passes it on (gateValue): Ok(false) as it is (the original runs after the hook); Ok(true)
+/// answered -- the original run with the same prompt not active, and the caller's value put back after it.
+fn gate_value(call: &mut crate::script_hooks::Call) -> R<bool> {
+    let (p, ty) = call.arg(0).ok_or("no value")?;
+    if ty.name().text() != "Variant" {
+        return Err(format!("its value is {}, not a Variant", ty.name().text()));
+    }
+    // SAFETY: a Variant: its type word (the inline flag in the low bit), then the value inline or behind a pointer.
+    let (inner, data) = unsafe {
+        let word = *(p as *const usize);
+        let data = if word & 1 != 0 { (p as *mut u8).add(8) as *mut c_void } else { *((p as *const u8).add(8) as *const *mut c_void) };
+        (((word & !1) as *const IType).as_ref(), data)
+    };
+    let Some(inner) = inner.filter(|t| t.kind() == RttiKind::Class as u8 && !data.is_null()) else {
+        gate().saw = Some((None, false));
+        return Ok(false);
+    };
+    // SAFETY: a struct type is its Class; the LootData value's fields.
+    let class = unsafe { &*(inner as *const IType as *const Class) };
+    let (active, owner) = unsafe { (*(field_in(data, class, "isActive")?.0 as *const bool), *(field_in(data, class, "ownerId")?.0 as *const u64)) };
+    if !active {
+        gate().saw = Some((None, false));
+        return Ok(false);
+    }
+    let (gated, allowed, listed) = {
+        let g = gate();
+        let gated = g.on && g.hush_on && g.tick_at.is_some_and(|t| t.elapsed().as_secs_f64() < 0.5);
+        (gated, g.any || g.allowed.contains(&owner), g.listed.iter().find(|(id, _)| *id == owner).map(|(_, yes)| *yes))
+    };
+    let quiet = gated && !allowed && listed.unwrap_or_else(|| owner_hand_loot(&[], owner));
+    gate().saw = Some((Some(owner), false));
+    if !quiet {
+        return Ok(false);
+    }
+    let mut copy = crate::script_call::Owned::of_type(inner).ok_or("no copy of the loot data")?;
+    let mut was = crate::script_call::Owned::of_type(ty).ok_or("no copy of the value")?;
+    // SAFETY: the copies made by their own types; the copy's isActive by RTTI.
+    unsafe {
+        inner.assign(copy.as_mut_ptr().cast(), data);
+        *(field_in(copy.as_mut_ptr().cast(), class, "isActive")?.0 as *mut bool) = false;
+        ty.assign(was.as_mut_ptr().cast(), p);
+    }
+    // ToVariant: the type, then the value behind a pointer; the call's argument is assigned from it (these bytes are
+    // never destroyed as a Variant), the original runs with it, and the caller's own value goes back
+    let quiet_value: [usize; 3] = [inner as *const IType as usize, copy.as_ptr() as usize, 0];
+    call.set_arg_from(0, quiet_value.as_ptr().cast());
+    if let Some(saw) = gate().saw.as_mut() {
+        saw.1 = true;
+    }
+    call.original();
+    call.set_arg_from(0, was.as_ptr().cast());
+    Ok(true)
+}
+/// Whether a prompt's owner is what a hand could take instead (ownerHandLoot): listed loot, a container or a body,
+/// listed or not, loot just dropped.
+fn owner_hand_loot(listed: &[(u64, bool)], owner: u64) -> bool {
+    match listed.iter().find(|(id, _)| *id == owner) {
+        Some(&(_, yes)) => yes,
+        None => find_entity(owner).is_ok_and(|e| hand_loot(&e, None).is_some()),
+    }
+}
+/// Each tick (gateFrame): what the hook reads, set; and the prompt the list was given before the choice changed asked
+/// to be given again (the board signalled after the tick): shown now a hand has chosen it, hidden now none has. At most
+/// ten times a second.
+fn gate_frame(w: &mut World) {
+    if !gate().on {
+        return;
+    }
+    let time = w.time;
+    let mut allowed: Vec<u64> = Vec::new();
+    if let Some(t) = w.target.as_ref() {
+        allowed.push(t.thing.id);
+        allowed.extend(t.offered.as_ref().map(|o| o.id));
+        if let Some(p) = t.thing.pos.filter(|_| t.how != Kind::Point) {
+            allowed.extend(w.things.iter().filter(|o| o.pos.is_some_and(|q| len(sub(q, p)) <= BESIDE)).map(|o| o.id));
+        }
+    }
+    allowed.extend(w.flight.as_ref().map(|f| f.thing.id));
+    allowed.extend(w.eating.as_ref().map(|e| e.thing.id));
+    allowed.extend(w.adopted.values().filter(|a| a.adopted.is_some_and(|(at, _)| time - at < 1.0)).map(|a| a.id));
+    let any = w.probe.is_some() || w.held.is_some();
+    let listed: Vec<(u64, bool)> = w.things.iter().map(|t| (t.id, t.item || t.container || t.body)).collect();
+    // the prompt now, read only when it can matter: holstered, or given as no prompt last
+    let saw = gate().saw;
+    let need = w.hush_on || saw.is_some_and(|(_, quiet)| quiet);
+    let owner = if need { offers().0 } else { None };
+    let quiet = owner.is_some_and(|o| w.hush_on && !any && !allowed.contains(&o) && owner_hand_loot(&listed, o));
+    {
+        let mut g = gate();
+        g.hush_on = w.hush_on;
+        g.tick_at = Some(std::time::Instant::now());
+        g.any = any;
+        g.allowed = allowed;
+        g.listed = listed;
+    }
+    let stale = need
+        && match saw {
+            None => quiet,
+            Some((o, q)) => o == owner && q != quiet,
+        };
+    if stale && time - w.gate_at >= 0.1 {
+        w.gate_at = time;
+        GATE_SIGNAL.store(true, Ordering::Relaxed);
+    }
+}
+/// UIInteractions.LootData signalled: its listeners (the loot list's OnUpdateData, the gate's hook on it) run at once,
+/// so this runs only after the tick has let STATE go.
+fn signal_loot() {
+    let ok = (|| -> R<()> {
+        let defs = super::boards::defs()?;
+        let d = super::boards::definition(&defs, "UIInteractions")?;
+        let board = super::boards::system_board(d)?;
+        if board.is_null() {
+            return Err("no board".into());
+        }
+        m::<()>(&board, "SignalVariant", &[Value::Ptr(super::boards::field(d, "LootData")?)])
+    })();
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        log!("[VRReach] the loot list's prompt given again (SignalVariant): {} (from Rust)\n", ok.err().unwrap_or_else(|| "signalled".into()));
+    }
+}
+
+// ---- pointed at, for the log (ours: pointSay)
+
+/// What is on a container or a body (r29): how many things (-1: not known), how many of them ammo, and whether the game
+/// calls a body looted (None: not a body, or not known).
+fn contents(e: &Handle) -> (i32, i32, Option<bool>) {
+    let (mut n, mut ammo) = (-1, 0);
+    let ts = super::game_system("GetTransactionSystem");
+    if let Some((Some(ok), items)) = super::lobby_rtti::call_outs(&ts, "GetItemList", &[super::lobby_rtti::A::H(e)], 1) {
+        if let (true, Some(items)) = (super::lobby_rtti::Val::of(&ok).bool(), items.first().map(super::lobby_rtti::Val::of)) {
+            n = 0;
+            let con_ammo = crate::script_call::enum_value("gamedataItemType", "Con_Ammo");
+            for i in 0..items.len() {
+                n += 1;
+                let item = items.at(i).map_or_else(Handle::null, |v| v.handle());
+                let ty = super::lobby_rtti::call(&item, "GetItemType", &[]).and_then(|o| super::lobby_rtti::Val::of(&o).num());
+                if ty.zip(con_ammo).is_some_and(|(t, c)| t as i64 == c) {
+                    ammo += 1;
+                }
+            }
+        }
+    }
+    let looted = if is_a(e, "gamePuppet") { m::<bool>(e, "IsLooted", &[]).ok() } else { None };
+    (n, ammo, looted)
+}
+fn kind_of(w: &World, id: u64) -> &'static str {
+    match w.things.iter().find(|t| t.id == id) {
+        None => "",
+        Some(t) if t.body => "a body ",
+        Some(t) if t.container => "a container ",
+        Some(_) => "loot ",
+    }
+}
+fn via_name(via: Option<Via>) -> &'static str {
+    match via {
+        Some(Via::Origin) => "origin",
+        Some(Via::Extent) => "extent",
+        Some(Via::Look) => "look",
+        Some(Via::Body) => "body",
+        Some(Via::Wide) => "wide",
+        None => "nil",
+    }
+}
+/// One line for a thing pointed at: offered (and after how long), or given up -- or, the laser on it, not given up
+/// (`waiting`): where the game's prompt was meanwhile, how many of its points were tried, and why it may be (r29): how
+/// far it is from where the player stands and from the eyes, what is on it, and what the game's look-at was on.
+fn point_say(w: &mut World, t: &Target, offered: bool, waiting: bool) {
+    w.point_says += 1;
+    if w.point_says > 150 {
+        return;
+    }
+    let th = &t.thing;
+    let from = t.at.zip(w.hands[t.hand - 1].ray).map_or(-1.0, |(at, (o, _))| len(sub(at, o)));
+    let head = format!(
+        "[VRReach] pointed at {} {} ({} hand) from {from:.2} m ({})",
+        if th.body { "a body" } else { "a container" },
+        th.id,
+        if t.hand == 1 { "left" } else { "right" },
+        via_name(t.via)
+    );
+    if offered {
+        cvr_host::vlog!(
+            "{head}, the game offers it{} after {:.2} s{} (from Rust)\n",
+            t.nudge.map(|n| format!(" at its point {}", n.k)).unwrap_or_default(),
+            w.time - t.first,
+            if t.waits > 0 { ", the laser waiting for it" } else { "" }
+        );
+    } else {
+        let prompt = t.prompt.map_or_else(|| "no loot prompt up".to_string(), |p| format!("its prompt on {}{p}", kind_of(w, p)));
+        let by_surface = matches!(t.via, Some(Via::Extent | Via::Look));
+        let mut why = String::new();
+        if let Some(at) = t.at.or(th.pos) {
+            let pp = m::<[f32; 4]>(&player(), "GetWorldPosition", &[]).map_or(-1.0, |p| len(sub(at, v3_of(p))));
+            let eo = eyes_ray().map_or(-1.0, |(o, _)| len(sub(at, o)));
+            why = format!("; {pp:.2} m from where the player stands, {eo:.2} m from the eyes");
+        }
+        let (n, ammo, looted) = contents(&th.entity);
+        if n < 0 {
+            why += "; what is on it not known";
+        } else {
+            why += &format!("; {n} things on it{}", if n > 0 && ammo == n { ", all ammo" } else { "" });
+        }
+        why += match looted {
+            None => "",
+            Some(true) => ", looted",
+            Some(false) => ", not looted",
+        };
+        why += &match t.looked {
+            None => "; the look-at on nothing".to_string(),
+            Some(l) if l == th.id => "; the look-at on it".to_string(),
+            Some(l) => format!("; the look-at on {}{l}", kind_of(w, l)),
+        };
+        log!(
+            "{head}: the game offered nothing for it in {:.2} s ({prompt}; nudged {} times){why}{} (from Rust)\n",
+            if by_surface { CONFIRM_WITHIN } else { POINT_CONFIRM },
+            t.nudge.map_or(0, |n| n.k),
+            if waiting { "; the laser stays on it, yellow, its look-at going on over its points" } else { "" }
+        );
+    }
+    if w.point_says == 150 {
+        log!("[VRReach] (no more lines on pointing this session) (from Rust)\n");
+    }
+}
+/// Pointed at and not offered (yet): from POINT_NUDGE on its look-at lets go a moment and comes back onto another of its
+/// points, every NUDGE_EVERY s (found by the surface the ray meets, the game's word on that point is the answer, in
+/// CONFIRM_WITHIN s). With the laser on it, it is never given up for the game's silence (r29); otherwise one the game
+/// will not loot rests while a ray stays on it, and what the probe took into the list leaves it.
+fn point_unoffered(w: &mut World, hand: usize, owner: Option<u64>, holstered: bool) {
+    let time = w.time;
+    let (trigger, hit) = (w.hands[hand - 1].trigger, w.hands[hand - 1].hit);
+    let Some(t) = w.target.as_mut() else { return };
+    let since = t.since.max(if t.held { t.offered_at.unwrap_or(-9.0) } else { -9.0 });
+    let by_surface = matches!(t.via, Some(Via::Extent | Via::Look));
+    if owner.is_some() {
+        t.prompt = owner;
+    }
+    if (!by_surface || t.waits > 0) && time - since > POINT_NUDGE && t.nudge.is_none_or(|n| time >= n.next) {
+        t.nudge = Some(Nudge { k: t.nudge.map_or(0, |n| n.k) + 1, gap_till: Some(time + NUDGE_GAP), next: time + NUDGE_GAP + NUDGE_EVERY });
+    }
+    let within = if by_surface { CONFIRM_WITHIN } else { POINT_CONFIRM };
+    if time - since > within && holstered && trigger {
+        t.waits += 1;
+        t.since = time;
+        if t.waits == 1 {
+            let t = w.target.take().expect("set above");
+            point_say(w, &t, false, true);
+            w.target = Some(t);
+        }
+    } else if time - since > within {
+        let (id, adopted) = (t.thing.id, t.thing.adopted.is_some());
+        w.point_rest.insert(id, (time + if by_surface { SURFACE_REST } else { POINT_REST }, !by_surface));
+        if by_surface && adopted {
+            w.adopted.remove(&id);
+            if let Some(x) = w.things.iter_mut().find(|x| x.id == id) {
+                x.adopted = None;
+            }
+            refuse(w, hit);
+        }
+        let t = w.target.take().expect("set above");
+        point_say(w, &t, false, false);
+    }
+}
+
 // ---- the outline
 fn outline(w: &mut World, t: &Thing, index: i32) {
     let on = |e: &Handle| -> bool {
@@ -1326,18 +2364,28 @@ fn outline(w: &mut World, t: &Thing, index: i32) {
             }
         }
     }
-    if !ok || !w.said_outline {
+    // (ours: asked again and again now, so its failures are said five times at most)
+    w.outline_fails += u32::from(!ok);
+    if (!ok && w.outline_fails <= 5) || !w.said_outline {
         w.said_outline = true;
         log!("[VRReach] outline {index} on {}: {} (from Rust)\n", t.id, if ok { "asked" } else { "failed" });
     }
 }
 /// What is outlined follows what is chosen: the renderer asked only when that changes.
 fn outline_frame(w: &mut World) {
-    let want = if let Some(f) = w.flight.as_ref() {
+    let mut want = if let Some(f) = w.flight.as_ref() {
         Some((f.thing.clone(), OUTLINE_LOCK))
     } else {
         w.target.as_ref().and_then(|t| t.offered.clone().map(|o| (o, if t.locked { OUTLINE_LOCK } else { OUTLINE_AIM })))
     };
+    // ours (r28): a choice gone for less than OUTLINE_GRACE s keeps it
+    if let Some((lit, index)) = w.lit.as_ref() {
+        if want.as_ref().is_some_and(|(t, i)| t.id == lit.id && i == index) {
+            w.lit_at[2] = w.time;
+        } else if want.is_none() && w.time - w.lit_at[2] < OUTLINE_GRACE && alive(&lit.entity) {
+            want = Some((lit.clone(), *index));
+        }
+    }
     if let Some((lit, index)) = w.lit.clone() {
         if want.as_ref().is_none_or(|(t, i)| t.id != lit.id || *i != index) {
             if alive(&lit.entity) {
@@ -1346,16 +2394,73 @@ fn outline_frame(w: &mut World) {
             w.lit = None;
         }
     }
-    if let (Some((t, index)), None) = (want, w.lit.as_ref()) {
-        if alive(&t.entity) {
-            outline(w, &t, index);
-            w.lit = Some((t, index));
+    // ours (r28): asked again every frame for OUTLINE_SETTLE s after it goes on, then every OUTLINE_RENEW s -- the game's
+    // HUD repaints what its loot prompt is on as that prompt moves, and the repaint took it off
+    let Some((t, index)) = want.filter(|(t, _)| alive(&t.entity)) else { return };
+    if w.lit.is_none() {
+        outline(w, &t, index);
+        w.lit = Some((t, index));
+        w.lit_at = [w.time; 3];
+    } else if w.time - w.lit_at[0] < OUTLINE_SETTLE || w.time - w.lit_at[1] >= OUTLINE_RENEW {
+        outline(w, &t, index);
+        w.lit_at[1] = w.time;
+    }
+}
+
+// ---- the trigger's laser (ours: TRIG_*, LASER_* at the top)
+
+/// Each holstered hand whose trigger is held: its pointer ray as a world line, from the controller to where it ends,
+/// and a small cross there. The plugin draws the lines it was given at the last flush for 250 ms; with the collision
+/// view on, that view's own flush carries these too, so this flushes only while the view is off -- and once more when
+/// the laser goes, so it does not linger.
+fn laser_frame(w: &mut World) {
+    let mut drew = false;
+    if w.laser_at == Some(w.time) {
+        for hand in 1..=2 {
+            let hd = &w.hands[hand - 1];
+            let Some((o, d)) = hd.ray.filter(|_| hd.trigger && !hd.busy) else { continue };
+            let e = hd.laser_end.unwrap_or_else(|| add(o, mul(d, POINT_REACH)));
+            // green: offered; yellow: on a container or a body the game has not offered yet (r29); red: on nothing
+            let c = match w.target.as_ref().filter(|t| t.hand == hand && t.how == Kind::Point) {
+                Some(t) if t.confirmed => LASER_GREEN,
+                Some(_) => LASER_WAIT,
+                None => LASER_RED,
+            };
+            let (a, b) = (super::view::v4(o, 1.0), super::view::v4(e, 1.0));
+            // SAFETY: the plugin's own natives; the points' storage outlives the calls.
+            unsafe {
+                crate::script_call::call_native::<bool>("VRDebugLine", &[Value::Ptr(a.as_ptr().cast()), Value::Ptr(b.as_ptr().cast()), Value::Int32(c)]);
+                crate::script_call::call_native::<bool>("VRDebugPoint", &[Value::Ptr(b.as_ptr().cast()), Value::Float(LASER_DOT), Value::Int32(c)]);
+            }
+            drew = true;
         }
     }
+    if drew || w.laser_drew {
+        // SAFETY: as above.
+        unsafe {
+            if crate::script_call::call_native::<bool>("VRDebugOn", &[]) != Some(true) {
+                crate::script_call::call_native::<bool>("VRDebugFlush", &[]);
+            }
+        }
+    }
+    if drew != w.laser_drew {
+        w.lasers += u32::from(drew);
+        if w.lasers <= 20 {
+            if drew {
+                cvr_host::vlog!("[VRReach] the trigger's laser on ({}) (from Rust)\n", w.lasers);
+            } else {
+                cvr_host::vlog!("[VRReach] the trigger's laser off (from Rust)\n");
+            }
+        }
+    }
+    w.laser_drew = drew;
 }
 
 fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     w.time += dt;
+    // ours: whose look the look-at object is this frame (the eyes', a hand's, or none: turned away)
+    w.look_was = w.look;
+    w.hush_on = false;
     if let Some((point, till)) = w.held {
         if w.time < till {
             aim(w, Some(point));
@@ -1373,6 +2478,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     if pl.is_null() || blocked_now(&pl).unwrap_or(false) {
         aim(w, None);
         w.target = None;
+        w.hush = None;
         return;
     }
     if w.time - w.list_at >= LIST_EVERY {
@@ -1390,6 +2496,54 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     if hands(w, &pl, dt).is_err() {
         return;
     }
+    // ours: holstered (nothing in the weapon hand), what the game's look-at is on now (the eyes', or where this turned
+    // it last frame), the surface each controller's ray rests on (pointer_hit), and for how long it has rested there
+    let holstered = !w.hands[weapon_hand() - 1].busy;
+    // SHD-03 (our r49, world.lua frame): the weapon hand a data shard is in (and nothing else) is not a gun drawn: the
+    // loot stays the other hand's to choose
+    let holstered = holstered || super::data_shard::only_in(weapon_hand());
+    w.hush_on = holstered && !HUSH_OFF.load(Ordering::Relaxed);
+    (w.looked, w.looked_id) = match looking(&pl).filter(|_| holstered) {
+        Some((o, id)) => (o, Some(id)),
+        None => (Handle::null(), None),
+    };
+    let time = w.time;
+    if let Some(t) = w.looked_id.and_then(|id| w.things.iter_mut().find(|t| t.id == id)) {
+        t.look_seen = time;
+    }
+    if !holstered {
+        w.hush = None;
+    } else {
+        for t in w.things.iter_mut().filter(|t| t.body) {
+            t.points = body_points(t);
+        }
+    }
+    for hd in w.hands.iter_mut() {
+        let was = hd.hit;
+        let cast = holstered && !hd.busy && hd.ray.is_some_and(|(_, d)| d[2] >= -POINT_DOWN);
+        let found = hd.ray.filter(|_| cast).and_then(|(o, d)| pointer_hit(o, d, POINT_REACH + 0.2));
+        (hd.hit, hd.hit_group) = (found.map(|f| f.0), found.map(|f| f.2));
+        match (hd.hit, was) {
+            (Some(hit), Some(was)) if len(sub(hit, hd.still.unwrap_or(was))) < PROBE_STILL => {
+                hd.steady_for += dt;
+                hd.still = hd.still.or(Some(was));
+            }
+            _ => {
+                hd.steady_for = 0.0;
+                hd.still = None;
+            }
+        }
+        // where the trigger's laser ends: that surface, or for a ray pointing down at the floor the floor (drawn only,
+        // chooses nothing; a ray already cast is not cast again)
+        hd.laser_end = hd.hit;
+        if holstered && hd.trigger && !hd.busy && hd.hit.is_none() && !cast {
+            hd.laser_end = hd.ray.and_then(|(o, d)| pointer_hit(o, d, POINT_REACH + 0.2)).map(|f| f.0);
+        }
+    }
+    w.laser_at = holstered.then_some(w.time);
+    if !holstered {
+        w.probe = None;
+    }
     if w.eating.is_some() {
         eat_frame(w, &pl);
         return;
@@ -1400,6 +2554,8 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     }
     // A hold keeps its hand and its thing while the grip is closed; otherwise each free hand chooses.
     let mut chosen: Option<(usize, Thing, Kind)> = None;
+    // ours: where a controller's ray points at what it chose, and by what it found it
+    let (mut point_at, mut point_via): (Option<V3>, Option<Via>) = (None, None);
     let held = w.target.as_ref().filter(|t| t.locked && w.hands[t.hand - 1].grip && !w.hands[t.hand - 1].busy);
     if let Some(t) = held {
         // The held thing as the list has it this frame (the mod held the list's own table, its position updated every
@@ -1411,6 +2567,11 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
         chosen = Some((t.hand, thing, Kind::Lock));
     } else {
         let mut score: Option<f64> = None;
+        // ours (r28): holstered, a held trigger (the laser) makes its hand the one that points, before anything a palm is
+        // near; between two hands each on a thing, the one on what the eyes are nearer to (GAZE_PICK a radian off them),
+        // and the one choosing already by a little
+        let laser = holstered && w.hands.iter().any(|hd| hd.trigger && !hd.busy && hd.ray.is_some());
+        let eyes = if holstered { eyes_ray() } else { None };
         for hand in 1..=2 {
             let hd = &w.hands[hand - 1];
             if !(hd.grip && hd.grip_prev) {
@@ -1419,36 +2580,133 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
                     if score.is_none_or(|s| sc < s) {
                         chosen = Some((hand, w.things[i].clone(), kind));
                         score = Some(sc);
+                        point_at = None;
                     }
+                }
+            }
+            if holstered && (w.hands[hand - 1].trigger || !laser) {
+                let keep = w.target.as_ref().filter(|t| t.how == Kind::Point && t.hand == hand).map(|t| (t.thing.id, t.via));
+                if let Some((i, by, p, found)) = choose_pointed(w, hand, keep) {
+                    let mut sc = if laser { -1.0 } else { 5.0 } + by;
+                    if keep.is_some_and(|(id, _)| id == w.things[i].id) {
+                        sc -= 0.01;
+                    }
+                    if let Some((eo, ed)) = eyes {
+                        let v = sub(p, eo);
+                        let l = len(v);
+                        if l > 1e-3 {
+                            sc += GAZE_PICK * (dot(v, ed) / l).clamp(-1.0, 1.0).acos();
+                        }
+                    }
+                    if score.is_none_or(|s| sc < s) {
+                        chosen = Some((hand, w.things[i].clone(), Kind::Point));
+                        score = Some(sc);
+                        (point_at, point_via) = (Some(p), Some(found));
+                    }
+                }
+            }
+        }
+        // ours (r27): THE TRIGGER HOLDS IT -- what the laser chose, offered by the game, stays chosen while that hand's
+        // trigger is held, wherever the hand goes, until that laser chooses another container or body (a held one is
+        // let go once the game has offered nothing for it for CONFIRM_WITHIN: its prompt may miss a frame)
+        if let Some(t) = w.target.as_mut() {
+            let th = &w.hands[t.hand - 1];
+            if t.held && !th.trigger {
+                t.held = false;
+            }
+            let lately = t.confirmed || (t.held && time - t.offered_at.unwrap_or(-9.0) < CONFIRM_WITHIN);
+            let here = chosen.as_ref().is_some_and(|(h, _, k)| *k == Kind::Point && *h == t.hand);
+            if lately && t.how == Kind::Point && t.at.is_some() && holstered && !here && th.trigger && !th.busy && alive(&t.thing.entity) {
+                // the held thing as the list has it this frame, else as it was last seen
+                let thing = match w.things.iter().find(|x| x.id == t.thing.id) {
+                    Some(x) => x.clone(),
+                    None => Thing { points: if t.thing.body { body_points(&t.thing) } else { Vec::new() }, ..t.thing.clone() },
+                };
+                chosen = Some((t.hand, thing, Kind::Point));
+                (point_at, point_via) = (t.at, t.via);
+                if !t.held {
+                    t.held = true;
+                    log!("[VRReach] the trigger holds {}{} open (from Rust)\n", if t.thing.body { "a body " } else { "a container " }, t.thing.id);
                 }
             }
         }
     }
     let Some((hand, thing, how)) = chosen else {
-        w.target = None;
+        // ours, holstered: the probe asks the game what a resting ray is on; and a look opens no loot (HUSH_*), the
+        // look-at turned away while the eyes rest on a container, a body or loot
+        let was = w.target.take();
+        if holstered && (probe(w) || hush_frame(w, was.as_ref())) {
+            return;
+        }
         aim(w, None);
         return;
     };
+    w.probe = None;
+    w.hush = None;
     // a distant hover must not lock the very grip edge that takes a prop at the palm (Reach may run before the hands)
+    // (ours: pointed at holstered, that grip edge loots what the controller points at)
     let hd = &w.hands[hand - 1];
-    if how != Kind::Near && hd.grip && !hd.grip_prev && super::hand_collision::can_grab_near(hand - 1) {
+    if how != Kind::Near && how != Kind::Point && hd.grip && !hd.grip_prev && super::hand_collision::can_grab_near(hand - 1) {
         w.target = None;
         aim(w, None);
         return;
     }
     if w.target.as_ref().is_none_or(|t| t.thing.id != thing.id || t.hand != hand) {
-        w.target = Some(Target { hand, thing: thing.clone(), since: w.time, confirmed: false, locked: false, snatch: 0.0, how, offered: None, said: false });
+        w.target = Some(Target {
+            hand,
+            thing: thing.clone(),
+            since: w.time,
+            confirmed: false,
+            locked: false,
+            snatch: 0.0,
+            how,
+            offered: None,
+            said: false,
+            first: w.time,
+            via: None,
+            at: None,
+            nudge: None,
+            waits: 0,
+            held: false,
+            offered_at: None,
+            prompt: None,
+            looked: None,
+        });
     } else if let Some(t) = w.target.as_mut() {
         t.thing = thing.clone();
         t.how = how;
     }
+    if let Some(t) = w.target.as_mut() {
+        t.via = point_via.filter(|_| how == Kind::Point);
+    }
     if let (Some(e), Some(t)) = (thing.edible, w.target.as_mut()) {
         if how == Kind::Aim && !t.said {
             t.said = true;
-            log!("[VRReach] pointed at {} {} (from Rust)\n", e.how(), thing.id);
+            cvr_host::vlog!("[VRReach] pointed at {} {} (from Rust)\n", e.how(), thing.id);
         }
     }
-    aim(w, thing.pos);
+    // ours (r28): pointed at and not offered yet, the look-at lets go a moment (NUDGE_GAP), then goes onto the next of its
+    // points (POINT_NUDGE); the point the game offered it at is kept while it does
+    let mut at = point_at.or(thing.pos);
+    let mut gap = false;
+    if let Some((t, n)) = w.target.as_ref().filter(|_| how == Kind::Point).and_then(|t| t.nudge.map(|n| (t, n))) {
+        if n.gap_till.is_some_and(|till| w.time < till) {
+            gap = true;
+        } else {
+            let pts = points_of(&thing, &w.hands[hand - 1], if t.waits > 0 { Some(Via::Wide) } else { t.via });
+            if !pts.is_empty() {
+                at = Some(pts[(n.k as usize - 1) % pts.len()]);
+            }
+        }
+    }
+    if let Some(t) = w.target.as_mut() {
+        t.at = at;
+    }
+    if gap {
+        look_away(w);
+    } else {
+        aim(w, at);
+    }
     // The game's word on it, a frame after the ray is on it.
     let (owner, hub) = offers();
     let targeting_held = super::game_system("GetTargetingSystem");
@@ -1462,9 +2720,10 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
             .and_then(|o| entity_id(&o).ok())
     };
     // What the grip would take: this thing, or the one beside it the game keeps its loot prompt on.
+    // (Ours: pointed at, never one beside it -- the list shown would be the other's, and the outline on it, r28.)
     let offered = if owner == Some(thing.id) || (hub && looked == Some(thing.id)) {
         Some(thing.clone())
-    } else if let Some(owner) = owner {
+    } else if let Some(owner) = owner.filter(|_| how != Kind::Point) {
         w.things.iter().find(|t| t.id == owner).filter(|o| o.pos.zip(thing.pos).is_some_and(|(a, b)| len(sub(a, b)) <= BESIDE)).cloned()
     } else {
         None
@@ -1474,7 +2733,19 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     let t = w.target.as_mut().expect("set above");
     t.offered = offered.clone();
     t.confirmed = offered.is_some();
+    // ours: what the look-at was on, and when the game last offered it (the nudge's gap over)
+    t.looked = looked;
+    if t.confirmed {
+        t.offered_at = Some(w.time);
+        if let Some(n) = t.nudge.as_mut() {
+            n.gap_till = None;
+        }
+    }
     let Some(offered) = offered else {
+        if how == Kind::Point {
+            point_unoffered(w, hand, owner, holstered);
+            return;
+        }
         if w.time - t.since > CONFIRM_WITHIN {
             w.snubbed.insert(thing.id, w.time + SNUB);
             w.target = None;
@@ -1483,7 +2754,18 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     };
     let hd_grip = w.hands[hand - 1].grip;
     let hd_prev = w.hands[hand - 1].grip_prev;
-    if how == Kind::Near {
+    if how == Kind::Point {
+        // ours: pointed at holstered, the game's own button loots it, and so does the grip closing
+        let t = w.target.as_mut().expect("set above");
+        if !std::mem::replace(&mut t.said, true) {
+            let t = w.target.take().expect("set above");
+            point_say(w, &t, true, false);
+            w.target = Some(t);
+        }
+        if hd_grip && !hd_prev {
+            take(w, hand, &offered);
+        }
+    } else if how == Kind::Near {
         // In reach: the grip closing on it takes it.
         if hd_grip && !hd_prev {
             if offered.edible.is_some() {
@@ -1524,7 +2806,8 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     }
     let locked = w.target.as_ref().is_some_and(|t| t.locked);
     let kind = if how == Kind::Near { Kind::Near } else if locked { Kind::Lock } else { Kind::Aim };
-    if let Some(pos) = offered.pos {
+    // (ours: the ring on the point it is pointed at)
+    if let Some(pos) = if offered.id == thing.id { at.or(offered.pos) } else { offered.pos } {
         marks[hand - 1] = Some(Mark {
             pos,
             radius: Some(if offered.item { 0.05 } else { 0.07 }),
@@ -1539,10 +2822,13 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
 /// The mod's onUpdate: the world's choice (marking its hands), then the markers.
 pub(in crate::mechanics) fn tick(dt: f32) {
     let dt = f64::from(dt);
+    gate_install();
     with(|s| {
         let mut marks = [None, None];
         world_update(&mut s.world, dt, &mut marks);
         outline_frame(&mut s.world);
+        laser_frame(&mut s.world);
+        gate_frame(&mut s.world);
         for (hand, mark) in marks.into_iter().enumerate() {
             if let Some(mark) = mark {
                 s.marker.hands[hand].want = Some(mark);
@@ -1550,6 +2836,10 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         }
         marker_update(&mut s.marker, dt);
     });
+    // ours: the loot list's prompt given again only now, STATE let go (its listeners run inside the signal)
+    if GATE_SIGNAL.swap(false, Ordering::Relaxed) {
+        signal_loot();
+    }
 }
 /// Drop cached world item/entity and marker handles before world teardown.
 pub(in crate::mechanics) fn detach_session() {
@@ -1591,6 +2881,12 @@ pub(in crate::mechanics) fn hand_busy(hand: usize, near_pickup: bool) -> bool {
         }
         t.confirmed && (!near_pickup || t.how != Kind::Aim)
     })
+}
+/// SHD-03 (our r29, world.lua S.lastTake): the hand that last took something and when.
+static LAST_TAKE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
+/// SHD-03: the hand (1 left, 2 right) that last took something, and how many seconds ago.
+pub(in crate::mechanics) fn last_take() -> Option<(usize, f64)> {
+    LAST_TAKE.lock().unwrap_or_else(|p| p.into_inner()).map(|(hand, at)| (hand, at.elapsed().as_secs_f64()))
 }
 /// The mod's onShutdown: both markers out of the world.
 pub(in crate::mechanics) fn shutdown() {

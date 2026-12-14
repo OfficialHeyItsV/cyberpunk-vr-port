@@ -91,6 +91,12 @@ mod table {
                 5 => cvr_body::vr_overlay::cvr_vrui_get_settings(s.overlay.as_mut_ptr().cast()),
                 _ => {}
             }
+            // FOV keys: foveated DLSS's and fixed VRS's keys beside their Settings (the snapshot's last members).
+            match which {
+                2 => put(s.foveatedExtras.as_mut_ptr(), crate::foveated::extras()),
+                3 => put(s.vrsExtras.as_mut_ptr(), crate::vrs::extras()),
+                _ => {}
+            }
         }
     }
     /// The same, applied from the snapshot.
@@ -110,6 +116,12 @@ mod table {
                     CyberpunkVR_HiddenAreaEnabled.store(v.enabled as u32, Relaxed);
                 }
                 5 => cvr_body::vr_overlay::cvr_vrui_set_settings(s.overlay.as_ptr().cast()),
+                _ => {}
+            }
+            // FOV keys: the same, after their Settings (the rings are checked against the centre just set).
+            match which {
+                2 => crate::foveated::set_extras(at(s.foveatedExtras.as_ptr())),
+                3 => crate::vrs::set_extras(at(s.vrsExtras.as_ptr())),
                 _ => {}
             }
         }
@@ -140,6 +152,12 @@ mod table {
                 3 => crate::vrs::cvr_vrs_write_settings(file, at(s.vrs.as_ptr())),
                 4 => crate::hidden_area::cvr_hidden_area_write_settings(file, at(s.hiddenArea.as_ptr())),
                 5 => cvr_body::vr_overlay::cvr_vrui_write_settings(file, s.overlay.as_ptr().cast()),
+                _ => {}
+            }
+            // FOV keys: the same, written after their Settings' keys (the old file's order).
+            match which {
+                2 => crate::foveated::write_extras(file, at(s.foveatedExtras.as_ptr()), at(s.foveated.as_ptr())),
+                3 => crate::vrs::write_extras(file, at(s.vrsExtras.as_ptr())),
                 _ => {}
             }
         }
@@ -394,6 +412,18 @@ pub unsafe extern "C" fn cvr_make_live_controls_ui_state(state: *mut LiveControl
     st.xrHudDistance = lc!(xrHudDistance);
     st.xrHudFollowMode = lc!(xrHudFollowMode);
     st.xrHudStereoDepth = lc!(xrHudStereoDepth);
+    // HUD-02: where the ammo counter goes (cvr_settings::hud_layout).
+    st.xrHudAmmoWrist = cvr_settings::hud_layout::ammo_wrist();
+    st.xrHudAmmoGun = cvr_settings::hud_layout::ammo_gun();
+    st.xrHudAmmoSightDeg = cvr_settings::hud_layout::ammo_sight_deg();
+    // HUD-01: the clean HUD.
+    st.xrHudClean = cvr_settings::hud_layout::hud_clean();
+    // HUD-05: where the phone's screens open.
+    st.xrHudPhoneHand = cvr_settings::hud_layout::phone_hand();
+    // INP-02: the D-pad from the sticks.
+    st.xrStickDpadChord = cvr_settings::stick_dpad::stick_dpad_chord();
+    // RLD-10: how easily a flick shuts a revolver's cylinder.
+    st.xrRevolverFlickSensitivity = cvr_settings::revolver_flick::sensitivity();
     // SAFETY: Rust's own function under its C name.
     st.xrGripFromFingers = b(unsafe { cvr_fingergrip_grip_from_fingers() });
     st.xrFingerBones = g!(CyberpunkVR_FingerBones);
@@ -460,6 +490,7 @@ pub unsafe extern "C" fn cvr_make_live_controls_ui_state(state: *mut LiveControl
     st.xrOpenXrVehicleHapticGain = haptic_route::vehicle_gain();
     st.xrVehicleAudioChannels = haptic_route::vehicle_audio_channels();
     st.xrVehicleAudioRequireGrip = haptic_route::vehicle_audio_require_grip();
+    st.xrVehicleImpactHapticGain = haptic_route::vehicle_impact_gain();
     st.xrRoomscaleMovement = lc!(xrRoomscaleMovement);
     st.xrPhysicalCrouch = lc!(xrPhysicalCrouch);
     st.xrPhysicalCrouchDepth = lc!(xrPhysicalCrouchDepth);
@@ -492,6 +523,8 @@ pub unsafe extern "C" fn cvr_make_live_controls_ui_state(state: *mut LiveControl
     st.xrWheelGrab = lc!(xrWheelGrab);
     st.xrMenuGesture = lc!(xrMenuGesture);
     st.xrVrWeaponWheel = lc!(xrVrWeaponWheel);
+    // SCN-01: the scanner's keys (cvr_settings::scanner_gaze).
+    st.scannerGaze = cvr_settings::scanner_gaze::keys().to_snapshot();
     st.xrWheelRadius = lc!(xrWheelRadius);
     st.xrWheelSteerMaxDeg = lc!(xrWheelSteerMaxDeg);
     st.xrWheelSteerDeadDeg = lc!(xrWheelSteerDeadDeg);
@@ -630,6 +663,14 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
         ],
     );
     sub(&mut o, HUD);
+    // HUD-02: the ammo counter's keys, written back (left out, they would be deleted).
+    o.i(c"xr_hud_ammo_wrist=%d\n", b(st.xrHudAmmoWrist != 0));
+    o.i(c"xr_hud_ammo_gun=%d\n", b(st.xrHudAmmoGun != 0));
+    o.i(c"xr_hud_ammo_sight_deg=%d\n", st.xrHudAmmoSightDeg.clamp(5, 45));
+    // HUD-01: the clean HUD's key.
+    o.i(c"xr_hud_clean=%d\n", b(st.xrHudClean != 0));
+    // HUD-05: the phone's key (left out, it would be deleted).
+    o.i(c"xr_hud_phone_hand=%d\n", b(st.xrHudPhoneHand != 0));
     o.i(c"xr_3dof_movement=%d\n", b(st.xr3DofMovement != 0));
     // Not a control, but it MUST be written back: left out, the next launch would read the default 1 and re-install
     // the shipped settings over the player's.
@@ -898,6 +939,7 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
     o.f(c"xr_openxr_vehicle_haptic_gain=%.3f\n", haptic_route::vehicle_gain());
     o.i(c"xr_vehicle_audio_channels=%d\n", haptic_route::vehicle_audio_channels());
     o.i(c"xr_vehicle_audio_require_grip=%d\n", haptic_route::vehicle_audio_require_grip() as i32);
+    o.f(c"xr_vehicle_impact_haptic_gain=%.3f\n", haptic_route::vehicle_impact_gain());
     o.i(c"xr_haptics=%d\n", g!(CyberpunkVR_Haptics));
     o.f(c"xr_haptic_scale=%.3f\n", g!(CyberpunkVR_HapticScale));
     o.f(
@@ -989,6 +1031,13 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
         },
     );
     o.i(c"xr_sprint_mode=%d\n", b(st.xrSprintMode == 1));
+    // INP-02: 1 = the left stick held in and the right stick pushed press the D-pad (controllers without one); 0 = off.
+    o.i(c"xr_stick_dpad_chord=%d\n", b(st.xrStickDpadChord != 0));
+    // RLD-10: percent; 100 = the old build's flick (3.0 m/s across the bore, 250 deg/s about it), higher = easier.
+    o.i(
+        c"xr_revolver_flick_sensitivity=%d\n",
+        st.xrRevolverFlickSensitivity.clamp(cvr_settings::revolver_flick::MIN, cvr_settings::revolver_flick::MAX),
+    );
     // SAFETY: Rust's own functions under their C names.
     let (left, right, full) = unsafe {
         (
@@ -1096,6 +1145,10 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
     o.i(c"xr_vr_interface=%d\n", b(st.xrVrInterface != 0));
     o.i(c"xr_hand_physics=%d\n", b(st.xrHandPhysics != 0));
     o.i(c"xr_vr_weapon_wheel=%d\n", b(st.xrVrWeaponWheel != 0));
+    // SCN-01: the scanner's keys, where the old file had them (left out, they would be deleted).
+    for (format, value) in cvr_settings::scanner_gaze::Keys::from_snapshot(st.scannerGaze).lines() {
+        o.i(format, value);
+    }
     o.i(c"xr_hand_collision=%d\n", b(st.xrHandCollision != 0));
     o.i(c"xr_hand_collision_vehicle=%d\n", b(st.xrHandCollisionVehicle != 0));
     o.i(c"xr_hand_push=%d\n", b(st.xrHandPush != 0));
@@ -1159,6 +1212,16 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
         },
     );
     let written = o.0.close();
+    // r59: the lines of the file no key of this build took (an older or a later build's settings), written back
+    // after this build's own, so a save no longer deletes them.
+    if written {
+        // SAFETY: the C++ half's path.
+        match unsafe { cvr_settings::kept_keys::append_to(r.live_control_path) } {
+            Some(0) => {}
+            Some(n) => log(&std::format!("[settings] vrport.ini: {n} line(s) this build has no key for kept as they were")),
+            None => log("[settings] vrport.ini: the lines this build has no key for could not be written back"),
+        }
+    }
 
     if let Some(time) = crate::live_controls_poll::file_time(r.live_control_path) {
         // SAFETY: the C++ half's FILETIME.
@@ -1192,6 +1255,7 @@ pub unsafe extern "C" fn SetLiveControlsUiState(
     haptic_route::set_vehicle_gain(st.xrOpenXrVehicleHapticGain);
     haptic_route::set_vehicle_audio_channels(st.xrVehicleAudioChannels);
     haptic_route::set_vehicle_audio_require_grip(st.xrVehicleAudioRequireGrip);
+    haptic_route::set_vehicle_impact_gain(st.xrVehicleImpactHapticGain);
     // SAFETY: the C++ half's atomic; Rust's own functions under their C names.
     unsafe {
         CyberpunkVR_MonoCascades.store(b(st.monoCascades != 0) as u32, Relaxed);
@@ -1240,6 +1304,18 @@ pub unsafe extern "C" fn SetLiveControlsUiState(
     lc_set!(xrHudPanel, b(st.xrHudPanel != 0));
     lc_set!(xrHudFollowMode, b(st.xrHudFollowMode == 1));
     lc_set!(xrHudStereoDepth, b(st.xrHudStereoDepth != 0));
+    // HUD-02: the ammo counter's place and angle.
+    cvr_settings::hud_layout::set_ammo_wrist(st.xrHudAmmoWrist);
+    cvr_settings::hud_layout::set_ammo_gun(st.xrHudAmmoGun);
+    cvr_settings::hud_layout::set_ammo_sight_deg(st.xrHudAmmoSightDeg);
+    // HUD-01: the clean HUD.
+    cvr_settings::hud_layout::set_hud_clean(st.xrHudClean);
+    // HUD-05: where the phone's screens open.
+    cvr_settings::hud_layout::set_phone_hand(st.xrHudPhoneHand);
+    // INP-02: the D-pad from the sticks.
+    cvr_settings::stick_dpad::set_stick_dpad_chord(st.xrStickDpadChord);
+    // RLD-10: how easily a flick shuts a revolver's cylinder.
+    cvr_settings::revolver_flick::set_sensitivity(st.xrRevolverFlickSensitivity);
     // SAFETY: as above.
     unsafe { cvr_fingergrip_set_grip_from_fingers(st.xrGripFromFingers != 0) };
     s!(CyberpunkVR_FingerBones, b(st.xrFingerBones != 0));
@@ -1607,6 +1683,8 @@ pub unsafe extern "C" fn SetLiveControlsUiState(
     lc_set!(xrWheelGrab, b(st.xrWheelGrab != 0));
     lc_set!(xrMenuGesture, b(st.xrMenuGesture != 0));
     lc_set!(xrVrWeaponWheel, b(st.xrVrWeaponWheel != 0));
+    // SCN-01: the scanner's keys.
+    cvr_settings::scanner_gaze::set_keys(cvr_settings::scanner_gaze::Keys::from_snapshot(st.scannerGaze));
     lc_set!(xrVrInterface, b(st.xrVrInterface != 0));
     lc_set!(xrHandPhysics, b(st.xrHandPhysics != 0));
     lc_set!(xrHandCollision, b(st.xrHandCollision != 0));

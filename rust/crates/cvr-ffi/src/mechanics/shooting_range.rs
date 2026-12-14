@@ -336,7 +336,7 @@ fn hook_shoot_enter(call: &mut Call) {
     }
     if let Some((origin, dir)) = muzzle_ray(&gun) {
         let shotgun = is_shotgun_weapon(&gun);
-        log!("[Range] shot captured origin=[{:.2},{:.2},{:.2}] dir=[{:.3},{:.3},{:.3}] shotgun={shotgun}\n", origin[0], origin[1], origin[2], dir[0], dir[1], dir[2]);
+        cvr_host::vlog!("[Range] shot captured origin=[{:.2},{:.2},{:.2}] dir=[{:.3},{:.3},{:.3}] shotgun={shotgun}\n", origin[0], origin[1], origin[2], dir[0], dir[1], dir[2]);
         let ray = ShotRay {
             origin,
             dir,
@@ -479,7 +479,7 @@ fn maintain_door(s: &mut RangeState, pl: &Handle, p: V3) {
             rt::call(&ps, "ExecutePSAction", &[A::H(&act_unlock), A::H(&ps)]);
         }
         if !s.door_unsealed {
-            log!("[Range] unlocked & unsealed H10 2nd Amendment shooting range door (was sealed={sealed} locked={locked})\n");
+            cvr_host::vlog!("[Range] unlocked & unsealed H10 2nd Amendment shooting range door (was sealed={sealed} locked={locked})\n");
             s.door_unsealed = true;
         }
     }
@@ -548,7 +548,7 @@ fn scan_booth_npcs(s: &mut RangeState, pl: &Handle, player_pos: V3) {
         if bi != s.active_booth {
             s.active_booth = bi;
             s.targets.set_booth(bi);
-            log!("[Range] assigned player to free booth #{bi}\n");
+            cvr_host::vlog!("[Range] assigned player to free booth #{bi}\n");
         }
     }
 }
@@ -616,7 +616,7 @@ fn stamp_loaned_tags(ts: &Handle, pl: &Handle, id: [u64; 2]) {
             stamped += 1;
         }
     }
-    log!("[Range] stamped {stamped}/{} dynamic tags on id={id:?}\n", LOANED_TAGS.len());
+    cvr_host::vlog!("[Range] stamped {stamped}/{} dynamic tags on id={id:?}\n", LOANED_TAGS.len());
 }
 
 fn purge_single_item(ts: &Handle, pl: &Handle, id: [u64; 2]) -> bool {
@@ -675,7 +675,7 @@ fn capture_snapshot_if_needed(s: &mut RangeState, pl: &Handle) {
         ammo.push((tid, cnt));
     }
     s.snapshot = Some(Snapshot { slots, drawn, ammo });
-    log!("[Range] captured pre-range loadout snapshot (drawn={drawn:?})\n");
+    cvr_host::vlog!("[Range] captured pre-range loadout snapshot (drawn={drawn:?})\n");
 }
 
 fn top_up_practice_ammo(pl: &Handle) {
@@ -719,7 +719,7 @@ fn remove_loaned_items_now(s: &mut RangeState, pl: &Handle) {
         }
     }
     if total > 0 {
-        log!("[Range] removed {removed}/{total} loaned range item(s)\n");
+        cvr_host::vlog!("[Range] removed {removed}/{total} loaned range item(s)\n");
     }
     s.loaned_weapon = None;
     s.loaned_weapon_left = None;
@@ -839,7 +839,7 @@ pub(super) fn spawn_range_weapon(
                 mr::hset(&lreq, "forceEquipWeapon", 1.0);
                 rt::call(&es, "QueueRequest", &[A::H(&lreq)]);
             }
-            log!("[Range] spawned temporary DUAL WIELD '{display_name}' (right={record_id:#x}, left={left_rec:#x})\n");
+            cvr_host::vlog!("[Range] spawned temporary DUAL WIELD '{display_name}' (right={record_id:#x}, left={left_rec:#x})\n");
             return true;
         }
     }
@@ -850,7 +850,7 @@ pub(super) fn spawn_range_weapon(
         set_item_field(&draw, "itemID", &id);
         rt::call(&es, "QueueRequest", &[A::H(&draw)]);
     }
-    log!("[Range] spawned temporary non-inventory weapon '{display_name}' ({record_id:#x}, id={id:?}, staged_parts={})\n", staged_parts.len());
+    cvr_host::vlog!("[Range] spawned temporary non-inventory weapon '{display_name}' ({record_id:#x}, id={id:?}, staged_parts={})\n", staged_parts.len());
     true
 }
 
@@ -937,7 +937,7 @@ fn install_range_attachment_on(s: &mut RangeState, wpn_id: [u64; 2], part_record
             ],
         );
         rt::call(&ims, "QueueRequest", &[A::H(&req)]);
-        log!("[Range] {class} part {part_record_id:#x} into {slot_name}\n");
+        cvr_host::vlog!("[Range] {class} part {part_record_id:#x} into {slot_name}\n");
         return true;
     }
     false
@@ -970,7 +970,7 @@ fn remove_range_attachment_on(wpn_id: [u64; 2], slot_name: &str) -> bool {
         set_item_field(&req, "baseItem", &wpn_id);
         set_u64_field(&req, "slotToEmpty", slot_tid);
         rt::call(&ims, "QueueRequest", &[A::H(&req)]);
-        log!("[Range] RemoveItemPart from {slot_name}\n");
+        cvr_host::vlog!("[Range] RemoveItemPart from {slot_name}\n");
         return true;
     }
     false
@@ -1011,7 +1011,7 @@ pub(super) fn begin_clear_and_restore(s: &mut RangeState, immediate: bool) {
             restore_practice_ammo(&pl, &snap);
         }
         s.restore = RestoreStep::Idle;
-        log!("[Range] immediate purge & loadout restore complete\n");
+        cvr_host::vlog!("[Range] immediate purge & loadout restore complete\n");
     } else {
         s.restore = RestoreStep::Unequip { at: s.t + 0.35 };
     }
@@ -1068,7 +1068,7 @@ fn tick_restore(s: &mut RangeState, pl: &Handle) {
         }
         RestoreStep::RemoveLoaned { at } if s.t >= at => {
             s.restore = RestoreStep::Idle;
-            log!("[Range] cleared range weapon and restored player gear\n");
+            cvr_host::vlog!("[Range] cleared range weapon and restored player gear\n");
         }
         _ => {}
     }
@@ -1117,7 +1117,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         // 2. Anti-exploit exit / death / quest-takeover cleanup!
         if !inside {
             if was_in {
-                log!("[Range] left shooting range (dead={dead} quest={quest} pos={p:.1?}) -> tearing down & purging loaned items\n");
+                cvr_host::vlog!("[Range] left shooting range (dead={dead} quest={quest} pos={p:.1?}) -> tearing down & purging loaned items\n");
                 s.beams.close();
                 s.spawner.despawn_all();
                 s.targets.despawn_all();
@@ -1140,7 +1140,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
 
         // 3. Inside shooting range: guarantee zero NCPD heat & zero NPC panic!
         if !was_in {
-            log!("[Range] entered H10 2nd Amendment Shooting Range (pos={p:.1?})\n");
+            cvr_host::vlog!("[Range] entered H10 2nd Amendment Shooting Range (pos={p:.1?})\n");
             let prev = rt::obj(&super::game_system("GetScriptableSystemsContainer"), "Get", &[A::Name(CName::hashed("PreventionSystem").0)]);
             if !prev.is_null() && rt::call(&prev, "GetHeatStageAsInt", &[]).and_then(|v| Val::of(&v).num()).is_some_and(|h| h > 0.0) {
                 super::fight_test::heat("Heat_0");

@@ -128,7 +128,7 @@ fn set_menu_controller(h: &Handle, from: i32) {
     let mut g = MENU_CONTROLLER.lock().unwrap_or_else(|p| p.into_inner());
     let same = g.as_ref().is_some_and(|c| c.0.lock().instance == h.instance);
     if !same {
-        cvr_host::log!(
+        cvr_host::vlog!(
             "[VRMenu] the in-game menu's controller from hook {from} on thread {:?} (null {}) (from Rust)\n",
             std::thread::current().id(),
             h.is_null()

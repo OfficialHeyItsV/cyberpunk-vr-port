@@ -22,6 +22,10 @@
 //!
 //! The animated object of a person is found by the caller (cvr-ffi's animation lookup, main's FindAnimatedObjectOf),
 //! once, when a grip begins.
+//!
+//! MEL-03 (r71): A STROKE'S PUSH (strike): the part a melee stroke struck, moved from where its animation has it along
+//! the stroke and back, in the striking hand's slot -- only while that hand holds no part, and a hold it begins takes
+//! the slot at once.
 pub mod limits;
 
 use self::limits as jl;
@@ -38,6 +42,8 @@ const ID: Q = [0.0, 0.0, 0.0, 1.0];
 
 const BLEND_IN: f32 = 0.15;
 const BLEND_OUT: f32 = 0.2;
+/// MEL-03: a stroke's push is in at once
+const STRIKE_IN: f32 = 0.03;
 /// rad a held hand is turned from what it was doing
 const TURN_MOST: f32 = 1.2;
 /// of the hand's turn, of the neck's bend; rad about the neck, forward and back, ear to shoulder
@@ -262,6 +268,10 @@ struct Grip {
     anchor: BoneGrip,
     done: [DonePose; 4],
     done_next: usize,
+    /// MEL-03: a stroke's push (strike), not a hold: the part goes where its animation has it, moved by how far the
+    /// target is from `base` (where the stroke began)
+    strike: bool,
+    base: V3,
 }
 impl Grip {
     fn new() -> Grip {
@@ -301,6 +311,8 @@ impl Grip {
             anchor: BoneGrip::default(),
             done: [DonePose::new(); 4],
             done_next: 0,
+            strike: false,
+            base: [0.0; 3],
         }
     }
     fn parent(&self, b: i32) -> i32 {
@@ -845,9 +857,10 @@ unsafe fn solve_anchor(g: &mut Grip, buf: usize, touched: &mut Touched, entities
 }
 unsafe fn solve(g: &mut Grip, buf: usize, weight: f32, entities: &mut [WeakHandle; 2]) {
     // Where the grip took it is where it is: the slots the script goes by are not quite the bones.
-    if !g.seeded && !g.anchor.on {
+    // MEL-03: a stroke's push takes the part from where its animation has it on every pass
+    if (!g.seeded || g.strike) && !g.anchor.on {
         let Some(end) = model_of(g, buf, g.end) else { return };
-        g.offset = sub(&end.p, &g.target);
+        g.offset = sub(&end.p, if g.strike { &g.base } else { &g.target });
         if g.chest >= 0 {
             if let Some(chest) = model_of(g, buf, g.chest) {
                 g.rest = qn(qmul(&conj(&chest.q), &end.q));
@@ -1320,7 +1333,7 @@ unsafe fn apply_inner(st: &mut State, owner: usize, buf: usize, slots: u32) {
                     w
                 }
             } else {
-                (now.wrapping_sub(g.begun) as f32 * 0.001 / BLEND_IN).min(1.0)
+                (now.wrapping_sub(g.begun) as f32 * 0.001 / if g.strike { STRIKE_IN } else { BLEND_IN }).min(1.0)
             };
             if solve_once(g, buf, weight, entities) {
                 g.passes += 1;
@@ -1331,7 +1344,9 @@ unsafe fn apply_inner(st: &mut State, owner: usize, buf: usize, slots: u32) {
                 if g.side >= 0 {
                     entities[g.side as usize] = WeakHandle::null();
                 }
-                log!("[npcgrip] let go of the {} after {} passes, and {} more on a pose already solved\n", PART_NAMES[g.part], g.passes, g.again);
+                if !g.strike {
+                    log!("[npcgrip] let go of the {} after {} passes, and {} more on a pose already solved\n", PART_NAMES[g.part], g.passes, g.again);
+                }
             }
         }
     }
@@ -1374,7 +1389,7 @@ fn bone_named(names: usize, count: u32, name: &str) -> i32 {
     }
     -1
 }
-fn begin(st: &mut State, side: usize, part: usize, entity: usize, object: usize, target: &V3) -> bool {
+fn begin(st: &mut State, side: usize, part: usize, entity: usize, object: usize, target: &V3, strike: bool) -> bool {
     if object == 0 {
         return false;
     }
@@ -1502,6 +1517,8 @@ fn begin(st: &mut State, side: usize, part: usize, entity: usize, object: usize,
         return false;
     }
     g.target = *target;
+    g.base = *target;
+    g.strike = strike;
     g.turn = ID;
     let now = tick();
     g.begun = now;
@@ -1512,6 +1529,11 @@ fn begin(st: &mut State, side: usize, part: usize, entity: usize, object: usize,
     g.miss = 0.0;
     g.seeded = false;
     g.on = true;
+    // MEL-03: a stroke's push is told by its caller
+    if strike {
+        publish_activity(st);
+        return true;
+    }
     log!(
         "[npcgrip] holding the {}: {} bones, end {}, {} joints above it; pose owner {:#x} reference tracks {:#x} live tracks {:#x}\n",
         PART_NAMES[part],
@@ -1524,6 +1546,23 @@ fn begin(st: &mut State, side: usize, part: usize, entity: usize, object: usize,
     );
     publish_activity(st);
     true
+}
+/// MEL-03: a stroke's push let go at once, its slot wanted (a hold of that hand, another stroke): the pose it changed
+/// given back as a released hold's is (reap_grips).
+fn end_strike(st: &mut State, side: usize) {
+    let owner = st.grips[side].pose_owner;
+    for k in 0..st.native.len() {
+        let p = &mut st.native[k];
+        if p.count != 0 && p.descriptor == owner {
+            p.retired = true;
+            RETIRED_OWNERS[k].store(p.descriptor, Release);
+        }
+    }
+    let g = &mut st.grips[side];
+    g.on = false;
+    g.strike = false;
+    g.letting = false;
+    st.entities[side] = WeakHandle::null();
 }
 
 /// The descriptor's bone buffer, track buffer and slot count; None for one whose slots pass its capacity.
@@ -1633,6 +1672,10 @@ pub fn grip(entity: &Handle, side: i32, part: i32, target: &[f32; 4], turn: &[f3
     with(|st| {
         reap_grips(st, 0, 0);
         let mut answer = -1.0;
+        // MEL-03: a hold takes the hand's slot from a stroke's push
+        if target[3] >= 0.5 && st.grips[side].on && st.grips[side].strike {
+            end_strike(st, side);
+        }
         let g = &mut st.grips[side];
         if target[3] < 0.5 {
             if g.on {
@@ -1646,7 +1689,7 @@ pub fn grip(entity: &Handle, side: i32, part: i32, target: &[f32; 4], turn: &[f3
             g.asked = tick();
             answer = g.miss;
         } else if !entity.is_null() && !g.on {
-            if begin(st, side, part, entity.instance as usize, object(), &t) {
+            if begin(st, side, part, entity.instance as usize, object(), &t, false) {
                 st.entities[side] = WeakHandle::from_handle(entity);
                 answer = 0.0;
             }
@@ -1665,12 +1708,16 @@ pub fn grip_bind(entity: &Handle, side: i32, part: i32, segment: i32, owner: i32
     with(|st| {
         reap_grips(st, 0, 0);
         let mut answer = -1.0;
+        // MEL-03: a hold takes the hand's slot from a stroke's push
+        if st.grips[side].on && st.grips[side].strike {
+            end_strike(st, side);
+        }
         let current = st.entities[side].lock();
         let g = &mut st.grips[side];
         if g.on && !g.letting && g.anchor.live && g.anchor.owner == owner && g.part == part && current.instance == entity.instance {
             g.asked = tick();
             answer = g.miss;
-        } else if !g.on && begin(st, side, part, entity.instance as usize, object(), &[0.0; 3]) {
+        } else if !g.on && begin(st, side, part, entity.instance as usize, object(), &[0.0; 3], false) {
             let g = &mut st.grips[side];
             g.anchor.on = true;
             g.anchor.live = true;
@@ -1689,6 +1736,55 @@ pub fn grip_bind(entity: &Handle, side: i32, part: i32, segment: i32, owner: i32
         answer
     })
 }
+/// MEL-03 (r71): a stroke's push on the part it struck (cvr-ffi's mechanics/melee_flinch.rs), in the striking hand's
+/// slot: the part where its animation has it, moved by how far `target` is from where the push began (its first call,
+/// with `begin_it`), in the entity's model space; w < 0.5 lets go. Begun only while that hand holds nothing and the
+/// other hand does not hold this part; it ends a push of that hand's still on. -> 0 while it pushes, below 0 when it
+/// cannot, or no longer can (a hold took the slot, it was let go).
+pub fn strike(entity: &Handle, side: i32, part: i32, target: &[f32; 4], begin_it: bool, object: &dyn Fn() -> usize) -> f32 {
+    if entity.is_null() || !(0..2).contains(&side) || !(0..PART_COUNT as i32).contains(&part) || !target.iter().all(|v| v.is_finite()) {
+        return -1.0;
+    }
+    let (side, part) = (side as usize, part as usize);
+    let t = [target[0], target[1], target[2]];
+    with(|st| {
+        reap_grips(st, 0, 0);
+        let mut answer = -1.0;
+        let mine = {
+            let g = &st.grips[side];
+            g.on && g.strike && !g.letting && g.part == part && st.entities[side].lock().instance == entity.instance
+        };
+        if target[3] < 0.5 {
+            if mine {
+                st.grips[side].letting = true;
+            }
+            answer = 0.0;
+        } else if mine && !begin_it {
+            let g = &mut st.grips[side];
+            g.target = t;
+            g.asked = tick();
+            answer = 0.0;
+        } else if begin_it {
+            let other = 1 - side;
+            let held = {
+                let o = &st.grips[other];
+                o.on && !o.strike && o.part == part && st.entities[other].lock().instance == entity.instance
+            };
+            let holding = st.grips[side].on && !st.grips[side].strike;
+            if !held && !holding {
+                if st.grips[side].on {
+                    end_strike(st, side);
+                }
+                if begin(st, side, part, entity.instance as usize, object(), &t, true) {
+                    st.entities[side] = WeakHandle::from_handle(entity);
+                    answer = 0.0;
+                }
+            }
+        }
+        publish_activity(st);
+        answer
+    })
+}
 /// VRNpcGripState's rows: one locked snapshot of the actually drawn limb, including its reference frames (no actor or
 /// rig pointers). Empty when that hand holds no bounded part solved in the last 250 ms.
 pub fn grip_state(side: i32) -> Vec<[f32; 4]> {
@@ -1698,7 +1794,7 @@ pub fn grip_state(side: i32) -> Vec<[f32; 4]> {
     }
     with(|st| {
         let g = &st.grips[side as usize];
-        if !(g.on && g.bounded && g.solved.at != 0 && tick().wrapping_sub(g.solved.at) < 250) {
+        if !(g.on && !g.strike && g.bounded && g.solved.at != 0 && tick().wrapping_sub(g.solved.at) < 250) {
             return;
         }
         out.push([g.part as f32, g.miss, g.passes as f32, 1.0]);

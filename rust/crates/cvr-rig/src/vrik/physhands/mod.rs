@@ -29,6 +29,8 @@ pub mod heldbody;
 pub mod held_shape;
 pub mod hold;
 pub mod loose;
+// MEL-02 (r71): a melee weapon in the hand stops on people.
+pub mod melee;
 pub mod near;
 pub mod people;
 pub mod pose;

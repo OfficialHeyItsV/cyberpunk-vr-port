@@ -241,6 +241,191 @@ unsafe fn history_fix(a2: usize) -> Option<()> {
     }
     Some(())
 }
+const ZOOM_LEAST: f32 = 0.5;
+const ZOOM_MOST: f32 = 64.0;
+/// Degrees.
+const FOV_LEAST: f32 = 25.0;
+const FOV_MOST: f32 = 140.0;
+const ZOOM_STANDS_MS: u64 = 250;
+fn plausible_zoom(factor: f32) -> bool {
+    factor.is_finite() && factor >= ZOOM_LEAST && factor <= ZOOM_MOST
+}
+/// A view whose numbers are a player's camera's: a field of view a person looks through, and a projection that is a
+/// zoom of it.
+fn players_view(fov_deg: f32, zoom: f32) -> bool {
+    fov_deg.is_finite() && fov_deg >= FOV_LEAST && fov_deg <= FOV_MOST && plausible_zoom(zoom)
+}
+/// The zoom taken at `taken_ms` still stands at `now_ms`.
+fn zoom_stands(taken_ms: u64, now_ms: u64) -> bool {
+    taken_ms != 0 && now_ms >= taken_ms && now_ms - taken_ms <= ZOOM_STANDS_MS
+}
+/// The views that passed for MAIN with no zoom of the player's: how many, and the last one (the zoom it would have
+/// given, its fov, its projection scale), as f32 bits. For the laser's log.
+#[no_mangle]
+pub static CyberpunkVR_ZoomRefusals: AtomicU64 = AtomicU64::new(0);
+#[no_mangle]
+pub static CyberpunkVR_ZoomRefused: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// The views whose zoom was taken: how many, the last one (zoom, fov, projection scale), and how often what was taken
+/// ran out for want of another.
+#[no_mangle]
+pub static CyberpunkVR_ZoomTakes: AtomicU64 = AtomicU64::new(0);
+#[no_mangle]
+pub static CyberpunkVR_ZoomTaken: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+#[no_mangle]
+pub static CyberpunkVR_ZoomExpiries: AtomicU64 = AtomicU64::new(0);
+/// When the zoom that stands was taken (GetTickCount64 ms; 0: none stands).
+static ZOOM_TAKEN_MS: AtomicU64 = AtomicU64::new(0);
+/// The refusal's log line: when it was last written, and the refusals counted by then.
+static ZOOM_SAID_MS: AtomicU64 = AtomicU64::new(0);
+static ZOOM_SAID_COUNT: AtomicU64 = AtomicU64::new(0);
+fn zoom_now() -> u64 {
+    // SAFETY: plain Win32 call.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+}
+/// A view that passed for MAIN refused: counted, and said in the stereo module's log at most once a second.
+fn zoom_refused(zoom: f32, fov: f32, yy: f32, now: u64) {
+    set_f32(&CyberpunkVR_ZoomRefused[0], zoom);
+    set_f32(&CyberpunkVR_ZoomRefused[1], fov);
+    set_f32(&CyberpunkVR_ZoomRefused[2], yy);
+    let total = CyberpunkVR_ZoomRefusals.fetch_add(1, Relaxed).wrapping_add(1);
+    if !zoom_log() {
+        return;
+    }
+    let said = ZOOM_SAID_MS.load(Relaxed);
+    if said != 0 && now.wrapping_sub(said) < 1000 {
+        return;
+    }
+    if ZOOM_SAID_MS.compare_exchange(said, now.max(1), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let before = ZOOM_SAID_COUNT.swap(total, Relaxed);
+    // SAFETY: an export of the plugin, alive for the process.
+    let used = unsafe { f32_of(&CyberpunkVR_MainAdsZoomFactor) };
+    let line = format!(
+        "Laser: zoom refused, not the player's view (Stereo/AdsZoom.hpp): a view that passed for MAIN gave zoom {zoom:.3} at fov {fov:.2}, projection {yy:.4}; {} refused since the last line, {total} in all; {} taken, {} ran out; the zoom used now {:.3} (0: none)",
+        total.wrapping_sub(before),
+        CyberpunkVR_ZoomTakes.load(Relaxed),
+        CyberpunkVR_ZoomExpiries.load(Relaxed),
+        used
+    );
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    s::stereo_log(line.as_ptr());
+}
+/// LOG-01 (r89): the laser's zoom lines (DOT-02's refusals, DOT-02b's probe) are written only with the launcher's DEBUG
+/// (the port's verbose log: DEBUG, or CVR_LOG_VERBOSE=1); the first of them is headed by one line saying so.
+fn zoom_log() -> bool {
+    if !cvr_host::log::verbose() {
+        return false;
+    }
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Relaxed) {
+        s::stereo_log(c"Laser: the launcher's DEBUG is on: the zoom's refusals and its probe are logged (LOG-01, DOT-02b)".as_ptr());
+    }
+    true
+}
+// DOT-02b (r89): WHERE THE ZOOM IS NOW, LOOKED FOR, only with the launcher's DEBUG. DOT-02 reads MAIN's field of view
+// at ctx+0x90 and its vertical projection scale at ctx+0x214, offsets measured on an earlier build (68.238 degrees and
+// 1.47593 at rest, 2.21332 aiming). In every play log from r63 to r87 every view that passed for MAIN was refused (a
+// field of view of 0 to 21 degrees, a projection between -1 and 1; "0 taken"), so the zoom stays not known and nothing
+// divides by it. To find where the two fields are now, the view that passes for MAIN is written to the log whole, as
+// 32-bit words: when the camera's own zoom (shared[28], the FPP camera's GetZoom, published every frame) moves by more
+// than 0.05 (aiming in or out, a scope's steps), and once every 10 s otherwise; at most 120 times a launch. Whether
+// MAIN is the one pinned by identity or one the fallback let through is said with it. Nothing is changed by it.
+// r89b: the line (about 3,700 bytes) goes to the plugin's log through plain_log, tagged [stereo] here: stereo_log cuts
+// every text to 1,023 bytes, which would keep only the view's first 0x150 bytes or so (not +0x214).
+const PROBE_BYTES: usize = 0x600;
+const PROBE_MOST: u64 = 120;
+const PROBE_EVERY_MS: u64 = 10_000;
+const PROBE_GAP_MS: u64 = 200;
+/// The camera's zoom, from the shared block's slot 28 (SetVRZoomLevel).
+const SHARED_ZOOM_SLOT: i32 = 28;
+static PROBE_SAID_MS: AtomicU64 = AtomicU64::new(0);
+static PROBE_SAID_ZOOM: AtomicU32 = AtomicU32::new(0);
+static PROBE_LINES: AtomicU64 = AtomicU64::new(0);
+unsafe fn zoom_probe(ctx: usize, now: u64) {
+    if !zoom_log() || PROBE_LINES.load(Relaxed) >= PROBE_MOST {
+        return;
+    }
+    let camera = crate::cpp_services::cvr_cpp_xr_get_shared_slot(SHARED_ZOOM_SLOT);
+    let said = PROBE_SAID_MS.load(Relaxed);
+    let gap = now.wrapping_sub(said);
+    let moved = (camera - f32::from_bits(PROBE_SAID_ZOOM.load(Relaxed))).abs() > 0.05;
+    if said != 0 && gap < PROBE_EVERY_MS && !(moved && gap >= PROBE_GAP_MS) {
+        return;
+    }
+    if PROBE_SAID_MS.compare_exchange(said, now.max(1), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    PROBE_SAID_ZOOM.store(camera.to_bits(), Relaxed);
+    let n = PROBE_LINES.fetch_add(1, Relaxed).wrapping_add(1);
+    let pinned = (*rt().main_view_ctx).load(Acquire);
+    let mut bytes = [0u8; PROBE_BYTES];
+    let mut len = PROBE_BYTES;
+    while len >= 0x100 && !read_bytes(ctx, &mut bytes[..len]) {
+        len /= 2;
+    }
+    if len < 0x100 {
+        len = 0;
+    }
+    let mut words = String::with_capacity(len / 4 * 9);
+    for w in bytes[..len].chunks_exact(4) {
+        words.push_str(&format!(" {:08X}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
+    }
+    let key: u64 = read(ctx + 0x28).unwrap_or(u64::MAX);
+    let wide: f32 = read(ctx + 0x98).unwrap_or(f32::NAN);
+    let used = f32_of(&CyberpunkVR_MainAdsZoomFactor);
+    let line = format!(
+        "[stereo] Laser: zoom probe (DOT-02b, DEBUG only) {n} of at most {PROBE_MOST}: the camera's zoom {camera:.3}, the zoom used now {used:.3}; the view that passed for MAIN 0x{ctx:X} ({}; key {key:X}; +0x98 {wide:.3}), its first {len} bytes as 32-bit words:{words}\n",
+        if pinned == ctx { "MAIN pinned by identity" } else if pinned == 0 { "nothing pinned, let through by the fallback" } else { "not the pinned MAIN" },
+    );
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    s::plain_log(line.as_ptr());
+}
+const CAM_FOV: usize = 0x100;
+const CAM_ZOOM: usize = 0x10C;
+const CAM_NEAR: usize = 0x120;
+const CAM_FAR: usize = 0x124;
+const PROJ_YY: usize = 0x284;
+/// DOT-02c: with the launcher's DEBUG, the zoom taken is said the first time and whenever it moves by more than 0.02
+/// from the one said last (at most 5 times a second and 200 times a launch), with the game's aim state, the port's sight
+/// zoom and the camera's own zoom. Whether aiming magnifies MAIN on this game version is not measured yet: the play
+/// above had a zoom of 1.000 in every probe, the scope's included (a scope draws its own picture), and no iron sights.
+const ZOOM_MOVED_BY: f32 = 0.02;
+const ZOOM_MOVED_GAP_MS: u64 = 200;
+const ZOOM_MOVED_MOST: u64 = 200;
+static ZOOM_MOVED_SAID: AtomicU32 = AtomicU32::new(0);
+static ZOOM_MOVED_MS: AtomicU64 = AtomicU64::new(0);
+static ZOOM_MOVED_LINES: AtomicU64 = AtomicU64::new(0);
+fn zoom_moved(zoom: f32, fov: f32, yy: f32, now: u64) {
+    if !zoom_log() || ZOOM_MOVED_LINES.load(Relaxed) >= ZOOM_MOVED_MOST {
+        return;
+    }
+    let bits = ZOOM_MOVED_SAID.load(Relaxed);
+    let last = f32::from_bits(bits);
+    if bits != 0 && (zoom - last).abs() <= ZOOM_MOVED_BY {
+        return;
+    }
+    let said = ZOOM_MOVED_MS.load(Relaxed);
+    if said != 0 && now.wrapping_sub(said) < ZOOM_MOVED_GAP_MS {
+        return;
+    }
+    if ZOOM_MOVED_MS.compare_exchange(said, now.max(1), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    ZOOM_MOVED_SAID.store(zoom.to_bits(), Relaxed);
+    let n = ZOOM_MOVED_LINES.fetch_add(1, Relaxed).wrapping_add(1);
+    let aiming = crate::vrcore_exports::g_isAiming.load(Relaxed);
+    // SAFETY: an export of the plugin, alive for the process.
+    let sight = unsafe { core::ptr::read_volatile(&raw const crate::render_moved_exports::CyberpunkVR_SightZoom) };
+    let camera = crate::cpp_services::cvr_cpp_xr_get_shared_slot(SHARED_ZOOM_SLOT);
+    let line = format!(
+        "Laser: zoom taken {zoom:.3} (DOT-02c, DEBUG only; {n} of at most {ZOOM_MOVED_MOST}): MAIN's fov {fov:.3} at +0x100, projection {yy:.5} at +0x284; aiming {}, sight zoom {sight}, the camera's zoom {camera:.3}; the zoom said before {}",
+        u8::from(aiming),
+        if bits == 0 { "none".to_string() } else { format!("{last:.3}") },
+    );
+    let line = std::ffi::CString::new(line).unwrap_or_default();
+    s::stereo_log(line.as_ptr());
+}
 /// VRCAM's camera follows MAIN through the camera ctx (this writer runs many times a frame: smooth). MAIN's fov,
 /// zoom, near, far and vertical projection are taken; VRCAM's ctx gets the fields CyberpunkVR_VrcamCamFields names,
 /// and its component the vertical fov (the only input the RTT projection has), ADS applied.
@@ -251,12 +436,32 @@ unsafe fn force_vrcam_cam(a2: usize) -> Option<()> {
         return Some(());
     }
     let key: u64 = read(ctx + 0x28)?;
+    // DOT-02: what was taken last does not stay: a quarter of a second after the view that gave it was last seen, the
+    // zoom is not known again, and nothing is divided by it.
+    let zoom_ms = zoom_now();
+    let taken = ZOOM_TAKEN_MS.load(Relaxed);
+    if taken != 0 && !zoom_stands(taken, zoom_ms) && ZOOM_TAKEN_MS.compare_exchange(taken, 0, Relaxed, Relaxed).is_ok() {
+        *r.ads_factor = 1.0;
+        set_f32(&CyberpunkVR_MainAdsZoomFactor, 0.0);
+        CyberpunkVR_ZoomExpiries.fetch_add(1, Relaxed);
+    }
     if is_main_view(ctx)? {
-        *r.main_cam_fov = read(ctx + 0x90)?;
-        *r.main_cam_zoom = read(ctx + 0x9C)?;
-        *r.main_cam_near = read(ctx + 0xB0)?;
-        *r.main_cam_far = read(ctx + 0xB4)?;
-        *r.main_proj_yy = read(ctx + 0x214)?;
+        // DOT-02: not every view that passes for MAIN has the player's projection. One whose projection would be no
+        // zoom of the player's is left out whole (its fov, zoom, planes and scale), and what MAIN said last stays.
+        // DOT-02b: with the launcher's DEBUG, the view written to the log for the zoom's fields (it changes nothing).
+        zoom_probe(ctx, zoom_ms);
+        // DOT-02c: at the offsets the fields are at now.
+        let (seen_fov, seen_yy): (f32, f32) = (read(ctx + CAM_FOV)?, read(ctx + PROJ_YY)?);
+        let seen_zoom = if seen_fov > 0.0 { seen_yy * (seen_fov * 0.5f32 * 0.01745329252f32).tan() } else { 1.0 };
+        if !players_view(seen_fov, seen_zoom) {
+            zoom_refused(seen_zoom, seen_fov, seen_yy, zoom_ms);
+            return Some(());
+        }
+        *r.main_cam_fov = read(ctx + CAM_FOV)?;
+        *r.main_cam_zoom = read(ctx + CAM_ZOOM)?;
+        *r.main_cam_near = read(ctx + CAM_NEAR)?;
+        *r.main_cam_far = read(ctx + CAM_FAR)?;
+        *r.main_proj_yy = read(ctx + PROJ_YY)?;
         // Weapon ADS as a plain scale factor: MAIN's fov scalar is not touched by ADS, so cot(fovV/2) is the baseline
         // the live vertical scale divides by.
         if *r.main_cam_fov > 0.0 {
@@ -264,6 +469,13 @@ unsafe fn force_vrcam_cam(a2: usize) -> Option<()> {
             if t > 0.0 {
                 *r.ads_factor = *r.main_proj_yy * t;
                 set_f32(&CyberpunkVR_MainAdsZoomFactor, *r.ads_factor);
+                // DOT-02: taken; it stands for a quarter of a second unless MAIN gives another
+                ZOOM_TAKEN_MS.store(zoom_ms.max(1), Relaxed);
+                CyberpunkVR_ZoomTakes.fetch_add(1, Relaxed);
+                set_f32(&CyberpunkVR_ZoomTaken[0], *r.ads_factor);
+                set_f32(&CyberpunkVR_ZoomTaken[1], *r.main_cam_fov);
+                set_f32(&CyberpunkVR_ZoomTaken[2], *r.main_proj_yy);
+                zoom_moved(*r.ads_factor, *r.main_cam_fov, *r.main_proj_yy, zoom_ms);
             }
         }
         set_f32(&CyberpunkVR_DebugMainCamFov, *r.main_cam_fov);
@@ -271,16 +483,17 @@ unsafe fn force_vrcam_cam(a2: usize) -> Option<()> {
     } else if key == g_vrcam_ctx_key.load(SeqCst) && *r.main_cam_fov > 0.0 {
         // Ctx scalars, one field at a time: the context steers culling, the component's fov what is rendered.
         let camf = CyberpunkVR_VrcamCamFields.load(Relaxed);
-        if camf & 1 != 0 && !write(ctx + 0x90, *r.main_cam_fov) {
+        // DOT-02c: at the same new offsets as MAIN's.
+        if camf & 1 != 0 && !write(ctx + CAM_FOV, *r.main_cam_fov) {
             return None;
         }
-        if camf & 2 != 0 && !write(ctx + 0x9C, *r.main_cam_zoom) {
+        if camf & 2 != 0 && !write(ctx + CAM_ZOOM, *r.main_cam_zoom) {
             return None;
         }
-        if camf & 4 != 0 && !write(ctx + 0xB0, *r.main_cam_near) {
+        if camf & 4 != 0 && !write(ctx + CAM_NEAR, *r.main_cam_near) {
             return None;
         }
-        if camf & 8 != 0 && !write(ctx + 0xB4, *r.main_cam_far) {
+        if camf & 8 != 0 && !write(ctx + CAM_FAR, *r.main_cam_far) {
             return None;
         }
         // VRCAM's vertical fov (degrees, pre-ADS), computed in double: it round-trips fov -> cot -> projection.
@@ -572,6 +785,28 @@ pub unsafe extern "C" fn cvr_stereo_apply_dlss(a1: *mut c_void, a2: *mut c_void)
 
 // ---- the render-resolution scaler (sub_140425054): a1 == &view[0x34]
 
+unsafe fn even_stereo_width(a: usize) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !crate::engine_stereo::enabled() || read::<u64>(a.wrapping_sub(0x34) + DLSS_FLAGSET_OFF).unwrap_or(0) & (1u64 << 34) == 0 {
+        return;
+    }
+    let mut was = 0i32;
+    for at in [0usize, 16, 20] {
+        if let Some(w) = read::<i32>(a + at) {
+            if w > 16 && w & 1 != 0 && write(a + at, w - 1) && at == 0 {
+                was = w;
+            }
+        }
+    }
+    if was != 0 && !SAID.swap(true, Relaxed) {
+        cvr_host::log!(
+            "[engine-stereo-dlss] the render width is odd with dynamic resolution ({}): {} instead, as the engine does at a fixed DLSS quality, so DLSS splits per eye and foveated DLSS runs (FOV-03)\n",
+            was,
+            was - 1
+        );
+    }
+}
+
 /// VRCAM UPSCALES instead of running DLAA: the master DLSS flag set early (so the original scales and the pass
 /// viewports take the dynamic-res path), build flag 65 cleared (the graph built like MAIN's), MAIN's group flags
 /// matched (the compute resolve), and after the original VRCAM's render size is its target times MAIN's DLSS scale.
@@ -633,6 +868,9 @@ pub unsafe extern "C" fn cvr_stereo_render_res(
     let original: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i64 =
         core::mem::transmute(cvr_stereo_dlss_originals[4].load(Acquire));
     let result = original(a1, a2, a3);
+    if !vrcam && a != 0 {
+        even_stereo_width(a);
+    }
     // What the engine chose, before the VRCAM rescale below.
     OnDLSSResCallback(a1);
     if vrcam && a != 0 {

@@ -25,6 +25,16 @@ pub fn sight_line_offset(enabled: bool, tick: u64, now: u64, offset: [f32; 3], f
     Some([x, y, z])
 }
 
+/// r46 (2026-11-25): THE EYE IS ON A SIGHT (include/Hooks/SightLine.hpp `cvr::sight::OnSightAt`). The optics mechanic
+/// sends the sight line every frame while the eye is on a sight's line and clears it the frame the eye leaves
+/// (SetVRSightLine's work), so a line that is being refreshed says so: published at `tick` (0 none) and not older than
+/// 250 ms at `now`, as `sight_line_offset`'s. The laser goes out by this (cvr-render overlay_crosshair.rs). Whether the
+/// shot is taken from that line (hitscan from the sight line) is not asked here; a line stamped after `now` has an age
+/// that wraps round to a huge one, and is not taken either.
+pub fn on_sight(tick: u64, now: u64) -> bool {
+    tick != 0 && now.wrapping_sub(tick) <= 250
+}
+
 #[cfg(test)]
 mod tests {
     //! Each condition.
@@ -43,5 +53,14 @@ mod tests {
         // Too far off the bore.
         assert_eq!(sight_line_offset(true, 100, 200, [0.31, 0.0, 0.0], [0.0, 1.0, 0.0]), None);
         assert_eq!(sight_line_offset(true, 100, 200, [0.0, 0.0, f32::INFINITY], [0.0, 1.0, 0.0]), None);
+    }
+
+    #[test]
+    fn on_sight_by_the_lines_age() {
+        // To the millisecond on both sides of the quarter second; none, and one stamped after now, are not on a sight.
+        assert!(on_sight(100, 100) && on_sight(100, 350));
+        assert!(!on_sight(100, 351));
+        assert!(!on_sight(0, 100));
+        assert!(!on_sight(101, 100));
     }
 }

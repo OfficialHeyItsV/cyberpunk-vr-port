@@ -950,7 +950,7 @@ pub(super) fn frame(pl: &Handle, wpn: &Handle, _entity: Option<u64>, dt: f64) {
             let e = lookup_entry(s, k, s.record.as_deref());
             let gp = e.gun_pyr();
             let fb = if defaults().contains_key(k) { "exact" } else { fallback_preset_for(k, s.record.as_deref()).unwrap_or("none") };
-            log!(
+            cvr_host::vlog!(
                 "[weapon-wrist] right {k} (fb={fb}, ranged={}): gun=[p:{:.1} y:{:.1} r:{:.1}] off_mm={:.0?}\n",
                 s.is_firearm,
                 gp[0],
@@ -986,7 +986,7 @@ pub(super) fn frame(pl: &Handle, wpn: &Handle, _entity: Option<u64>, dt: f64) {
                 let e = lookup_entry(s, lk, s.left_record.as_deref());
                 let gp = e.gun_pyr();
                 let fb = if defaults().contains_key(lk) { "exact" } else { fallback_preset_for(lk, s.left_record.as_deref()).unwrap_or("none") };
-                log!(
+                cvr_host::vlog!(
                     "[weapon-wrist] left {lk} (fb={fb}, ranged={}): gun=[p:{:.1} y:{:.1} r:{:.1}] off_mm={:.0?}\n",
                     s.left_is_firearm,
                     gp[0],
@@ -1022,7 +1022,7 @@ pub(super) fn frame(pl: &Handle, wpn: &Handle, _entity: Option<u64>, dt: f64) {
                 if let Some(k) = &s.key {
                     let e = lookup_entry(s, k, s.record.as_deref());
                     let gp = e.gun_pyr();
-                    log!(
+                    cvr_host::vlog!(
                         "[weapon-wrist-align] {k} gun=[p:{:.1} y:{:.1} r:{:.1}] bare_rel=[p:{:.1} y:{:.1} r:{:.1}] err=[p:{:+.1} y:{:+.1} r:{:+.1}]\n",
                         gp[0], gp[1], gp[2], bare_rel[0], bare_rel[1], bare_rel[2], err[0], err[1], err[2]
                     );

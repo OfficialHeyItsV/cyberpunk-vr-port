@@ -1,12 +1,15 @@
-//! The foveated passes (rust/crates/cvr-gpu/src/foveated_gpu.rs), formerly its HLSL: Prepare -- the centre of an eye
+//! The foveated passes (rust/crates/cvr-gpu/src/foveated_gpu.rs), formerly its HLSL: Prepare -- a zone of an eye
 //! resampled into the smaller input the upscaler takes (colour by a bilinear tap, depth and motion by the pixel, a
-//! downsampled depth choosing its surface with its motion at a discontinuity) -- and Composite -- the centre's output
-//! read pixel for pixel (its crop lands on the output's pixels), the periphery's upscaled by Catmull-Rom clamped to its
-//! four nearest texels, the two blended over a border of 4% of the region.
+//! downsampled depth choosing its surface with its motion at a discontinuity), the motion shifted by the crop's move
+//! since its last frame -- and Composite -- the zones blended outside in: the far periphery upscaled by Catmull-Rom
+//! clamped to its four nearest texels (0.2.6), the outer ring, the inner ring, then the centre's output on top, read
+//! pixel for pixel (its crop lands on the output's pixels; 0.2.6), each a rectangle with a soft edge or, round, its
+//! circle round the focus cut to that rectangle; "Show zones" draws each zone's edge in its own colour.
 //!
 //! Bindings (descriptor set 0): 0 the constants (b0), 1-5 Color, Depth, Motion, Center, Peripheral (t0-t4), 6-9
-//! ColorOut, DepthOut, MotionOut, Output (u0-u3), 10 the linear clamp sampler (s0). The storage images are declared in
-//! float formats so that naga writes HLSL's format-free RWTexture2D<float4 / float / float2>, as the HLSL had them.
+//! ColorOut, DepthOut, MotionOut, Output (u0-u3), 10 the linear clamp sampler (s0), 11-12 Ring0, Ring1 (t5-t6). The
+//! storage images are declared in float formats so that naga writes HLSL's format-free RWTexture2D<float4 / float /
+//! float2>, as the HLSL had them.
 use spirv_std::glam::{vec2, vec4, IVec2, UVec2, UVec3, Vec2, Vec4};
 use spirv_std::num_traits::Float;
 use spirv_std::{spirv, Image, Sampler};
@@ -18,7 +21,9 @@ type OutMotion = Image!(2D, format = rg16f, sampled = false);
 
 /// b0, one scalar a field: HLSL's packing of float4 sourceRect; uint4 dimensions (prepared input w/h, original render
 /// w/h); uint4 bases (original colour and depth origins); uint2 motionBase; float2 pixelScale; uint4 flags (low-res
-/// motion, inverted depth, original output w/h); uint4 region (output x/y/w/h); float2 cropShift.
+/// motion, inverted depth, original output w/h); uint4 region (output x/y/w/h); float4 motionShift (xy); uint4
+/// ring0Rect and ring1Rect (the rings' output x/y/w/h); float4 focus (xy: every circle's centre, output pixels). In
+/// Composite, dimensions are the render's w/h and the output's, and flags x Show zones, y round, z the rings.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct Constants {
@@ -46,8 +51,22 @@ pub struct Constants {
     pub region_y: u32,
     pub region_w: u32,
     pub region_h: u32,
-    pub crop_shift_x: f32,
-    pub crop_shift_y: f32,
+    pub motion_shift_x: f32,
+    pub motion_shift_y: f32,
+    pub motion_shift_z: f32,
+    pub motion_shift_w: f32,
+    pub ring0_x: u32,
+    pub ring0_y: u32,
+    pub ring0_w: u32,
+    pub ring0_h: u32,
+    pub ring1_x: u32,
+    pub ring1_y: u32,
+    pub ring1_w: u32,
+    pub ring1_h: u32,
+    pub focus_x: f32,
+    pub focus_y: f32,
+    pub focus_z: f32,
+    pub focus_w: f32,
 }
 
 fn saturate(x: f32) -> f32 {
@@ -55,6 +74,23 @@ fn saturate(x: f32) -> f32 {
 }
 fn clamp2(v: IVec2, hi: IVec2) -> IVec2 {
     IVec2::new(v.x.max(0).min(hi.x), v.y.max(0).min(hi.y))
+}
+/// ZoneBlend: how much of a zone shows at `p` (x) -- its rectangle (output x/y/w/h) with a soft edge of `feather_share`
+/// of its smaller side, at least a pixel, and, round, its circle round `focus` cut to that rectangle -- and how far `p`
+/// is from the zone's drawn boundary (y; 1e9 outside the rectangle), for "Show zones".
+fn zone_blend(p: Vec2, rect: Vec4, feather_share: f32, round: bool, focus: Vec2) -> Vec2 {
+    let local = p - vec2(rect.x, rect.y);
+    let edge = local.min(vec2(rect.z, rect.w) - local);
+    let feather = (feather_share * rect.z.min(rect.w)).max(1.0);
+    let in_rect = saturate(edge.x.min(edge.y) / feather);
+    let radius = rect.z.min(rect.w) * 0.5;
+    let dist = crate::common::length2(p - focus);
+    let inside = edge.x >= 0.0 && edge.y >= 0.0;
+    if round {
+        vec2(in_rect.min(saturate((radius - dist) / feather)), if inside { (dist - radius).abs() } else { 1e9 })
+    } else {
+        vec2(in_rect, if inside { edge.x.min(edge.y) } else { 1e9 })
+    }
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
@@ -130,15 +166,14 @@ pub fn prepare(
     let mpos = vec2((p.x as f32 + 0.5) / k.render_w as f32, (p.y as f32 + 0.5) / k.render_h as f32) * scale;
     let m = UVec2::new(k.motion_base_x + mpos.x as u32, k.motion_base_y + mpos.y as u32);
     let motion: Vec4 = motion_t.fetch(IVec2::new(m.x as i32, m.y as i32));
-    unsafe {
-        motion_out.write(
-            at,
-            vec2(motion.x, motion.y) * vec2(k.pixel_scale_x, k.pixel_scale_y) + vec2(k.crop_shift_x, k.crop_shift_y),
-        )
-    };
+    // A crop that moved keeps its history registered: the previous frame's crop-local position of this pixel is its
+    // global previous position minus the previous origin.
+    let shifted = vec2(motion.x, motion.y) * vec2(k.pixel_scale_x, k.pixel_scale_y) + vec2(k.motion_shift_x, k.motion_shift_y);
+    unsafe { motion_out.write(at, shifted) };
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
+#[allow(clippy::too_many_arguments)]
 pub fn composite(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(uniform, descriptor_set = 0, binding = 0)] k: &Constants,
@@ -146,42 +181,65 @@ pub fn composite(
     #[spirv(descriptor_set = 0, binding = 5)] peripheral_t: &Picture,
     #[spirv(descriptor_set = 0, binding = 9)] output: &OutColor,
     #[spirv(descriptor_set = 0, binding = 10)] linear: &Sampler,
+    #[spirv(descriptor_set = 0, binding = 11)] ring0: &Picture,
+    #[spirv(descriptor_set = 0, binding = 12)] ring1: &Picture,
 ) {
-    // The composite's dimensions are (render w/h, output w/h): `render_w`/`render_h` here are the output's.
+    // Composite's dimensions: the render's w/h (input_w/h here), the output's (render_w/h here).
     if id.x >= k.render_w || id.y >= k.render_h {
         return;
     }
-    let local = vec2(id.x as f32 + 0.5 - k.region_x as f32, id.y as f32 + 0.5 - k.region_y as f32);
-    let raw_edge = local.min(vec2(k.region_w as f32, k.region_h as f32) - local);
-    let left = if k.region_x == 0 { 1e9 } else { local.x };
-    let right = if k.region_x + k.region_w >= k.render_w { 1e9 } else { k.region_w as f32 - local.x };
-    let top = if k.region_y == 0 { 1e9 } else { local.y };
-    let bottom = if k.region_y + k.region_h >= k.render_h { 1e9 } else { k.region_h as f32 - local.y };
-    let edge = vec2(left.min(right), top.min(bottom));
-    let blend = saturate(edge.x.min(edge.y) / (0.04 * k.region_w.min(k.region_h) as f32).max(1.0));
-    // The centre's output covers exactly the region's output pixels: read, never resampled.
+    let out_size = vec2(k.render_w as f32, k.render_h as f32);
+    let p = vec2(id.x as f32 + 0.5, id.y as f32 + 0.5);
+    // flags: x Show zones, y round, z how many rings
+    let (show_zones, round, rings) = (k.low_res_motion != 0, k.inverted_depth != 0, k.output_w);
+    let focus = vec2(k.focus_x, k.focus_y);
+    let region = vec4(k.region_x as f32, k.region_y as f32, k.region_w as f32, k.region_h as f32);
+    let centre = zone_blend(p, region, 0.04, round, focus);
+    // The centre's output covers exactly the region's output pixels: read, never resampled (0.2.6).
     let texel = clamp2(
         IVec2::new(id.x as i32 - k.region_x as i32, id.y as i32 - k.region_y as i32),
         IVec2::new(k.region_w as i32 - 1, k.region_h as i32 - 1),
     );
+    let (mut edge1, mut edge2) = (1e9f32, 1e9f32);
     let mut value: Vec4;
-    if blend >= 1.0 {
+    if centre.x >= 1.0 {
         value = center.fetch(texel);
     } else {
-        let uv = vec2((id.x as f32 + 0.5) / k.render_w as f32, (id.y as f32 + 0.5) / k.render_h as f32);
-        let psize: UVec2 = peripheral_t.query_size_lod(0);
-        value = if k.render_w as f32 > 2.25 * psize.x as f32 || k.render_h as f32 > 2.25 * psize.y as f32 {
-            peripheral_t.sample_by_lod(*linear, uv, 0.0)
-        } else {
-            upscaled(peripheral_t, linear, uv)
-        };
-        if blend > 0.0 {
+        value = upscaled(peripheral_t, linear, p / out_size);
+        // Outside in: the far periphery, the outer ring, the inner ring, then the centre on top.
+        if rings > 1 {
+            let rect = vec4(k.ring1_x as f32, k.ring1_y as f32, k.ring1_w as f32, k.ring1_h as f32);
+            let b = zone_blend(p, rect, 0.10, round, focus);
+            edge2 = b.y;
+            if b.x > 0.0 {
+                let r: Vec4 = ring1.sample_by_lod(*linear, (p - vec2(rect.x, rect.y)) / vec2(rect.z, rect.w), 0.0);
+                value = value + b.x * (r - value);
+            }
+        }
+        if rings > 0 {
+            let rect = vec4(k.ring0_x as f32, k.ring0_y as f32, k.ring0_w as f32, k.ring0_h as f32);
+            let b = zone_blend(p, rect, 0.10, round, focus);
+            edge1 = b.y;
+            if b.x > 0.0 {
+                let r: Vec4 = ring0.sample_by_lod(*linear, (p - vec2(rect.x, rect.y)) / vec2(rect.z, rect.w), 0.0);
+                value = value + b.x * (r - value);
+            }
+        }
+        if centre.x > 0.0 {
             let c: Vec4 = center.fetch(texel);
-            value = value + blend * (c - value);
+            value = value + centre.x * (c - value);
         }
     }
-    if k.low_res_motion != 0 && raw_edge.x >= 0.0 && raw_edge.y >= 0.0 && raw_edge.x.min(raw_edge.y) < 3.0 {
-        value = vec4(1.0, 0.0, 0.0, 1.0);
+    // "Show zones": each zone's boundary in its own colour -- the centre red, the inner ring yellow, the outer cyan.
+    if show_zones {
+        let width = if round { 1.5 } else { 3.0 };
+        if centre.y < width {
+            value = vec4(1.0, 0.0, 0.0, 1.0);
+        } else if edge1 < width {
+            value = vec4(1.0, 1.0, 0.0, 1.0);
+        } else if edge2 < width {
+            value = vec4(0.0, 1.0, 1.0, 1.0);
+        }
     }
     unsafe { output.write(UVec2::new(id.x + k.color_base_x, id.y + k.color_base_y), value) };
 }

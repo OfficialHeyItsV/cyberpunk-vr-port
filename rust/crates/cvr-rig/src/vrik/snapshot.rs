@@ -171,7 +171,10 @@ pub unsafe extern "C" fn VRIK_LatchViewPacket() {
                 }
                 if ctr != s_lastSnapCtr {
                     s_lastSnapCtr = ctr;
-                    s_snapTraceWin = 14;
+                    // LOG-02 (r101): the snap-window trace (log\cyberpunkvr_snapwin.log) only with the launcher's DEBUG
+                    if cvr_host::log::verbose() {
+                        s_snapTraceWin = 14;
+                    }
                     *sh.add(149) = ctr;
                     let d = *sh.add(146);
                     let mut pre = g_viewPkt[8] - *sh.add(148);

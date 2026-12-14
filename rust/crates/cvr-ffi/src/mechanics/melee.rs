@@ -17,6 +17,7 @@ use super::lobby_rtti::{self as rt, Val, A};
 use super::menu_rt as r;
 use crate::script_call::{Owned, Value};
 use crate::script_hooks::{Call, HookFn, Kind};
+use cvr_settings::melee_force as mf;
 use red4ext_abi::cname::CName;
 use red4ext_abi::handle::Handle;
 use std::collections::HashMap;
@@ -228,6 +229,16 @@ pub(super) struct Combat {
     chain_time: f64,
     chain_weapon: Item,
     pub chain_finals: i32,
+    /// MEL-08: hits matched otherwise than by their stroke's own attack, and hits matched to none, logged (the first few).
+    rematched_lines: u32,
+    unmatched_lines: u32,
+    leap_active: bool,
+    leap_started: f64,
+    leap_ended: f64,
+    post_leap_active: bool,
+    post_leap_until: f64,
+    last_leaped_distance: f64,
+    leap_count: i32,
 }
 // SAFETY: the handles are made, used and dropped on the game's main thread (the hooks, the mechanics' tick).
 unsafe impl Send for Combat {}
@@ -246,6 +257,14 @@ pub(super) fn with<T>(pl: &Handle, f: impl FnOnce(&mut Combat) -> T) -> T {
         *g = Some(Combat { owner, combo_last: -10.0, chain_time: -10.0, ..Combat::default() });
     }
     f(g.as_mut().expect("the combat state"))
+}
+/// MEL-33 (r94): the player leaves the world (a load): the strokes' state let go of while that world still stands --
+/// the swings (each holds its weapon), the attacks' tickets and the enhanced tickets -- not when the next stroke after
+/// the load makes the state anew for the new player. Whether there was one.
+pub(super) fn session_end() -> bool {
+    let old = COMBAT.lock().unwrap_or_else(|p| p.into_inner()).take();
+    // dropped with the lock released
+    old.is_some()
 }
 
 // ---------------------------------------------------------------- the weapon's attacks
@@ -474,6 +493,8 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
     let _g = super::blade::lock();
     let Some(swing) = with(pl, |c| c.swings.get(side as usize).and_then(|s| s.clone())) else { return false };
     let now = sim_time();
+    // SLO-01 (r103): the world's scale while its time is slowed (the Sandevistan), else None
+    let slow = super::melee_slow::slowed();
     with(pl, |c| c.tickets.retain(|t| now - t.time <= 2.0));
     let Some(ctx) = r::new_struct("AttackInitContext") else { return false };
     let cv = r::val(&ctx);
@@ -500,6 +521,8 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
             norm(sub(p(1), p(0)))
         };
     }
+    // MEL-01 (r71): the contact's travel this frame, the stroke's direction for a push
+    let stroke_motion = if dist(contact, target) >= 0.001 { sub(target, contact) } else { dir };
     // the sweep begins outside the touched body, even when the segment crossed its centre between samples
     let mut start = contact;
     let mut radius = radius;
@@ -568,7 +591,8 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
         let pos = v4(start, 1.0);
         let fwd = v4(dir, 0.0);
         set_effect(&data, &defs, "box", "SetVector", A::P(bx.as_ptr().cast()));
-        set_effect(&data, &defs, "duration", "SetFloat", A::N(0.05));
+        // SLO-01 (r103): 0.05 s of real time -- on the world's clock, slowed in the Sandevistan while V is not
+        set_effect(&data, &defs, "duration", "SetFloat", A::N(super::melee_slow::world_secs(0.05, slow)));
         set_effect(&data, &defs, "position", "SetVector", A::P(pos.as_ptr().cast()));
         if let Some(q) = rt::static_call("Quaternion", "BuildFromDirectionVector", &[A::P(fwd.as_ptr().cast())]) {
             set_effect(&data, &defs, "rotation", "SetQuat", A::P(q.as_ptr().cast()));
@@ -607,7 +631,13 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
         c.tickets.push(AttackTicket { attack: att.clone(), time: now, targets: Vec::new(), intended: target_id, weapon: wid });
     });
     let serial = register_attack(pl, &att, &swing.weapon, target_id, swing.peak_speed);
+    // MEL-01 (r71): the attack's stroke noted for its hit's reaction, push and pulse
+    super::melee_force::note_attack(&att, &swing.weapon, side, target_id, contact, stroke_motion, swing.peak_speed, impact.as_ref());
     let started = r::b(&att, "StartAttack", &[]);
+    // SLO-01 (r103): a strike in slow motion holds the view (CAM-05) and is told
+    if let Some(scale) = slow {
+        super::melee_slow::strike(scale, side, &swing.weapon, &att, swing.number, swing.peak_speed, target_id, started, super::melee_slow::world_secs(0.05, slow));
+    }
     if impact.is_some() && std::env::var("CVR_BLADE_COMBAT_TEST").is_ok_and(|v| v == "1") {
         cvr_host::log!(
             "[blade-combat] the blade's attack {:#x}: the box from {start:?} to {target:?} (half {radius:.3}, range {range:.3}), started {started}\n",
@@ -715,7 +745,22 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
         }
         let npc = trace.entity();
         let trace_on = !passive && std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1");
-        if !r::is_a(&npc, "NPCPuppet") || !r::b(&npc, "IsActive", &[]) || r::b(&npc, "IsDead", &[]) || super::blade::sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(&npc)]) {
+        // MEL-16 (r77): a downed person (defeated, unconscious, incapacitated, not dead) is struck as well
+        let active = r::is_a(&npc, "NPCPuppet") && r::b(&npc, "IsActive", &[]);
+        let down = if active { None } else { super::melee_force::downed(&npc) };
+        // MEL-17 (r78): a dead body is struck as well (the game takes the hit without damage: its blood, a blade's cut)
+        let dead = !active && down.is_none() && super::melee_force::corpse(&npc);
+        let strike = r::is_a(&npc, "NPCPuppet") && (active || down.is_some() || dead) && (dead || !r::b(&npc, "IsDead", &[])) && !super::blade::sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(&npc)]);
+        // MEL-01 (r71): a ragdoll the stroke goes through (a corpse, a body knocked over) is pushed along it; MEL-17: a
+        // dead body it strikes as well, as before
+        if !strike || dead {
+            if moving && !passive && !npc.is_null() {
+                let end = if super::blade::dist(&old_b, &b) >= super::blade::dist(&old_a, &a) { (old_b, b) } else { (old_a, a) };
+                let travel = [end.1[0] - end.0[0], end.1[1] - end.0[1], end.1[2] - end.0[2], 0.0];
+                super::melee_force::touch_body(&npc, trace.position(), travel, speed, weapon);
+            }
+        }
+        if !strike {
             if trace_on {
                 let class = if npc.is_null() { String::from("nothing") } else { super::belt::class_name(&npc) };
                 cvr_host::log!("[melee-trace] contacts: segment {i} traced {class}: not a hostile active person\n");
@@ -730,8 +775,18 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
         }
         if overlap[3] > 0.5 {
             touching.push(id);
+        } else if dead && moving && !passive {
+            super::melee_force::corpse_missed("its trace crossed none of the body's hit shapes");
         }
         let already = with(pl, |c| c.swings[side as usize].as_ref().filter(|s| s.weapon.instance as usize == w).is_some_and(|s| s.targets.contains(&id)));
+        // SLO-01 (r103): in slow motion, an active stroke that crossed a person and did not strike is told
+        if moving && !passive && (overlap[3] <= 0.5 || already) && super::melee_slow::slowed().is_some() {
+            super::melee_slow::passed(
+                side,
+                &npc,
+                if overlap[3] > 0.5 { "this stroke struck them already (once while it stays in touch)" } else { "its trace met the body but crossed none of its hit shapes" },
+            );
+        }
         if overlap[3] > 0.5 && moving && !passive && !already {
             let mut from = super::blade::lerp(&old_a, &old_b, overlap[1]);
             let mut to = super::blade::lerp(&a, &b, overlap[1]);
@@ -740,6 +795,10 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
                 to = super::blade::lerp(&old_b, &b, overlap[0]);
             }
             if begin_on_contact {
+                // MEL-05 (r72): a touch slower than the strike speed only touches
+                if !super::melee_force::fast_enough(speed) {
+                    return count;
+                }
                 if !begin_swing(pl, weapon, side, strong, speed) {
                     return count;
                 }
@@ -748,6 +807,12 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
             if has_swing(pl) && attack(pl, side, f3(from), f3(to), id, radius.clamp(0.02, 0.10), None) {
                 mark_target(pl, side, id);
                 count += 1;
+                if let Some(how) = down {
+                    super::melee_force::note_downed(how);
+                }
+                if dead {
+                    super::melee_force::struck_corpse(pl, weapon, &npc);
+                }
             }
         }
     }
@@ -766,6 +831,13 @@ fn two_hand_eligible(weapon: &Handle) -> bool {
 }
 fn multiplier(hit: i32, speed: f64, fast: f64, two_handed: bool) -> f64 {
     let combo = 1.0 + f64::from(hit.clamp(1, 10) - 1) / 9.0;
+    // MEL-01 (r71): "Damage follows swing speed" -- the stroke's speed sets the damage (a tap a quarter, a full swing
+    // the record's, a very hard one up to x1.6) in place of the fast stroke's x1.5; Gorilla Arms' full speed lower by
+    // their fast stroke's (4 of 6 m/s)
+    if cvr_settings::melee_force::damage_on() {
+        let full = f64::from(cvr_settings::melee_force::full_speed()) * fast / 6.0;
+        return combo * if two_handed { 2.0 } else { 1.0 } * cvr_settings::melee_force::damage_factor(speed, full);
+    }
     combo * if two_handed { 2.0 } else { 1.0 } * if speed >= fast { 1.5 } else { 1.0 }
 }
 /// VRMeleeRegisterAttack: the ticket the hit will be matched to (its serial; 0 for none).
@@ -884,10 +956,10 @@ fn confirm_enhanced(pl: &Handle, hit: &Handle, damage: f64) {
         return;
     }
     let follow = super::blade::attack_is_follow(&view.attack);
-    with(pl, |c| {
+    let consumed_leap = with(pl, |c| {
         c.hit_ticket.remove(&key);
         let disabled = c.enhanced_disabled;
-        let Some(t) = c.enhanced.iter_mut().find(|t| t.serial == view.serial && !t.confirmed) else { return };
+        let Some(t) = c.enhanced.iter_mut().find(|t| t.serial == view.serial && !t.confirmed) else { return false };
         t.confirmed = true;
         let (target, combo) = (t.target, t.combo);
         c.confirmed_hits += 1;
@@ -897,7 +969,17 @@ fn confirm_enhanced(pl: &Handle, hit: &Handle, damage: f64) {
             c.combo_count = combo;
             c.combo_last = now;
         }
+        if c.post_leap_active {
+            c.post_leap_active = false;
+            c.post_leap_until = 0.0;
+            true
+        } else {
+            false
+        }
     });
+    if consumed_leap {
+        clear_perk_leaped_distance();
+    }
 }
 /// gameHitEvent.vrMeleeEnhancedTicket as the blade reads it.
 pub(super) struct TicketView {
@@ -984,14 +1066,19 @@ fn deflect_tutorial(call: &mut Call) {
     if !r::is_a(&pl, "PlayerPuppet") {
         return;
     }
+    let mut state = None;
     if let Ok(defs) = super::boards::defs() {
         if let Ok(def) = super::boards::definition(&defs, "PlayerStateMachine") {
             if let (Ok(board), Ok(id)) = (super::boards::local_board(entity_id(&pl), def), super::boards::field(def, "Melee")) {
-                if !board.is_null() && rt::num(&board, "GetInt", &[A::P(id)]) == Some(2.0) {
-                    return;
+                if !board.is_null() {
+                    state = rt::num(&board, "GetInt", &[A::P(id)]);
                 }
             }
         }
+    }
+    deflect_seen(&pl, &data, state);
+    if state == Some(2.0) {
+        return;
     }
     let quests = super::game_system("GetQuestsSystem");
     if rt::num(&quests, "GetFact", &[n("disable_tutorials")]) == Some(0.0) {
@@ -1013,13 +1100,41 @@ fn damage_received(call: &mut Call) {
     if pl.is_null() {
         return;
     }
+    deflected_hurt(&pl, &npc, &data, total);
     with(&pl, |c| c.damage_events += 1);
     let instigator = r::o(&data, "GetInstigator", &[]);
     if !instigator.is_null() && entity_id(&instigator) == entity_id(&pl) {
         confirm_hit(&pl, &data, &npc, total);
     }
 }
-/// VRCyberwareConfirmHit: the hit matched to a swing's attack on its intended target, counted once a target.
+/// MEL-40 (r113): this launch's melee hits on people and how they were felt and heard -- 0 hits matched to their
+/// stroke, 1 felt by the force pulse, 2 felt by a fixed pulse (no note of the stroke, or the force pulse off), 3 hits
+/// matched to no stroke, 4 hit sounds due and not played (no free voice).
+static FEEDBACK: [std::sync::atomic::AtomicU32; 5] = [const { std::sync::atomic::AtomicU32::new(0) }; 5];
+/// MEL-40: the person and the time (sim) of the last hit felt (matched to its stroke or not).
+static UNMATCHED_FELT: Mutex<(u64, f64)> = Mutex::new((0, -1.0));
+/// MEL-40: one more of FEEDBACK's counts; at the 25th, 100th, then every 250th hit (to 2,000) a summary -- always when
+/// a hit went unheard or a pulse was held back or lost, else only with the launcher's DEBUG.
+pub(super) fn feedback_note(which: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = FEEDBACK[which.min(4)].fetch_add(1, Relaxed) + 1;
+    if which != 0 || !(n == 25 || n == 100 || (n % 250 == 0 && n <= 2000)) {
+        return;
+    }
+    let [hits, force, fixed, unmatched, silent] = [0, 1, 2, 3, 4].map(|i| FEEDBACK[i].load(Relaxed));
+    let (held, lost) = cvr_rig::vrik::haptics::pulse_counts();
+    let line = format!(
+        "[melee-feedback] {hits} melee hits matched to their stroke this launch: {force} felt by the force pulse, {fixed} by a fixed pulse; {unmatched} hit(s) matched to no stroke (felt and heard all the same); {silent} hit sound(s) not played; hand pulses held behind a block's buzz {held}, lost {lost} (MEL-40)\n"
+    );
+    if silent > 0 || lost > 0 || cvr_host::log::verbose() {
+        cvr_host::log!("{line}");
+    }
+}
+/// VRCyberwareConfirmHit: the hit matched to a swing's attack on its intended target, counted once a target. MEL-08
+/// (r73): every hit that lands is heard and felt -- when the game hands the hit's attack back as an object not known as
+/// the stroke's (blade::same_attack: the effect's copy), the hit is matched by its person (the newest stroke on them
+/// within the ticket's 0.35 s), and a stroke's hit on another person it met (one sweep, two people) by the stroke's
+/// attack; r72 dropped both, and with them the hit's sound and pulse.
 fn confirm_hit(pl: &Handle, data: &Handle, receiver: &Handle, damage: f64) {
     let weapon = r::o(data, "GetWeapon", &[]);
     let definition = r::o(data, "GetAttackDefinition", &[]);
@@ -1035,23 +1150,89 @@ fn confirm_hit(pl: &Handle, data: &Handle, receiver: &Handle, damage: f64) {
         return;
     }
     let (now, rid, wid, tid) = (sim_time(), record_id(&definition), item_id(&weapon)[0], entity_id(receiver));
-    let candidates: Vec<(usize, Handle)> = with(pl, |c| {
+    // the weapon's open tickets, newest first, whether each is for this person
+    let open_tickets: Vec<(usize, Handle, bool)> = with(pl, |c| {
         c.tickets
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, t)| t.intended == tid && t.weapon[0] == wid && now >= t.time && now - t.time < 0.35 && !t.targets.contains(&tid))
-            .map(|(i, t)| (i, t.attack.clone()))
+            .filter(|(_, t)| t.weapon[0] == wid && now >= t.time && now - t.time < 0.35 && !t.targets.contains(&tid))
+            .map(|(i, t)| (i, t.attack.clone(), t.intended == tid))
             .collect()
     });
     let trace = std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1");
-    let open = candidates.len();
-    let Some((i, attack)) = candidates.into_iter().find(|(_, a)| super::blade::same_attack(a, &definition) && record_id(a) == rid) else {
-        if trace {
-            cvr_host::log!("[melee-trace] a melee hit on the NPC not matched to a swing ({open} open ticket(s) for it)\n");
+    let open = open_tickets.iter().filter(|(_, _, mine)| *mine).count();
+    let same = |a: &Handle| super::blade::same_attack(a, &definition) && record_id(a) == rid;
+    // 0 the stroke's own attack, 1 the stroke's attack on another person it met, 2 the person's newest stroke
+    let found = open_tickets
+        .iter()
+        .find(|(_, a, mine)| *mine && same(a))
+        .map(|(i, a, _)| (*i, a.clone(), 0usize))
+        .or_else(|| {
+            if !mf::by_person_on() {
+                return None;
+            }
+            open_tickets
+                .iter()
+                .find(|(_, a, mine)| !*mine && same(a))
+                .map(|(i, a, _)| (*i, a.clone(), 1usize))
+                // MEL-19 (r80): of the person's strokes, the newest with the hit's own record first -- the Mantis
+                // Blades' two arms strike with their own records where the weapon has both (begin_swing: the left's
+                // ...1, the right's ...0), so with both blades in one person at once each hit is matched to its own
+                // arm's stroke and its pulse goes to that hand
+                .or_else(|| open_tickets.iter().find(|(_, a, mine)| *mine && record_id(a) == rid).map(|(i, a, _)| (*i, a.clone(), 2usize)))
+                .or_else(|| open_tickets.iter().find(|(_, _, mine)| *mine).map(|(i, a, _)| (*i, a.clone(), 2usize)))
+        });
+    let Some((i, attack, how)) = found else {
+        mf::publish_feedback(3);
+        // MEL-40 (r113): a hit of a melee weapon in V's hands that no stroke claims is heard and felt all the same (the
+        // hit's sound, the fixed hit pulse), once a person in 0.1 s; r112 gave it neither
+        let melee_weapon = ITEM_TYPES[..16].contains(&weapon_type(&weapon).as_str());
+        let fresh = melee_weapon && {
+            let mut last = UNMATCHED_FELT.lock().unwrap_or_else(|p| p.into_inner());
+            let fresh = last.0 != tid || !(now >= last.1 && now - last.1 < 0.1);
+            if fresh {
+                *last = (tid, now);
+            }
+            fresh
+        };
+        let sounded = !fresh || super::melee_sound::hit(&weapon, receiver, None);
+        if fresh {
+            native::<()>("VRHapticEvent", &[Value::Int32(14), Value::Int32(guard_hands(pl))]);
+        }
+        feedback_note(3);
+        if !sounded {
+            feedback_note(4);
+        }
+        let line = with(pl, |c| {
+            c.unmatched_lines += 1;
+            c.unmatched_lines <= 10
+        });
+        if line || trace {
+            cvr_host::log!(
+                "[melee-feedback] a melee hit on a person matched to no stroke: {} ({open} open stroke(s) on them, {} on others with this weapon) (MEL-08, MEL-40)\n",
+                if fresh { "heard and felt all the same" } else if melee_weapon { "its person's hit felt a moment ago" } else { "not a melee weapon in V's hands: not heard or felt" },
+                open_tickets.len() - open
+            );
         }
         return;
     };
+    mf::publish_feedback(how);
+    if how != 0 {
+        let line = with(pl, |c| {
+            c.rematched_lines += 1;
+            c.rematched_lines <= 10
+        });
+        // LOG-02 (r101): a hit matched late only with the launcher's DEBUG (or the trace)
+        if (line && cvr_host::log::verbose()) || trace {
+            cvr_host::log!(
+                "[melee-feedback] a hit matched {} (MEL-08): heard and felt ({open} open stroke(s) on them)\n",
+                if how == 1 { "by its stroke's attack on another person it met" } else { "by the person struck: the game handed its attack back as an object not known as the stroke's" }
+            );
+        }
+    }
+    // MEL-40 (r113): this person's hit felt now (a second damage event of it, matched to no stroke, is not felt again)
+    *UNMATCHED_FELT.lock().unwrap_or_else(|p| p.into_inner()) = (tid, now);
     with(pl, |c| {
         if let Some(t) = c.tickets.get_mut(i) {
             t.targets.push(tid);
@@ -1064,12 +1245,27 @@ fn confirm_hit(pl: &Handle, data: &Handle, receiver: &Handle, damage: f64) {
     if trace {
         cvr_host::log!("[melee-trace] hit confirmed: {damage:.1} damage, {}\n", if impact { "a blade impact (the haptic pulse and the sound)" } else { "the sound" });
     }
-    if impact {
+    // MEL-01 (r71): the pulse by the blow's force (every weapon's hit, in place of a blade's fixed pulse), a body
+    // the blow took down pushed along the stroke
+    let pulsed = super::melee_force::confirmed(pl, &attack, receiver, damage);
+    // MEL-07 (r72): the hit's own sound, blade or blunt on flesh or metal, by the blow's force
+    let sounded = super::melee_sound::hit(&weapon, receiver, super::melee_force::hit_force(&attack, receiver));
+    // MEL-40 (r113): with the force pulse on, melee_force::confirmed now pulses every confirmed hit (a fixed force when
+    // its stroke's note is gone); a blade's impact without it the fixed hit pulse, as before
+    if impact && !pulsed {
         native::<()>("VRHapticEvent", &[Value::Int32(14), Value::Int32(guard_hands(pl))]);
+        feedback_note(2);
+    }
+    feedback_note(0);
+    if !sounded {
+        feedback_note(4);
     }
     // The hit's sound for every confirmed stroke, a blade's physical contact as well: main gave a blade impact only the
     // haptic pulse, so a katana's hits were silent while a fist's were heard.
     let played = rt::static_call("GameObject", "PlaySoundEvent", &[A::H(receiver), n("w_feedback_hit_npc")]).is_some();
+    if mf::game_sound_loud_on() {
+        rt::static_call("GameObject", "PlaySoundEvent", &[A::H(pl), n("w_feedback_hit_npc")]);
+    }
     if trace {
         cvr_host::log!("[melee-trace] GameObject.PlaySoundEvent(w_feedback_hit_npc) sent (a result value: {played})\n");
     }
@@ -1093,7 +1289,11 @@ pub(super) fn whoosh(weapon: &Handle, fast: bool, strong: bool) {
         _ => (pick("w_melee_fist_whoosh_fast", "w_melee_fist_whoosh_heavy"), ""),
     };
     for e in [a, b] {
-        if !e.is_empty() {
+        if e.is_empty() {
+            continue;
+        }
+        // MEL-13 (r76): the game's whoosh from its file, at F10's swing volume; without its file, through the game
+        if super::melee_sound::play_game(e, cvr_settings::melee_force::swing_volume(), false).is_none() {
             rt::static_call("GameObject", "PlaySoundEvent", &[A::H(weapon), n(e)]);
         }
     }
@@ -1180,14 +1380,547 @@ pub(super) fn equip_sound(weapon: &Handle) {
 }
 
 // ---------------------------------------------------------------- the machine's guards
+const POST_LEAP_WINDOW: f64 = 1.50;
+const LEAP_MOVE_TAIL: f64 = 0.45;
+
+fn si_owner(si: &Handle) -> Handle {
+    rt::field(si, "executionOwner").map(|v| v.handle()).unwrap_or_else(Handle::null)
+}
+fn is_player_physical_melee(si: &Handle) -> bool {
+    r::is_a(&si_owner(si), "PlayerPuppet") && native::<bool>("VRPhysicalMelee", &[]) == Some(true)
+}
+fn psm_board(pl: &Handle) -> Option<(Handle, Handle)> {
+    let defs = super::boards::defs().ok()?;
+    let def = super::boards::definition(&defs, "PlayerStateMachine").ok()?.clone();
+    let board = super::boards::local_board(entity_id(pl), &def).ok()?;
+    if board.is_null() {
+        return None;
+    }
+    Some((def, board))
+}
+fn psm_bool(pl: &Handle, field: &str) -> bool {
+    let Some((def, board)) = psm_board(pl) else { return false };
+    let Ok(id) = super::boards::field(&def, field) else { return false };
+    rt::call(&board, "GetBool", &[A::P(id)]).is_some_and(|o| Val::of(&o).bool())
+}
+fn psm_entity(pl: &Handle, field: &str) -> u64 {
+    let Some((def, board)) = psm_board(pl) else { return 0 };
+    let Ok(id) = super::boards::field(&def, field) else { return 0 };
+    // SAFETY: an EntityID result (8 bytes).
+    rt::call(&board, "GetEntityID", &[A::P(id)]).map_or(0, |o| unsafe { *(o.as_ptr() as *const u64) })
+}
+fn psm_int(pl: &Handle, field: &str) -> i32 {
+    let Some((def, board)) = psm_board(pl) else { return -1 };
+    let Ok(id) = super::boards::field(&def, field) else { return -1 };
+    rt::num(&board, "GetInt", &[A::P(id)]).map_or(-1, |x| x as i32)
+}
+fn perk_leaped_distance() -> f64 {
+    let Ok(defs) = super::boards::defs() else { return 0.0 };
+    let Ok(def) = super::boards::definition(&defs, "PlayerPerkData") else { return 0.0 };
+    let Ok(board) = super::boards::system_board(def) else { return 0.0 };
+    if board.is_null() {
+        return 0.0;
+    }
+    let Ok(id) = super::boards::field(def, "LeapedDistance") else { return 0.0 };
+    rt::num(&board, "GetFloat", &[A::P(id)]).unwrap_or(0.0)
+}
+fn clear_perk_leaped_distance() {
+    let Ok(defs) = super::boards::defs() else { return };
+    let Ok(def) = super::boards::definition(&defs, "PlayerPerkData") else { return };
+    let Ok(board) = super::boards::system_board(def) else { return };
+    if board.is_null() {
+        return;
+    }
+    let Ok(id) = super::boards::field(def, "LeapedDistance") else { return };
+    rt::call(&board, "SetFloat", &[A::P(id), A::N(0.0), A::B(true)]);
+}
+/// True while Flash and Thunderclap / Mantis Blades MeleeLeap (or its short deceleration tail) is moving the player,
+/// so weapon_combat resets swept geometry without imposing the 0.8 s EQUIP_MUTE.
+pub(super) fn is_leap_movement(pl: &Handle) -> bool {
+    if pl.is_null() {
+        return false;
+    }
+    let now = real_time();
+    with(pl, |c| c.leap_active || (c.leap_ended > 0.0 && now >= c.leap_ended && now - c.leap_ended <= LEAP_MOVE_TAIL))
+}
+/// True during the post-leap VR swing window so the player's physical swing after releasing RT dispatches
+/// `MeleeStrongAttack0` and receives `ModifyDamageWithLeapedDistance`.
+pub(super) fn post_leap_strong(pl: &Handle) -> bool {
+    if pl.is_null() {
+        return false;
+    }
+    let now = real_time();
+    with(pl, |c| c.post_leap_active && now < c.post_leap_until)
+}
+/// Expire the post-leap strong-swing window and clear `PlayerPerkData.LeapedDistance` if no hit consumed it.
+pub(super) fn tick_post_leap(pl: &Handle) {
+    if pl.is_null() {
+        return;
+    }
+    let now = real_time();
+    let expired = with(pl, |c| {
+        if c.post_leap_active && now >= c.post_leap_until {
+            c.post_leap_active = false;
+            c.post_leap_until = 0.0;
+            true
+        } else {
+            false
+        }
+    });
+    if expired {
+        clear_perk_leaped_distance();
+    }
+}
+/// Diagnostic snapshot for the `melee_leap` dev command.
+pub(super) fn dev_leap_status() -> String {
+    let pl = super::belt::player();
+    if pl.is_null() {
+        return "no player".into();
+    }
+    let mw = psm_int(&pl, "MeleeWeapon");
+    let ml = psm_bool(&pl, "MeleeLeap");
+    let fin = psm_entity(&pl, "FinisherTarget");
+    let can_leap = stat(entity_id(&pl), "CanMeleeLeap");
+    let can_air = stat(entity_id(&pl), "CanMeleeLeapInAir");
+    let bb_dist = perk_leaped_distance();
+    let pos = world_pos(&pl).unwrap_or([0.0; 3]);
+    let (leaps, active, post, last_d, hits, base, dealt) = with(&pl, |c| {
+        (c.leap_count, c.leap_active, c.post_leap_active, c.last_leaped_distance, c.confirmed_hits, c.last_base, c.last_dealt)
+    });
+    format!(
+        "mw={mw} meleeLeap={ml} canLeap={can_leap:.0} canAir={can_air:.0} bbDist={bb_dist:.2} leaps={leaps} active={active} post={post} lastDist={last_d:.2} fin={fin} hits={hits} base={base:.1} dealt={dealt:.1} pos=({:.2},{:.2},{:.2})",
+        pos[0], pos[1], pos[2]
+    )
+}
+
 /// MeleeTransition::WantsToLightAttack / WantsToStrongAttack (scripted statics): refused for the player while physical
 /// melee is on (the swing is the attack).
 fn wants_attack(call: &mut Call) {
     let si = call.arg_handle(1);
-    let owner = rt::field(&si, "executionOwner").map(|v| v.handle()).unwrap_or_else(Handle::null);
-    if r::is_a(&owner, "PlayerPuppet") && native::<bool>("VRPhysicalMelee", &[]) == Some(true) {
+    if is_player_physical_melee(&si) {
         call.set_result_bool(false);
     }
+}
+fn no_deflect_attack(call: &mut Call) {
+    let si = call.arg_handle(1);
+    let owner = rt::field(&si, "executionOwner").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    if r::is_a(&owner, "PlayerPuppet") {
+        deflect_refuse(call, "the counter attack state's enter condition");
+    }
+}
+/// MEL-31: MeleeDeflectDecisions.ToMeleeDeflectAttack, Override: the deflect state's own way into the counter attack
+/// (true once a deflect landed: the temporary successfulDeflect), asked before the counter attack state's enter
+/// condition, refused for the player the same way (the slow motion set up from here when it would have gone).
+fn no_deflect_way(call: &mut Call) {
+    let si = call.arg_handle(1);
+    let owner = rt::field(&si, "executionOwner").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    if r::is_a(&owner, "PlayerPuppet") {
+        deflect_refuse(call, "the deflect state's way into it (ToMeleeDeflectAttack)");
+    }
+}
+/// MEL-31: MeleeDeflectAttackEvents.OnEnter (before): the game's counter attack state entered for V after all -- a way
+/// in that neither refusal covers; told each time (the first 20, every 50th) with what physical melee said, so a play
+/// shows it at once.
+fn counter_entered(call: &mut Call) {
+    let si = call.arg_handle(1);
+    let owner = rt::field(&si, "executionOwner").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    if !r::is_a(&owner, "PlayerPuppet") || !deflect_log() {
+        return;
+    }
+    let n = COUNTERS_ENTERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 20 || n % 50 == 0 {
+        cvr_host::log!(
+            "[melee] the game's counter attack state was entered for V anyway ({n} this launch): physical melee {}; a way in neither refusal covers (MEL-31)\n",
+            on_off(native::<bool>("VRPhysicalMelee", &[]))
+        );
+    }
+}
+/// MEL-31: the counter attack states entered for V this launch (none, with both refusals).
+static COUNTERS_ENTERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// MEL-29, MEL-30, MEL-31: the game's answer taken, the counter attack refused for the player, the slow motion set up
+/// when the game would have gone into it.
+fn deflect_refuse(call: &mut Call, at: &str) {
+    let log = deflect_log();
+    let physical = if log { native::<bool>("VRPhysicalMelee", &[]) } else { None };
+    let ran = call.original();
+    let would = ran && call.result_bool();
+    call.set_result_bool(false);
+    if would {
+        deflect_slow_note(&call.this());
+    }
+    if log && (would || !ran) {
+        let n = DEFLECT_ATTACKS_LEFT_OUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 10 || n % 50 == 0 {
+            cvr_host::log!("[melee] a deflect's automatic counter attack left out ({n} this launch): the swing is the attack (MEL-29)\n");
+            cvr_host::log!(
+                "[melee] refused at {at}: the game {}; physical melee {} (refused for V whatever it says, MEL-31)\n",
+                if ran { "would have gone into it" } else { "was not asked" },
+                on_off(physical)
+            );
+        }
+    }
+}
+/// MEL-31: a yes-or-no native's answer for the log.
+fn on_off(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "not answered",
+    }
+}
+/// MEL-32: whether the deflect's and counter attack's lines are written (the launcher's DEBUG, or CVR_LOG_VERBOSE=1);
+/// the first time they are, a line says so.
+fn deflect_log() -> bool {
+    if !cvr_host::log::verbose() {
+        return false;
+    }
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        cvr_host::log!("[melee] the launcher's DEBUG is on: deflects, the counter attack's refusals, its slow motion and damage after a deflect are logged (MEL-32)\n");
+    }
+    true
+}
+/// MEL-29: the deflect attacks refused this launch.
+static DEFLECT_ATTACKS_LEFT_OUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// MEL-31: the last melee blow V deflected (its attacker's entity, deflect_clock), the deflects seen and the hits on a
+/// deflected attacker told this launch; how long after a deflect a hit on its attacker is told.
+static DEFLECT_LAST: Mutex<(u64, f64)> = Mutex::new((0, -1.0));
+static DEFLECTS_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DEFLECTED_HURT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const DEFLECT_AFTER: f64 = 2.0;
+/// An object's class name for the log.
+fn class_of(o: &Handle) -> String {
+    if o.is_null() {
+        return "nobody".to_string();
+    }
+    // SAFETY: a live object's class (RTTI up: a hook of the running game).
+    red4ext_abi::rtti::RttiSystem::get().and(unsafe { red4ext_abi::rtti::object_class(o.instance) }).map(|c| c.class_name().text().to_string()).unwrap_or_default()
+}
+/// MEL-31, DamageSystem.ModifyHitData (after): a melee blow V deflected, its attacker kept for deflected_hurt; the
+/// first 20 and every 50th told with what physical melee said, the hands' kind and the melee state (MEL-32: only with
+/// the launcher's DEBUG).
+fn deflect_seen(pl: &Handle, data: &Handle, state: Option<f64>) {
+    if !deflect_log() {
+        return;
+    }
+    let attacker = r::o(data, "GetInstigator", &[]);
+    if let Ok(mut g) = DEFLECT_LAST.lock() {
+        *g = (entity_id(&attacker), deflect_clock());
+    }
+    let n = DEFLECTS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 20 || n % 50 == 0 {
+        let physical = native::<bool>("VRPhysicalMelee", &[]);
+        // SAFETY: an atomic read of the kind the combat frame published.
+        let kind = unsafe { cvr_rig::vrik::cyberware::cvr_cyberware_selected_kind() };
+        let state = state.map_or_else(|| "unknown".to_string(), |v| format!("{v:.0}"));
+        let weapon_state = psm_text(pl, "MeleeWeapon");
+        cvr_host::log!(
+            "[melee] V deflected a melee blow from a {} ({n} this launch): physical melee {}, the hands' kind {kind}, the melee state {state}, MeleeWeapon {weapon_state} (MEL-31)\n",
+            class_of(&attacker),
+            on_off(physical)
+        );
+    }
+}
+/// MEL-31, ScriptedPuppet.OnDamageReceived (after): damage on the attacker V last deflected, within DEFLECT_AFTER of
+/// the deflect: told with the attack's record and kind, whether it is V's, and V's strokes on them in the last half
+/// second (the first 20 and every 50th), so a play shows what struck them.
+fn deflected_hurt(pl: &Handle, npc: &Handle, data: &Handle, total: f64) {
+    // MEL-32: deflect_seen keeps no attacker without the launcher's DEBUG
+    if !cvr_host::log::verbose() {
+        return;
+    }
+    let (id, at) = DEFLECT_LAST.lock().map(|g| *g).unwrap_or((0, -1.0));
+    let ago = deflect_clock() - at;
+    if id == 0 || at < 0.0 || !(0.0..=DEFLECT_AFTER).contains(&ago) || entity_id(npc) != id {
+        return;
+    }
+    let n = DEFLECTED_HURT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n > 20 && n % 50 != 0 {
+        return;
+    }
+    let instigator = r::o(data, "GetInstigator", &[]);
+    let by_v = !instigator.is_null() && entity_id(&instigator) == entity_id(pl);
+    let definition = r::o(data, "GetAttackDefinition", &[]);
+    let rid = if definition.is_null() { 0 } else { record_id(&definition) };
+    let record = crate::tdb_names::name_of(rid).unwrap_or_else(|| format!("{rid:#x}"));
+    let kind = rt::call(data, "GetAttackType", &[]).and_then(|o| Val::of(&o).num()).unwrap_or(-1.0);
+    let now = sim_time();
+    let strokes = with(pl, |c| c.tickets.iter().filter(|t| t.intended == id && now >= t.time && now - t.time < 0.5).count());
+    let weapon_state = psm_text(pl, "MeleeWeapon");
+    cvr_host::log!(
+        "[melee] the attacker V deflected took {total:.1} damage {ago:.2} s after the deflect: attack {record} (attack type {kind:.0}), {}, V's strokes on them in the last 0.5 s: {strokes}, MeleeWeapon {weapon_state} (MEL-31)\n",
+        if by_v { "V's" } else { "not V's" }
+    );
+}
+/// MEL-31: the player's PlayerStateMachine int `field` for the log ("unknown" when it cannot be read). MeleeWeapon
+/// (gamePSMMeleeWeapon): 10 the deflect, 20 the game's counter attack, 15 a block attack, 8 the block, 2 idle.
+fn psm_text(pl: &Handle, field: &str) -> String {
+    let v = (|| {
+        let defs = super::boards::defs().ok()?;
+        let def = super::boards::definition(&defs, "PlayerStateMachine").ok()?;
+        let (board, id) = (super::boards::local_board(entity_id(pl), def).ok()?, super::boards::field(def, field).ok()?);
+        if board.is_null() {
+            return None;
+        }
+        rt::num(&board, "GetInt", &[A::P(id)])
+    })();
+    v.map_or_else(|| "unknown".to_string(), |v| format!("{v:.0}"))
+}
+/// MEL-30: a deflect's slow motion waiting for its start (the state's slowMoStart after the deflect).
+struct DeflectSlow {
+    at: f64,
+    until: f64,
+    amount: f64,
+    duration: f64,
+    ease_in: u64,
+    ease_out: u64,
+}
+/// MEL-30: when the condition last said a deflect would start the counter attack (it is asked again each frame while
+/// the deflect state lasts: one deflect, one slow motion), and the slow motion waiting.
+static DEFLECT_SLOW: Mutex<(f64, Option<DeflectSlow>)> = Mutex::new((-1.0, None));
+/// MEL-30: the slow motions played this launch, and whether the parameters' line was told.
+static DEFLECT_SLOWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DEFLECT_SLOW_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// MEL-30: seconds since the first ask, a steady clock of the process (the slow motion's own start is real time: no
+/// dilation runs when it is due, or it is not played).
+fn deflect_clock() -> f64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+/// MEL-30: a deflect that would have started the counter attack: its slow motion set up from the state's parameters
+/// (the script's defaults where the state has none), once per deflect.
+fn deflect_slow_note(this: &Handle) {
+    let now = deflect_clock();
+    let Ok(mut g) = DEFLECT_SLOW.lock() else { return };
+    let fresh = g.0 < 0.0 || now - g.0 > 0.25;
+    g.0 = now;
+    if !fresh || g.1.is_some() {
+        return;
+    }
+    // MEL-31 (r88): asked from the deflect state's own way into the counter attack (no_deflect_way), `this` is the
+    // deflect state's, whose parameters are not the counter attack state's: those are read from the TweakDB, where
+    // the counter attack state keeps them (COUNTER_STATE)
+    let own = r::is_a(this, "MeleeDeflectAttackDecisions");
+    let float = |name: &str, default: f64| -> (f64, bool) {
+        let a = r::Arg::new(name);
+        let v = if own { rt::num(this, "GetStaticFloatParameterDefault", &[a.a(), A::N(-1.0)]) } else { counter_float(name) };
+        match v {
+            Some(v) if v >= 0.0 => (v, true),
+            _ => (default, false),
+        }
+    };
+    // the curve as the state's own getter answers it, None included (the game passes it on as it is: the counter attack
+    // state's ease-in is None, its ease-out DiveEaseOut); Linear only where nothing answers (r87 made a None Linear)
+    let linear = r::cname("Linear");
+    let curve = |name: &str| -> u64 {
+        let a = r::Arg::new(name);
+        let v = if own {
+            rt::call(this, "GetStaticCNameParameterDefault", &[a.a(), A::Name(linear)]).map(|o| Val::of(&o).name_hash())
+        } else {
+            counter_name(name, linear)
+        };
+        v.unwrap_or(linear)
+    };
+    let (amount, a_ok) = float("slowMoAmount", 0.10);
+    let (duration, d_ok) = float("slowDuration", 0.10);
+    let (start, s_ok) = float("slowMoStart", 0.10);
+    let (amount, duration, start) = (amount.clamp(0.01, 1.0), duration.clamp(0.01, 2.0), start.clamp(0.0, 1.0));
+    if deflect_log() && !DEFLECT_SLOW_TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let from = match (a_ok && d_ok && s_ok, own) {
+            (true, true) => "the counter attack state's parameters",
+            (true, false) => "the counter attack state's TweakDB values, MEL-31",
+            _ => "the script's defaults where the state gave none",
+        };
+        cvr_host::log!("[melee] the deflect's slow motion: time at {amount:.2} for {duration:.2} s, {start:.2} s after the deflect ({from}) (MEL-30)\n");
+    }
+    g.1 = Some(DeflectSlow { at: now + start, until: now + start + 0.5, amount, duration, ease_in: curve("slowMoEaseIn"), ease_out: curve("slowMoEaseOut") });
+}
+/// MEL-31: the counter attack state's static parameters in the TweakDB (the state machine's record, then the state's).
+const COUNTER_STATE: &str = "playerStateMachineMelee.meleeDeflectAttack.";
+fn counter_float(name: &str) -> Option<f64> {
+    let id = red4ext_abi::tweakdbid::from_name(&format!("{COUNTER_STATE}{name}"));
+    rt::static_call("TweakDBInterface", "GetFloat", &[A::Name(id), A::N(-1.0)]).and_then(|o| Val::of(&o).num())
+}
+fn counter_name(name: &str, default: u64) -> Option<u64> {
+    let id = red4ext_abi::tweakdbid::from_name(&format!("{COUNTER_STATE}{name}"));
+    rt::static_call("TweakDBInterface", "GetCName", &[A::Name(id), A::Name(default)]).map(|o| Val::of(&o).name_hash())
+}
+/// MEL-30, each frame: the deflect's slow motion once its start is due, as the counter attack state played it (reason
+/// "deflect", only while no other time dilation runs; it waits up to half a second for one to end, then is let go).
+pub(super) fn deflect_slow_tick() {
+    let now = deflect_clock();
+    let s = {
+        let Ok(mut g) = DEFLECT_SLOW.lock() else { return };
+        match &g.1 {
+            Some(s) if now >= s.at => g.1.take(),
+            _ => return,
+        }
+    };
+    let Some(s) = s else { return };
+    let ts = super::game_system("GetTimeSystem");
+    if ts.is_null() {
+        return;
+    }
+    if rt::call(&ts, "IsTimeDilationActive", &[A::Name(0)]).is_some_and(|o| Val::of(&o).bool()) {
+        if now <= s.until {
+            if let Ok(mut g) = DEFLECT_SLOW.lock() {
+                g.1.get_or_insert(s);
+            }
+        } else if deflect_log() {
+            cvr_host::log!("[melee] a deflect's slow motion not played: another slow motion ran until it was too late (MEL-30)\n");
+        }
+        return;
+    }
+    let set = rt::call(&ts, "SetTimeDilation", &[A::Name(r::cname("deflect")), A::N(s.amount), A::N(s.duration), A::Name(s.ease_in), A::Name(s.ease_out)]).is_some();
+    let n = DEFLECT_SLOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if (n <= 10 || n % 50 == 0) && deflect_log() {
+        let how = if set { "played" } else { "NOT taken by the time system" };
+        cvr_host::log!("[melee] a deflect's slow motion {how}, with no counter attack ({n} this launch) (MEL-30)\n");
+    }
+}
+/// MeleeTransition::AnyMeleeAttackPressed (scripted static, 1 arg): refused for the player while physical melee is on
+/// so RT never triggers MeleeBlockAttack, MeleeDash->SprintAttack, or drops MeleeBlock/MeleeDeflect.
+fn any_melee_attack_pressed(call: &mut Call) {
+    let si = call.arg_handle(0);
+    if is_player_physical_melee(&si) {
+        call.set_result_bool(false);
+    }
+}
+/// MeleeEquippingDecisions.ToMeleeEquipAttack / MeleeChargedHoldDecisions.ToMeleeStrongAttack: refused while physical
+/// melee is on so holding/releasing RT enters MeleeLeap when a target is in range, or returns to MeleeIdle with no
+/// flat-screen attack.
+fn block_melee_transition(call: &mut Call) {
+    let si = call.arg_handle(1);
+    if is_player_physical_melee(&si) {
+        call.set_result_bool(false);
+    }
+}
+/// MeleeLeapDecisions.ToMeleeStrongAttack: after Flash & Thunderclap / Relic leap arrives, exit cleanly to MeleeIdle
+/// instead of firing a flat-screen MeleeStrongAttack — unless a finisher (`FinisherTarget` / `bossFinisherAttack`) owns
+/// the leap.
+fn leap_to_strong_attack(call: &mut Call) {
+    let (sc, si) = (call.arg_handle(0), call.arg_handle(1));
+    if !is_player_physical_melee(&si) {
+        return;
+    }
+    let owner = si_owner(&si);
+    let is_finisher = psm_entity(&owner, "FinisherTarget") != 0 || r::b(&sc, "GetBoolParameter", &[n("bossFinisherAttack"), A::B(true)]);
+    if !is_finisher {
+        call.set_result_bool(false);
+    }
+}
+/// MeleeLeapEvents.OnEnter (after): record active leap movement and arm the strong-swing window when LeapToTarget
+/// succeeded so the player's physical swing is never muted by EQUIP_MUTE and gets Flash & Thunderclap's bonus damage.
+fn melee_leap_enter(call: &mut Call) {
+    let si = call.arg_handle(1);
+    if !is_player_physical_melee(&si) {
+        return;
+    }
+    let owner = si_owner(&si);
+    if !psm_bool(&owner, "MeleeLeap") {
+        return;
+    }
+    let dist = perk_leaped_distance();
+    let now = real_time();
+    with(&owner, |c| {
+        c.leap_active = true;
+        c.leap_started = now;
+        c.leap_count += 1;
+        if dist > 0.0 {
+            c.post_leap_active = true;
+            c.post_leap_until = now + 2.0;
+            c.last_leaped_distance = dist;
+        }
+    });
+    cvr_host::vlog!("[melee] leap entered: dist={dist:.2} m\n");
+}
+/// MeleeLeapEvents.OnExit / OnForcedExit (after): clear `IsInMeleeLeapState` (which vanilla only clears in
+/// `MeleeAttackGenericEvents.OnExit`, otherwise healing stays blocked) and keep the post-leap strong-swing window live.
+fn melee_leap_exit(call: &mut Call) {
+    let (sc, si) = (call.arg_handle(0), call.arg_handle(1));
+    if !is_player_physical_melee(&si) {
+        return;
+    }
+    let this = call.this();
+    let to_strong = rt::field(&this, "m_exitingToMeleeStrongAttack").is_some_and(|v| v.bool());
+    if to_strong {
+        return;
+    }
+    rt::call(&sc, "SetPermanentBoolParameter", &[n("IsInMeleeLeapState"), A::B(false), A::B(true)]);
+    let owner = si_owner(&si);
+    let dist = perk_leaped_distance();
+    let now = real_time();
+    with(&owner, |c| {
+        c.leap_active = false;
+        c.leap_ended = now;
+        if dist > 0.0 {
+            c.post_leap_active = true;
+            c.post_leap_until = now + POST_LEAP_WINDOW;
+            c.last_leaped_distance = dist;
+        }
+    });
+    cvr_host::vlog!("[melee] leap exited to idle: dist={dist:.2} m\n");
+}
+const LEAP_LAND_SHORT_M: f64 = 0.35;
+/// MEL-35: the leaps moved onto their target this launch.
+static LEAPS_LANDED_ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// MEL-35: the leap's new end `short_m` from the target's centre `t` on the line from the player `p`, the height the game
+/// gave its end `l` kept; with how far short of the centre the game stopped (along that line on the ground). None when
+/// the game stops nearer than `short_m` already, adds the displacement (a steep leap), or the leap is too short or
+/// straight up or down.
+fn leap_landing(t: V3, p: V3, l: V3, short_m: f64) -> Option<(V3, f64)> {
+    let along = norm(sub(t, p));
+    let ground = (along[0] * along[0] + along[1] * along[1]).sqrt();
+    let short = (t[0] - l[0]) * along[0] + (t[1] - l[1]) * along[1];
+    if ground < 0.1 || len(sub(t, p)) < 0.5 || short <= short_m {
+        return None;
+    }
+    Some(([t[0] - along[0] * short_m, t[1] - along[1] * short_m, l[2]], short))
+}
+/// MEL-35: DefaultTransition.CompensateTargetPos (after), for MeleeLeapEvents only: (adjustRequest, target,
+/// targetPosition, distanceRadius, playerPosition) -> the point the leap slides to.
+fn leap_lands_on_target(call: &mut Call) {
+    if native::<bool>("VRPhysicalMelee", &[]) != Some(true) {
+        return;
+    }
+    let this = call.this();
+    if rt::field(&this, "m_isFinisher").is_some_and(|v| v.bool()) {
+        return;
+    }
+    let vector = |i: usize| -> Option<[f32; 4]> {
+        let (p, ty) = call.arg(i)?;
+        // SAFETY: a Vector4 argument's storage.
+        (ty.name().text() == "Vector4" && !p.is_null()).then(|| unsafe { *(p as *const [f32; 4]) })
+    };
+    let (Some(target_at), Some(player_at)) = (vector(2), vector(4)) else { return };
+    let Some((rp, rty)) = call.result() else { return };
+    if rty.name().text() != "Vector4" || rp.is_null() {
+        return;
+    }
+    // SAFETY: the Vector4 result the original wrote.
+    let landing = unsafe { *(rp as *const [f32; 4]) };
+    let (t, p, l) = (f3(target_at), f3(player_at), f3(landing));
+    if len(t) < 1e-3 {
+        // no slot's point: the game's request follows the target itself and stops distanceRadius (0.9 m) from it
+        let request = call.arg_handle(0);
+        if request.is_null() {
+            return;
+        }
+        rt::call(&request, "SetDistanceRadius", &[A::N(LEAP_LAND_SHORT_M)]);
+        cvr_host::vlog!("[melee] leap with no slot point: it stops 0.35 m from the target, not 0.9 m (MEL-35)\n");
+        return;
+    }
+    let Some((to, short)) = leap_landing(t, p, l, LEAP_LAND_SHORT_M) else { return };
+    let leap = len(sub(t, p));
+    // SAFETY: as above; the result's w is kept.
+    unsafe { *(rp as *mut [f32; 4]) = [to[0] as f32, to[1] as f32, to[2] as f32, landing[3]] };
+    let n = LEAPS_LANDED_ON.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 {
+        cvr_host::log!(
+            "[melee] the leap lands on its target: the game's stop {short:.2} m short of the enemy's centre is moved to 0.35 m, V crashes into the enemy (MEL-35)\n"
+        );
+    }
+    cvr_host::vlog!("[melee] leap {leap:.1} m lands on the target: the game stopped {short:.2} m short, now 0.35 m ({n} this launch) (MEL-35)\n");
 }
 /// MeleePublicSafeEvents.OnTick (before): no idle auto-unequip of a melee weapon.
 fn no_idle_unequip(call: &mut Call) {
@@ -1195,16 +1928,31 @@ fn no_idle_unequip(call: &mut Call) {
 }
 
 /// The hooks on members, in reds_hooks' table.
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 5] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 15] = [
     ("DamageSystem", "CalculateDamageVariants", Kind::Before, calculate_damage),
     ("DamageSystem", "SendDamageEvents", Kind::Before, send_damage),
     ("DamageSystem", "ModifyHitData", Kind::After, deflect_tutorial),
     ("ScriptedPuppet", "OnDamageReceived", Kind::After, damage_received),
     ("MeleePublicSafeEvents", "OnTick", Kind::Before, no_idle_unequip),
+    ("MeleeDeflectAttackDecisions", "EnterCondition", Kind::Override, no_deflect_attack),
+    // MEL-31 (r88)
+    ("MeleeDeflectDecisions", "ToMeleeDeflectAttack", Kind::Override, no_deflect_way),
+    ("MeleeDeflectAttackEvents", "OnEnter", Kind::Before, counter_entered),
+    ("MeleeEquippingDecisions", "ToMeleeEquipAttack", Kind::Override, block_melee_transition),
+    ("MeleeChargedHoldDecisions", "ToMeleeStrongAttack", Kind::Override, block_melee_transition),
+    ("MeleeLeapDecisions", "ToMeleeStrongAttack", Kind::Override, leap_to_strong_attack),
+    ("MeleeLeapEvents", "OnEnter", Kind::After, melee_leap_enter),
+    ("MeleeLeapEvents", "OnExit", Kind::After, melee_leap_exit),
+    ("MeleeLeapEvents", "OnForcedExit", Kind::After, melee_leap_exit),
+    // MEL-35 (r110)
+    ("MeleeLeapEvents", "CompensateTargetPos", Kind::After, leap_lands_on_target),
 ];
 /// The hooks on scripted statics.
-pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 2] =
-    [("MeleeTransition", "WantsToLightAttack", Kind::Override, wants_attack), ("MeleeTransition", "WantsToStrongAttack", Kind::Override, wants_attack)];
+pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 3] = [
+    ("MeleeTransition", "WantsToLightAttack", Kind::Override, wants_attack),
+    ("MeleeTransition", "WantsToStrongAttack", Kind::Override, wants_attack),
+    ("MeleeTransition", "AnyMeleeAttackPressed", Kind::Override, any_melee_attack_pressed),
+];
 
 /// A development check (CVR_MELEE_TEST, inherited by the game from the probe session): 45 s into the loaded save the
 /// first melee weapon is drawn; at 52 s the weapon's kind, reach and blade, a stroke begun and the blade swept across

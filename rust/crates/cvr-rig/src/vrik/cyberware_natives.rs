@@ -323,7 +323,8 @@ pub unsafe extern "C" fn VRCyberwareFrame(_this: *mut c_void, frame: *mut StackF
     }
     append_melee_tracking(out, false, false);
 }
-/// VRCyberwarePoint(side, index: Int32) -> Vector4: one point of a chain (W 1), or zero.
+/// VRCyberwarePoint(side, index: Int32) -> Vector4: one point of a chain (W 1), or zero. The Mantis Blades (r81): 0 the
+/// hinge (blade02), 1 blade05, 2 the visible tip, 3 10 cm from the hinge towards the blade's back.
 #[no_mangle]
 pub unsafe extern "C" fn VRCyberwarePoint(_this: *mut c_void, frame: *mut StackFrame, out: *mut Vector4, _unused: i64) {
     let (mut side, mut index) = (0i32, 0i32);
@@ -338,10 +339,16 @@ pub unsafe extern "C" fn VRCyberwarePoint(_this: *mut c_void, frame: *mut StackF
         return;
     }
     let Some(f) = read_frame() else { return };
-    if index < 0 || index >= f.count[side as usize] || index as usize >= WIRE_COUNT {
+    // r81: the Mantis Blades' two points (hinge, blade05) have two more past their count: 2 the visible tip, 3 a point
+    // 10 cm from the hinge towards the blade's back (cyberware.rs); zero when not set.
+    let count = if f.family == 2 && f.count[side as usize] == 2 { 4 } else { f.count[side as usize] };
+    if index < 0 || index >= count || index as usize >= WIRE_COUNT {
         return;
     }
     let p = f.points[side as usize][index as usize];
+    if index >= f.count[side as usize] && !(p.x != 0.0 || p.y != 0.0 || p.z != 0.0) {
+        return;
+    }
     *out = v4(p.x, p.y, p.z, 1.0);
 }
 /// VRCyberwareWirePlanes(side, epoch: Int32, values: array<Vector4>): the monowire's collision planes, a position and

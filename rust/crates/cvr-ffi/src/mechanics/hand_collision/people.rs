@@ -6,6 +6,11 @@
 //! crouches and swings its arms with the person. The radii are the ragdoll's own (man_base.rig, ragdollDesc), wider on
 //! the trunk and legs: clothes and flesh stand further off a bone than its ragdoll does. One person's slots are read per
 //! frame, in turn (the nearest every frame); without that component, three capsules from the feet up.
+//!
+//! MEL-17 (r78): DEAD BODIES TOO, TO A MELEE WEAPON. While a melee weapon's people are asked for (MEL-11) and no hand
+//! carries anything, the dead bodies near (melee_force::corpse) are listed after the living, so the weapon meets them
+//! as it meets the living: by their bones only (a body lying has no standing shape), and no hand takes hold of them as
+//! of a person (a dead body is carried by carry.rs, by its limb).
 use super::{entity_hash, len, qrot, slot_transform, world_fwd, world_pos, State, Q, V3};
 use red4ext_abi::cname::CName;
 use red4ext_abi::handle::Handle;
@@ -68,6 +73,8 @@ pub(super) struct NpcRec {
     pub e_fwd: Option<[f32; 2]>,
     /// a hand holds a part of this person
     pub held: bool,
+    /// MEL-17: a dead body (listed for a melee weapon only)
+    pub dead: bool,
     /// by capsule place (1-based): the part of the body each is pulled by, the grasp the fingers take, the limb's segment
     pub kinds: [Option<i32>; MOST_PARTS],
     pub grips: [Option<i32>; MOST_PARTS],
@@ -113,12 +120,17 @@ pub(super) struct People {
     /// what went to the physics hands last frame, kept while the collision view is on (it draws them)
     pub drawn: Vec<[f32; 8]>,
     pub drawn_on: bool,
+    /// MEL-17: the dead bodies near are asked for this frame (a melee weapon in hand, nothing carried), and said once
+    pub corpses: bool,
+    corpses_said: bool,
     // npcSend's own: the person and the place counted, the part and the grasp of what is sent next
     uid: i32,
     part: usize,
     kind: i32,
     grip: i32,
     sent: usize,
+    /// MEL-21 (r82): what is sent now is a dead body's
+    dead_now: bool,
 }
 impl People {
     pub fn new() -> People {
@@ -139,11 +151,14 @@ impl People {
             carried: Carried::default(),
             drawn: Vec::new(),
             drawn_on: false,
+            corpses: false,
+            corpses_said: false,
             uid: 0,
             part: 0,
             kind: 0,
             grip: 0,
             sent: 0,
+            dead_now: false,
         }
     }
     /// npcFind: the person by their id.
@@ -165,12 +180,26 @@ fn alive(e: &Handle) -> bool {
 fn refresh(s: &mut State) {
     let pl = super::player();
     let mut list = Vec::new();
+    let mut living = 0;
     if !pl.is_null() {
-        for e in super::targets_near(&pl, NPC_RANGE) {
-            if alive(&e) && list.len() < NPC_MAX {
-                list.push(e);
+        let near = super::targets_near(&pl, NPC_RANGE);
+        for e in &near {
+            if alive(e) && list.len() < NPC_MAX {
+                list.push(e.clone());
             }
         }
+        living = list.len();
+        // MEL-17 (r78): with a melee weapon in hand, the dead bodies near as well, after the living
+        if s.people.corpses {
+            for e in &near {
+                if list.len() < NPC_MAX && super::super::melee_force::corpse(e) {
+                    list.push(e.clone());
+                }
+            }
+        }
+    }
+    if list.len() > living && !std::mem::replace(&mut s.people.corpses_said, true) {
+        cvr_host::log!("[melee-collide] a dead body near is solid to your melee weapon (MEL-17): {} dead with {living} living near\n", list.len() - living);
     }
     // what is known of each person is kept by who they are, since the list is rebuilt four times a second
     let b = &mut s.people;
@@ -194,6 +223,7 @@ fn refresh(s: &mut State) {
                     e_at: None,
                     e_fwd: None,
                     held: false,
+                    dead: false,
                     kinds: [None; MOST_PARTS],
                     grips: [None; MOST_PARTS],
                     segments: [None; MOST_PARTS],
@@ -204,7 +234,11 @@ fn refresh(s: &mut State) {
                 }))
             }
         };
-        rec.borrow_mut().e = e.clone();
+        {
+            let mut r = rec.borrow_mut();
+            r.e = e.clone();
+            r.dead = i >= living;
+        }
         b.at[i] = Some(rec.clone());
         recs.insert(id, rec);
     }
@@ -383,7 +417,11 @@ fn send(b: &mut People, a: V3, c: V3, r: f32, nogrip: bool) {
     let owner = if b.uid > 0 && !nogrip && (1..=32).contains(&b.part) { b.uid * 32 + b.part as i32 - 1 } else { 0 };
     if b.sent < 96 {
         // SAFETY: the physics hands' script-side staging.
-        unsafe { cvr_rig::vrik::physhands::people::set_person(b.sent, &a, &c, r, owner) };
+        unsafe {
+            cvr_rig::vrik::physhands::people::set_person(b.sent, &a, &c, r, owner);
+            // MEL-21 (r82): a dead body's capsules marked, so V is not pushed off them
+            cvr_rig::vrik::physhands::people::set_person_dead(b.sent, b.dead_now);
+        }
         b.sent += 1;
         if b.drawn_on {
             b.drawn.push([a[0], a[1], a[2], c[0], c[1], c[2], r, owner as f32]);
@@ -523,7 +561,14 @@ pub(super) fn publish(s: &mut State) {
     b.sent = 0;
     for i in 0..b.n {
         let rec = b.at[i].clone();
-        b.uid = rec.as_ref().map_or(0, |r| r.borrow().uid);
+        // MEL-17: a dead body only while asked for, only by its bones, and none of its parts to take hold of (uid 0)
+        if let Some(r) = rec.as_ref().filter(|r| r.borrow().dead) {
+            if !b.corpses || r.borrow().n < 8 {
+                continue;
+            }
+        }
+        b.uid = rec.as_ref().filter(|r| !r.borrow().dead).map_or(0, |r| r.borrow().uid);
+        b.dead_now = rec.as_ref().is_some_and(|r| r.borrow().dead);
         b.part = 0;
         let Some(nw) = b.nw[i] else { continue };
         let nf = b.nf[i];

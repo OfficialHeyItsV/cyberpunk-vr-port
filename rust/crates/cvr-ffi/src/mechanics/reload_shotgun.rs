@@ -2377,6 +2377,12 @@ fn preview_tick(s: &mut State, g: &mut Shotgun, dt: f64) {
     fin_tick(g, dt, 0.09);
     g.pv = Some(pv);
 }
+/// MEL-33 (r94): the break-action gun the state still holds (the last one in hand, kept until the next one is), taken
+/// out of it for V's leave of the world (reload::session_end). r102: the port's 0.2.8.5 holds it weakly -- the gun is
+/// not kept alive by this any more -- and it is the weak reference that is let go of.
+pub(super) fn let_go_of_gun(s: &mut State) -> WeakHandle {
+    core::mem::take(&mut s.sg.b.weapon)
+}
 /// M.tickBodies: the loose bodies, every frame whoever has the gun.
 pub(super) fn tick_bodies(s: &mut State, dt: f64) {
     with(s, |s, g| body_tick(s, g, dt));
