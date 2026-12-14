@@ -17,6 +17,7 @@ raw+='\n'.join(re.findall(r'^const (?:NECK|NEAR_UP|LOAD_WAIT|NEAR_BOX|ARM|FREE|U
 for f in ['consume_holds.rs','consume_poses.rs','consume_pours.rs']:
  raw=raw.replace('include!("'+f+'");',(kit/'cvr-ffi/src/mechanics'/f).read_text())
 raw+='\n'+func('liquid_for')+'\n'+func('begin')+'\n'+func('neck_frame')+'\n'+func('purchased_model')
+raw+='\n'+part('fn draw_hand(s:', 'pub(super) fn free_hand(')
 h=(D/'tests/harness.rs').read_text().replace('/*staged*/',raw).replace('/*data*/',(kit/'cvr-ffi/src/mechanics/consume_data.rs').as_posix()).replace('/*host*/',str(kit/'cvr-host/src/consume.rs').replace('\\','/'))
 import json
 ids=[(r,m['id'])for m in json.loads((D/'tests/meds.json').read_bytes())for r in m['ids']]

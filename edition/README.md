@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**r132** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**r133** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -15,19 +15,23 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r131"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r133"
 ```
 
-4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package already contains `r6/scripts/VRConsume/VRConsume.reds`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the three item archives (vr_cellar_r123, vr_pour_r126 and vr_world_items), the matching archive.xl and YAML files and the four VRConsume opening sounds together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
+4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the three item archives (vr_cellar_r123, vr_pour_r126 and vr_world_items), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [976 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r132 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [976 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r133 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
 The [record map](world-records.tsv) covers 169 item records, including both Black Lace variants. The [world selection](world_items.py) uses 155 VR appearances. The 14 entries that keep vanilla world appearances are 80, 90, 93–96, 101, 179, 199–203 and 206. The held models and identifiable vendor purchases still use the interactive catalog. Fresh RealFruit draws can select any of the four fruits.
 
 [The packager](world_items.py) builds item entities and appearances from your installed game 2.50 templates. It reads the original factory table, food template and appearance file, then gives each selected record a private entity. It checks the cooked resource paths and visible components with WolvenKit. Keep ArchiveXL and TweakXL enabled. The map covers objects spawned by item record, the wheel and identifiable vendor purchases. Inventory artwork, decorative scenery and quest props placed directly by mesh remain unchanged. Scene events without an item ID keep their original fallback.
+
+When looking at a supported world item, choose **Eat**, **Drink** or **Consume**. [VRWorldConsume](core/r6/scripts/VRConsume/VRWorldConsume.reds) transfers the stack as usual and requests one physical item. It uses the wheel's hand placement, starting from the dominant hand unless the item has a required side. Selecting the same item in the world keeps an unused copy in hand. Ordinary pickup, unsupported items and play without an active VR reader follow the regular game path.
+
+If equipment occupies the required hand, the port can holster it. The latest request waits up to 12 seconds of simulation time. If it expires or another choice supersedes it, the acquired stock stays in inventory. A failed transfer never triggers a use.
 
 The first successful portion runs the existing full consume action once. Opening, handing over or setting down an item does not spend it. A started item can be picked up and finished after its inventory stack reaches zero. A different unit of the same type has its own unopened state. Empty containers do not grant effects. Equipped neck devices retain the game's charge and cooldown rules.
 
@@ -41,6 +45,8 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | --- | --- |
 | Open a can | Touch the tab with your left hand and press left trigger. The can cracks open once. The hinged tab stays attached. |
 | Open a bottle, jar, tube or sealed nozzle | Press and release trigger at the top to take the detached piece. Press the same trigger again and let go to drop it. |
+| Hot Roddy’s Road-Ready Coffee | Take the brown cap off the angled metal neck with the opposite trigger. Bring the exposed rim to the mouth for three sips. |
+| SOOP and SynthSnack | Tear the tab from the lower right spout with the opposite trigger. Take three sips from the opening. SynthSnack retains its food effect. |
 | Wrapped bars | Use the opposite trigger at the right end. Release once to keep the torn foil. Press and release it again to discard the foil. Eat the bar in three bites. |
 | Burrito XXL, Rosado and Turquesa | Hold the package in the left hand. Use the right trigger to tear off the end. Press and release again to discard the foil. Pull out the burrito with the right trigger and eat in three bites. You can drop the empty wrapper independently. |
 | Shwabshwab | Tear off the strip, then use the right trigger to take each of three termite gummies from the pouch. |
@@ -51,7 +57,7 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. The first accepted bite or sip spends one inventory unit and applies the normal game effects. Later portions only change that physical object. |
 | Set down or resume | Squeeze and release grip on a carried item, or use another trigger cycle for a detached lid or portion. Press grip near the resting object to recover it in either free hand. The item retains its opening and remaining portions even when inventory reaches zero. A second copy starts full. It stays available nearby without a timer. Leaving the area by more than 40 m, losing an unused inventory unit or unloading the world can retire it. |
 | Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth or press the injector tip against the body or arm after clearing it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
-| Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press right trigger. Squeeze and release grip to drop the spent device. |
+| Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press trigger. Successful use plays the game’s inhaler sound and health monitor effect. Each medication retains its own effect and leaves healing charges alone. Squeeze and release grip to drop the spent device. |
 | Health Booster | The case rests on the left palm. Take and discard the cover with two right trigger cycles. Press right trigger at the syringe and release to hold it. You can set down the case. Clear the tip, then touch the body or an arm to inject. Squeeze and release grip to drop the syringe. |
 | Capacity Booster, RAM Jolt, Stamina Booster | Take the lid with right trigger and repeat to discard it. Press right trigger again near the pills to take the handful. |
 | Ol’ Donkey and RAM Nugs | Tear and discard the strip with two right trigger cycles. Take one pill or three individual nuggets with fresh trigger presses. |
@@ -61,7 +67,7 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 
 ### Hand placement and liquids
 
-The [425 original fit records](poses.json) cover 244 catalog entries, two equipped healing devices, 92 detachable parts and 87 changes to the grip as an item is used. Seven additional [runtime fits](../rust/crates/cvr-ffi/src/mechanics/consume_poses.rs) cover the foil, the Moonchies strip and two pouch grips, the termite pinch and both ends of a burrito wrapper. The [original dimensions](holds.json) describe the 171 custom designs. A [separate syringe pose](../rust/crates/cvr-rig/src/vrik/grasp/syringe.rs) seats the thumb pad against the plunger with the index and middle fingers under the wings. The fingers follow the stroke. Successful injection cues the health monitor effect.
+The [425 original fit records](poses.json) cover 244 catalog entries, two equipped healing devices, 92 detachable parts and 87 changes to the grip as an item is used. Ten additional [runtime fits](../rust/crates/cvr-ffi/src/mechanics/consume_poses.rs) cover the foil, the Moonchies strip and two pouch grips, the termite pinch both ends of a burrito wrapper, the Hot Roddy’s cap and the SOOP and SynthSnack tabs. The [original dimensions](holds.json) describe the 171 custom designs. A [separate syringe pose](../rust/crates/cvr-rig/src/vrik/grasp/syringe.rs) seats the thumb pad against the plunger with the index and middle fingers under the wings. The fingers follow the stroke. Successful injection cues the health monitor effect.
 
 The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For 124 moving fills, each vessel has a measured inner contour with a clearance margin. For each of three nonempty levels the renderer selects one of 50 closed shapes cut at a constant volume. The seven lidded teas and coffees reuse one upright surface. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
 
@@ -71,9 +77,9 @@ An opening plays once, when the tab hinges or the closure separates. Grabbing a 
 
 | Event | Designs | Audio |
 | --- | ---: | --- |
-| Tear a bag, wrapper, strip or plastic tag | 40 | [Plastic tear](core/cyberpunkvrport/lua/VRConsume/plastic_tear.wav) |
+| Tear a bag, wrapper, strip or plastic tag | 42 | [Plastic tear](core/cyberpunkvrport/lua/VRConsume/plastic_tear.wav) |
 | Lift a metal crown cap | 5 | [Bottle opening](core/cyberpunkvrport/lua/VRConsume/bottle_open.wav) |
-| Remove a screw cap, jar lid, pouch cap, tube cap or medicine cap | 21 | [Cap pop](core/cyberpunkvrport/lua/VRConsume/twist_open.wav) |
+| Remove a screw cap, jar lid, pouch cap, tube cap or medicine cap | 22 | [Cap pop](core/cyberpunkvrport/lua/VRConsume/twist_open.wav) |
 | Open a hinged can tab | 24 | [Can crack](core/cyberpunkvrport/lua/VRConsume/can_open.wav) |
 | Pull a cork or fitted stopper | 20 | [Stopper](core/cyberpunkvrport/lua/VRConsume/stopper_open.wav) |
 | Eat a Devildick Pepper Chip | 1 | [First crunch](core/cyberpunkvrport/lua/VRConsume/chip_crunch.wav) |
@@ -134,8 +140,10 @@ cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p 
 
 Blender checked all 150 Trailerbrew grain and liquid combinations against the glass. The grain and beer components share one orientation decision at each of three fill levels. The [private surface builder](held_surfaces.py) prepares 53 held props from installed assets. It preserves original game paths and creates a separate archive for the hand renderer. The custom catalog uses cooked mesh backs for opaque films and printed surfaces. Transparent shells retain their original wall geometry.
 
-r132 passed 67 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The earlier r128 hand review used rendered geometry on a captured first-person rig for both hands. Blender checked 18,600 moving fill and orientation combinations against the vessel walls after a WolvenKit round trip. Automated interaction tests also checked 1,050 lidded cases for a stable surface. New grips still need a hands-on VR check. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
+r133 passed 72 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The earlier r128 hand review used rendered geometry on a captured first-person rig for both hands. Blender checked 18,600 moving fill and orientation combinations against the vessel walls after a WolvenKit round trip. Automated interaction tests also checked 1,050 lidded cases for a stable surface. New grips still need a hands-on VR check. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
 
 ### Headset smoke test
+
+Compare a world Drink choice with a wheel draw. Use ordinary pickup on a second item. Try Hot Roddy’s, SOOP and SynthSnack while sealed, then open each and test the exposed rim, the back of the pouch and the pause between sips. With Black Lace, AssKick and Oxy Booster, check that one accepted trigger press gives the inhaler sound and the health monitor effect.
 
 With a capped bottle, check the approach pulse. Press and release trigger to keep the cap, then repeat to drop it. Swap the bottle to the free hand with grip. Start with one bottle and check for zero inventory after one sip. Set it down, recover it with the other hand and finish without another inventory charge. Repeat with a second unopened unit, six sushi pieces and a vendor purchase. Check a dropped game item, a shared bottle record and a medkit on the ground. Rotate both Vatnajökulls, Coffee with Syn-Milk and Latte through a full turn before and after each sip. Check that glass shows in front of the fill. Use trigger to take the kit syringe, check the plunger and verify that only tip contact activates healing. Try both neck devices, four opening sounds, six sushi pieces, a loose bite with the tray set down and three keg sips. Verify wheel selection, movement and scene transitions.

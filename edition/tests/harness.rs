@@ -99,9 +99,23 @@ thread_local!{static AT_LEFT:Cell<V3>=Cell::new(ZERO);static AT:Cell<V3>=Cell::n
 fn hand_world(_:usize)->Option<V3>{Some(HAND.get())}
 enum A<'a>{H(&'a Handle),N(f64),B(bool),Id}
 fn item(_: &[u64;2])->A<'_>{A::Id}
-fn script_item(_: &str,_:&Handle)->Option<[u64;2]>{Some([42,0])}
+thread_local!{
+ static WORLD_ID:Cell<Option<[u64;2]>>=Cell::new(None);
+ static WORLD_KIND:Cell<i32>=Cell::new(0);
+ static BUSY_HAND:Cell<Option<usize>>=Cell::new(None);
+ static FIRST_HAND:Cell<usize>=Cell::new(1);
+ static STOWS:Cell<usize>=Cell::new(0);
+}
+mod menu_wheel{
+ pub fn dominant()->usize{super::FIRST_HAND.get()+1}
+ pub fn holster_for_draw(_: &super::Handle)->bool{super::STOWS.set(super::STOWS.get()+1);true}
+}
+fn script_item(name: &str,_:&Handle)->Option<[u64;2]>{
+ if name=="VRConWorldPending" {WORLD_ID.get()} else {Some([42,0])}
+}
 thread_local!{static DEFAULT_FOOD_SOUNDS:Cell<usize>=Cell::new(0);}
 fn script(name: &str,_:&[A]){
+ if name=="VRConWorldTaken" {WORLD_ID.set(None);}
  if name=="VRConSound" {DEFAULT_FOOD_SOUNDS.set(DEFAULT_FOOD_SOUNDS.get()+1);}
 }
 fn m<T:Default>(_:&Handle, n:&str,_:&[Value])->Result<T,()>{assert_eq!(n,"IsInCombat");Ok(T::default())}
@@ -110,6 +124,7 @@ fn neck()->Option<V3>{Some(ZERO)}
 fn script_num(n:&str,a:&[A])->Option<f64>{
  Some(match n{
  "VRConHealKind"=>EQUIP.get() as f64,
+ "VRConKind"=>WORLD_KIND.get() as f64,
  "VRConCount"=>COUNT.get() as f64,
  "VRConDiscard"=>{DISCARD.set(DISCARD.get()+1);COUNT.set(COUNT.get()-1);1.},
  "VRConHealUse"=>{USES.set(USES.get()+1);1.},
@@ -121,10 +136,10 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,opened:std::collections::HashMap<u64,bool>}
+ struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,world_poll:f64,stowing_for:Option<[u64;2]>,next_heal:f64,dropped:Vec<Dropped>,opened:std::collections::HashMap<u64,bool>}
  fn grasp_off(_:&mut State,_:usize){}
  fn body_of(_:&mut State,_:&Held)->&'static (){&()}
- fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none()}
+ fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none() && BUSY_HAND.get()!=Some(k)}
  fn say(_:&mut State,_:&str){}
  fn put_away(s:&mut State,k:usize,_:&str){s.held[k]=None}
  fn turn_to_mouth(_:&mut Held,_:&Handle,_:usize)->Option<f64>{None}
@@ -140,7 +155,9 @@ mod test_world{
    static HEAL_FX:Cell<usize>=Cell::new(0);
    static CRACKS:Cell<usize>=Cell::new(0);
  }
- fn injector_feedback(_:&Handle){HEAL_FX.set(HEAL_FX.get()+1);}
+ thread_local!{static INHALER_SOUND:Cell<usize>=Cell::new(0);}
+ fn inhaler_audio(_:&Handle){INHALER_SOUND.set(INHALER_SOUND.get()+1);}
+ fn health_monitor(_:&Handle){HEAL_FX.set(HEAL_FX.get()+1);}
  thread_local!{static OPENED:Cell<&'static str>=Cell::new("");}
  thread_local!{static VOICE_FREE:Cell<bool>=Cell::new(true);}
  fn play_item_sound(name:&'static str)->bool{
@@ -208,7 +225,7 @@ mod test_world{
       let h=s.held[1].as_ref().unwrap();assert!(h.opened && h.bites==1);
       bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(COUNT.get(),1);
     }
-    assert_eq!(totals,[24,69]);
+    assert_eq!(totals,[24,72]);
  }
  #[test] fn beans_need_a_right_hand_for_each_portion(){
    let mut count=0;
