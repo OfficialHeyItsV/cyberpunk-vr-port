@@ -194,3 +194,5 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-31 | r128 | Use trigger to take the kit syringe. Use grip to transfer carried items or recover resting items and detached portions. Preserve progress and effects. |
 | CON-32 | r128 | Select enclosed liquid geometry by gravity and remaining volume. Keep coffee and latte colors distinct behind glass. |
 | CON-33 | r128 | Start short haptic events on the first available output frame and skip unused intervals across the port. |
+| CON-34 | r129 | Charge one unit on the first accepted portion. Keep later sips, bites and served sushi pieces on the same physical item through transfers and recovery. |
+| CON-35 | r129 | Resolve 169 named records to dedicated world entities and use the catalog models for matching purchases. Preserve generic fallback behavior for unknown items. |

@@ -13,17 +13,17 @@
 //!
 //! AT THE MOUTH (CON-02): the top of an upright thing, or the nearest of anything else, within NEAR of the mouth (the
 //! smoking's mouth point) is a bite or sip, three to an item, each one wanting the way back out past FAR and BITE_GAP
-//! seconds. The first touch gives early effects. The last (sixth for sushi) runs the game action with the saved effect mask,
-//! the item out of the inventory, every mod's wrap of it. After each, the model's next stage: a mesh of the game's own
+//! seconds. The first accepted portion runs the full game action once, including inventory and effects.
+//! Later bites belong to that physical prop. Each change draws the next stage, using a game mesh
 //! (the hot dog's half and piece, the burger's, the pizza's slice, the bowl half full and empty, the can and the tin
 //! open, the cup empty), or a smaller drawing of it where the game has none. The liquid has its own volume
 //! and fill appearance, sharing the pose of its vessel (CON-25). What is left of a container
 //! stays in the hand; food goes with its last bite. A sound and a pulse for each.
 //!
 //! PUT AWAY AND THROWN AWAY (CON-04): the wheel's disc again, another item taken, or a weapon coming into that hand
-//! puts it away; what was bitten off is remembered per item. Squeeze grip on a carried item and release to set it
+//! puts it away. Only an unused seal or detached syringe is remembered by record. Squeeze grip on a carried item and release to set it
 //! down or toss it with the motion at release (CON-22). CON-20: a fresh grip on it returns the same stage.
-//! Only an unfinished, unrecovered item is discarded when flight ownership ends.
+//! A started prop has already left inventory. Retiring it cannot charge a second unit.
 //!
 //! FROM A VENDOR AND IN A SCENE (CON-05): food or a drink bought from a person (a bar, a stall) is in V's hand when
 //! the shop is closed; a drink or a meal a scene gives V (its effect put on V while no menu is up and it was no bite
@@ -153,7 +153,6 @@ struct Held {
     model: &'static Model,
     hold: u8,
     bites: u8,
-    ahead: i32,
     /// All of it eaten or drunk: what is held is its container.
     done: bool,
     glass: Prop,
@@ -192,8 +191,8 @@ struct State {
     clock: f64,
     held: [Option<Held>; 2],
     grasp: [Option<Grasp>; 2],
-    /// Bites taken of an item put away, and the effects given ahead, by its record.
-    partial: HashMap<u64, (u8, i32, u8)>,
+    /// Only an opened, unused unit can be stowed. True denotes the removed kit syringe.
+    opened: HashMap<u64, bool>,
     /// The grips last frame (a fresh press takes the healing item).
     grip: [bool; 2],
     dropped: Vec<Dropped>,
@@ -608,7 +607,7 @@ fn turn_to_mouth(h: &mut Held, pl: &Handle, side: usize) -> Option<f64> {
 }
 fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model: &'static Model) -> bool {
     let tdbid = record(&id);
-    let detached=drug(model)==226 && s.partial.get(&tdbid).is_some_and(|q|q.2==128);
+    let detached=drug(model)==226 && s.opened.get(&tdbid)==Some(&true);
     if occupied(s,side) || wanted_side(s,model,tdbid).is_some_and(|k|k!=side){return false}
     // One active portion per inventory record. Selecting it while it is in
     // the world recalls that same portion, never a second usable copy.
@@ -623,7 +622,7 @@ fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model
             return recover(s,pl,side,k);
         }
     }
-    let (bites, ahead, served) = if kind <= ALCOHOL { s.partial.get(&tdbid).copied().unwrap_or_default() } else { (0,0,0) };
+    let bites = 0;
     let Some(glass) = prop_spawn(pl, model.mesh, model.look) else {
         cvr_host::log!("[Consume] the spawn system made nothing to hold: the item could not be put in the hand (from Rust)\n");
         return false;
@@ -634,16 +633,15 @@ fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model
     let liquid = liquid_for(pl, model, bites);
     let mut h = Held {
         syringe: detached,
-        opened: bites>0 || s.partial.contains_key(&tdbid),
+        opened: kind <= ALCOHOL && s.opened.remove(&tdbid).is_some(),
         portion:false,
-        served: if detached {0} else {served}, sushi_slot:0,
+        served: 0, sushi_slot:0,
         id,
         tdbid,
         kind,
         model,
         hold: con::hold_for(model.hold, v3(model.min), v3(model.max)),
         bites,
-        ahead,
         done: false,
         glass,
         liquid,
@@ -663,13 +661,13 @@ fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model
     s.held[side] = Some(h);
     true
 }
-/// Out of the hand and out of the world; what was bitten off is kept for the next time.
+/// Putting away a started item must not mark the next unit in the stack as partially consumed.
 fn put_away(s: &mut State, side: usize, why: &str) {
     let Some(h) = s.held[side].take() else { return };
     if keg(h.model){park(s);}
     if s.second.as_ref().is_some_and(|x|x.source==h.glass.id && x.spec.kind.portion()){end_second(s);}
-    if h.kind <= ALCOHOL && (h.bites>0 || h.served!=0 || h.opened) && !h.done {
-        s.partial.insert(h.tdbid, (h.bites,h.ahead,if h.syringe{128}else{h.served}));
+    if stocked(&h) && h.opened {
+        s.opened.insert(h.tdbid,h.syringe);
     }
     prop_drop(h.glass);
     if let Some(l) = h.liquid {
@@ -690,9 +688,9 @@ fn body_of(s: &mut State, h: &Held) -> &'static super::smoke_toss::Body {
         super::smoke_toss::body(if model.sip && model.hold == con::UP { "upright drink" } else { "food or drink" }, t.centre, t.long, t.thin, t.probe, t.arm, t.flat, t.inertia, 0.5*(hi[2]-lo[2]))
     })
 }
-// CON-20. Keep ownership of the exact held instance through flight. While
-// recoverable it is still the player's one inventory item. Never mint an item
-// on pickup and never run the game's consume action a second time.
+// CON-20. Keep ownership of the physical object across handoffs, flight and rest.
+// Only an untouched unit is backed by an inventory entry. On sushi trays the
+// first piece changes the served mask before the first stage change.
 struct Dropped {
     held: Held,
     quantity: i32,
@@ -701,7 +699,7 @@ struct Dropped {
 fn stock(pl: &Handle, id: &[u64;2]) -> Option<i32> {
     script_num("VRConCount", &[A::H(pl),item(id)]).map(|q| q as i32)
 }
-fn stocked(h: &Held) -> bool { h.kind <= ALCOHOL && !h.done }
+fn stocked(h: &Held) -> bool { h.kind <= ALCOHOL && !h.done && h.bites == 0 && h.served == 0 }
 fn throw(s: &mut State, pl: &Handle, side: usize) {
     let Some(mut h) = s.held[side].take() else { return };
     let Some(path) = h.path.take() else {
@@ -732,10 +730,9 @@ fn throw(s: &mut State, pl: &Handle, side: usize) {
 fn retirement(s: &mut State, pl: &Handle, index:usize, expired:bool) {
     let Dropped {held:mut h,quantity,..} = s.dropped.swap_remove(index);
     if stocked(&h) {
-        s.partial.remove(&h.tdbid);
         // A sale, use from the backpack, etc. must never cost another unit.
         if expired && quantity > 0 && stock(pl,&h.id).is_some_and(|q| q >= quantity) {
-            script_num("VRConDiscard", &[A::H(pl), item(&h.id), A::N(f64::from(h.bites.max(u8::from(h.served!=0)))), A::N(f64::from(h.ahead))]);
+            script_num("VRConDiscard", &[A::H(pl), item(&h.id), A::N(0.0), A::N(0.0)]);
         }
     }
     if super::smoke_toss::reclaim(h.glass.id) { prop_drop(h.glass); }
@@ -1196,20 +1193,19 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
     if tray && served==h.served {return}
     let last=if tray {served==0x3f} else {single || h.bites+1>=con::BITES};
     if h.kind <= ALCOHOL {
-        // Only the first contact requests early effects. The final action reconciles
-        // stackable effects with that mask and charges exactly one inventory item.
-        let r = if first || last {
-            script_num("VRConBite", &[A::H(pl), item(&h.id), A::B(last), A::N(f64::from(h.ahead))]).map_or(-1, |v| v as i32)
-        } else if m::<bool>(pl,"IsInCombat",&[])==Ok(true) {-2}
-        else if stock(pl,&h.id).is_some_and(|v|v>0) {0} else {-1};
-        if r < 0 {
-            // V has none of it any more (eaten from the backpack, sold), or the game refused its action
-            pulse(side, 0.25, 40);
-            if resting.is_none() {put_away(s, side, "the game refused the bite");}
+        // The existing script's final-action branch performs the stock consume
+        // action (including every effect and one inventory removal). Use it
+        // on first contact, with no speculative effects to reconcile.
+        if first {
+            let result = script_num("VRConBite", &[A::H(pl),item(&h.id),A::B(true),A::N(0.0)]);
+            if result != Some(0.0) {
+                pulse(side, 0.25, 40);
+                if resting.is_none() {put_away(s, side, "the game refused the bite");}
+                return;
+            }
+        } else if m::<bool>(pl,"IsInCombat",&[])==Ok(true) {
+            pulse(if resting.is_some(){1-side}else{side}, 0.25, 40);
             return;
-        }
-        if !last {
-            h.ahead |= r;
         }
     }
     h.served=served;
@@ -1228,7 +1224,7 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
     if last {
         super::smoke::haptic(PULSE_TAKE, if resting.is_some(){action_hand}else{side});
     }
-    let (bites, kind, keeps, tdbid, ahead, served) = (h.bites, h.kind, h.model.keeps, h.tdbid, h.ahead, h.served);
+    let (bites, keeps) = (h.bites, h.model.keeps);
     if last {
         h.done = true;
         if let Some(l) = h.liquid.take() {
@@ -1254,13 +1250,6 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
         h.path=None;
     }
     let turn = if resting.is_some() || fit.is_some() || tray || drug(h.model)!=0 || keg(h.model) {None} else {turn_to_mouth(h, pl, side)};
-    if kind <= ALCOHOL {
-        if last {
-            s.partial.remove(&tdbid);
-        } else {
-            s.partial.insert(tdbid, (bites, ahead, served));
-        }
-    }
     say(s, &format!("{bites} of {} in the {} hand{}: a bite or a sip at the mouth (CON-02); its next stage and the liquid's level drawn (CON-03)", con::BITES, SIDE[side], if last { ", finished" } else { "" }));
     if let Some(yaw) = turn {
         say(s, &format!("what is left turned {:.0} degrees in the {} hand: its bitten side to the mouth (CON-09)", yaw.to_degrees(), SIDE[side]));
@@ -1495,7 +1484,7 @@ fn held_side(h:&Held)->Option<usize>{if h.syringe {Some(1)}else{fixed_side(h.mod
 fn wanted_side(s:&State,m:&Model,id:u64)->Option<usize>{
     if drug(m)==226 {
         if let Some(d)=s.dropped.iter().find(|d|d.held.tdbid==id && stocked(&d.held)){return held_side(&d.held)}
-        if s.partial.get(&id).is_some_and(|q|q.2==128){return Some(1)}
+        if s.opened.get(&id)==Some(&true){return Some(1)}
     }
     fixed_side(m)
 }
@@ -2215,7 +2204,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
             let h=s.held[parent].as_mut().unwrap();
             let mut dose=Held{
                 id:h.id,tdbid:h.tdbid,kind:h.kind,model:h.model,hold:con::UP,syringe:true,
-                opened:true,portion:false,served:0,sushi_slot:0,bites:0,ahead:0,done:false,
+                opened:true,portion:false,served:0,sushi_slot:0,bites:0,done:false,
                 glass:x.part,liquid:None,since:s.clock,take:None,local:Some(local),mouth:Default::default(),
                 scale:1.,cut:[0.;3],bounds:h.bounds,ready:false,path:None,used:-1e9,contact:Default::default()
             };
@@ -2326,6 +2315,16 @@ fn off_hand(s: &State, pl: &Handle) -> Option<usize> {
     let off = if native::<bool>("VRLeftHanded", &[]) == Some(true) { 1 } else { 0 };
     [off, 1 - off].into_iter().find(|&side| hand_free(s, pl, side))
 }
+/// Use the catalog version for purchases too. Keep the served-glass fallback
+/// for alcohol supplied by other mods without a model in this catalog.
+fn purchased_model(tdbid: u64, kind: i32) -> &'static Model {
+    let model = data::food_draw(tdbid,kind);
+    if kind == ALCOHOL && !model.mesh.starts_with("betapatch\\") {
+        data::glass_of(tdbid)
+    } else {
+        model
+    }
+}
 /// CON-05: what a vendor sold V (taken once the shop is closed) and what a scene gave V, into the off hand. Asked only
 /// while that hand can take it: the script's answer clears what it noted, so with no hand free it waits there (a
 /// scene's for 45 s, VRConTakeScene).
@@ -2337,11 +2336,10 @@ fn given_frame(s: &mut State, pl: &Handle) {
     let Some(side) = off_hand(s, pl) else { return };
     if let Some(id) = script_item("VRConTakeBought", pl) {
         let kind = script_num("VRConKind", &[item(&id)]).unwrap_or(0.0) as i32;
-        // CON-12: alcohol a vendor serves comes in its own glass; from the wheel it is its bottle (data::model_of)
-        let model = if kind == ALCOHOL { data::glass_of(record(&id)) } else { data::food_draw(record(&id), kind) };
+        let model = purchased_model(record(&id),kind);
         let side=fixed_side(model).unwrap_or(side);
         if (FOOD..=ALCOHOL).contains(&kind) && hand_free(s,pl,side) && begin(s, pl, side, id, kind, model) {
-            say(s, &format!("bought from a vendor (CON-05){}: into the {} hand", if kind == ALCOHOL { ", served in its glass (CON-12)" } else { "" }, SIDE[side]));
+            say(s, &format!("bought from a vendor (CON-05){}: into the {} hand", if kind == ALCOHOL { ", by record (CON-12)" } else { "" }, SIDE[side]));
         }
         return;
     }
@@ -2399,7 +2397,7 @@ fn with<T>(pl: &Handle, f: impl FnOnce(&mut State) -> T) -> T {
         // another player (a save loaded): the last one's world is gone, and what was held in it
         clear(s);
         (s.owner, s.swept, s.there_at, s.told) = (owner, false, None, 0);
-        s.partial.clear();
+        s.opened.clear();
     }
     f(s)
 }
@@ -2454,7 +2452,7 @@ pub(super) fn lost() {
         if s.second.is_some() || !s.loose.is_empty() || !s.dropped.is_empty() || s.held.iter().any(Option::is_some) || s.grasp.iter().any(Option::is_some) {
             clear(s);
         }
-        s.partial.clear();
+        s.opened.clear();
         s.grip = [false; 2];
     }
 }
@@ -2468,7 +2466,7 @@ pub(super) fn kind_of(id: &[u64; 2]) -> i32 {
 }
 /// The record of the food or drink in a hand (0 the left, 1 the right) and its kind, for the wheel.
 pub(super) fn holding(pl: &Handle, side: usize) -> Option<(u64, i32)> {
-    with(pl, |s| s.held[side.min(1)].as_ref().filter(|h| h.kind <= ALCOHOL && h.tdbid!=0).map(|h| (h.tdbid,wheel_kind(h.tdbid,h.kind))))
+    with(pl, |s| s.held[side.min(1)].as_ref().filter(|h| stocked(h) && h.tdbid!=0).map(|h| (h.tdbid,wheel_kind(h.tdbid,h.kind))))
 }
 /// A hand could take a thing now (the wheel puts weapons away first when neither can): the hand asked for first.
 pub(super) fn free_hand(pl: &Handle, first: usize) -> Option<usize> {
@@ -2484,7 +2482,7 @@ pub(super) fn take(pl: &Handle, id: [u64; 2], first: usize) -> bool {
     }
     let tdbid = record(&id);
     let same = with(pl, |s| {
-        let at = (0..2).find(|&k| s.held[k].as_ref().is_some_and(|h| h.tdbid == tdbid && h.kind <= ALCOHOL));
+        let at = (0..2).find(|&k| s.held[k].as_ref().is_some_and(|h| h.tdbid == tdbid && stocked(h)));
         if let Some(at) = at {
             put_away(s, at, "chosen again on the wheel");
         }
@@ -2504,7 +2502,13 @@ pub(super) fn take(pl: &Handle, id: [u64; 2], first: usize) -> bool {
         if script_num("VRConCount", &[A::H(pl), item(&id)]).unwrap_or(0.0) < 1.0 {
             return false;
         }
-        put_away(s, side, "another item chosen");
+        // Do not destroy an already charged portion when its hand is needed
+        // for a new unit. Release it at the last tracked pose.
+        if s.held[side].as_ref().is_some_and(|h|h.kind<=ALCOHOL && !h.done && !stocked(h) && h.path.is_some()){
+            throw(s,pl,side);
+        } else {
+            put_away(s, side, "another item chosen");
+        }
         begin(s, pl, side, id, kind, model)
     })
 }

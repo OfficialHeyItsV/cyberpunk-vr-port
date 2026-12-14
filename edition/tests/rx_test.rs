@@ -49,7 +49,7 @@ fn open_rx(i:u16)->State{
   let total=if i==221{3}else{1};
   for k in 0..total{
     AT.set(ZERO);let a=rx_pick(m,k).unwrap();
-    HAND.set(touch_point(a));bite(&mut s,&(),0);assert_eq!(COUNT.get(),2);
+    HAND.set(touch_point(a));bite(&mut s,&(),0);assert_eq!(COUNT.get(),if k==0{2}else{1});
     for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.04);}
     let h=s.held[0].as_ref().unwrap();assert!(h.portion);assert_eq!(h.glass.mask & a.bits,0);
     assert_eq!(s.second.as_ref().unwrap().part.mask,a.bits);
@@ -58,9 +58,9 @@ fn open_rx(i:u16)->State{
     AT.set(sub(mouth_world().unwrap(),add(p,qrot(q,mul(add(a.min,a.max),0.5)))));
     for _ in 0..12{buttons(&mut s,0.,0.,false,0.08);}
     assert!(s.second.is_none());assert_eq!(s.held[0].as_ref().unwrap().done,k+1==total);
-    if k+1<total{assert_eq!(BITES.get(),1);assert!(!LAST.get())}
+    if k+1<total{assert_eq!(BITES.get(),1);assert!(LAST.get());assert_eq!(COUNT.get(),1)}
   }
-  assert_eq!(COUNT.get(),1);assert!(LAST.get());assert_eq!(BITES.get(),if total==3{2}else{1});
+  assert_eq!(COUNT.get(),1);assert!(LAST.get());assert_eq!(BITES.get(),1);
  }
 }
 #[test]fn kit_and_needle_have_independent_lifetimes(){
@@ -104,7 +104,7 @@ fn open_rx(i:u16)->State{
  assert_eq!(BITES.get(),0);
  for n in 1..=3{
     for t in [0.,1.,1.,1.]{tap_frame(&mut s,&(),t,false);}
-    assert_eq!(s.held[0].as_ref().unwrap().bites,n);assert_eq!(COUNT.get(),if n==3{1}else{2});
+    assert_eq!(s.held[0].as_ref().unwrap().bites,n);assert_eq!(COUNT.get(),1);
  }
  let h=s.held[0].as_mut().unwrap();assert!(h.done);h.path=Some(smoke_toss::Path);
  throw(&mut s,&(),0);assert!(s.tap.is_none());assert_eq!(s.dropped[0].held.glass.mask,!KEG_LINK);
@@ -531,7 +531,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
    let mut s=new(m,42,FOOD);
    s.held.swap(0,src);
    let h=s.held[src].as_mut().unwrap();
-   h.local=Some((ZERO,Q0));h.bites=1;h.opened=true;h.ahead=7;h.served=3;
+   h.local=Some((ZERO,Q0));h.bites=1;h.opened=true;h.served=3;
    h.liquid=liquid_for(&(),m,1);dress(h);
    let point=mul(add(v3(h.bounds.0),v3(h.bounds.1)),0.5);
    let id=h.glass.id;let mesh=h.glass.mesh;
@@ -550,7 +550,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
    let g=grip_frame(&mut s,down,false);
    assert!(transfer_frame(&mut s,&(),g,false)[src]);
    let h=s.held[src].as_ref().unwrap();
-   assert_eq!((h.glass.id,h.glass.mesh,h.bites,h.opened,h.ahead,h.served),(id,mesh,1,true,7,3));
+   assert_eq!((h.glass.id,h.glass.mesh,h.bites,h.opened,h.served),(id,mesh,1,true,3));
    assert_eq!(BITES.get(),0);assert!(s.dropped.is_empty());
   }
  }
@@ -629,4 +629,74 @@ fn eat_detached_portion(s:&mut State){
     assert_eq!(s.second.as_ref().unwrap().hand,1);
     assert!(s.loose.is_empty() && s.dropped.len()==1);
     eat_detached_portion(&mut s);
+}
+
+#[test]fn zero_remaining_stock_allows_multiple_drops_and_finishing_in_either_hand(){
+ for (rec,k) in data::ITEMS {
+    let m=&data::MODELS[k as usize];
+    if sushi(m).is_some() || drug(m)!=0 || !m.sip { continue }
+    reset_rx();COUNT.set(1);DISCARD.set(0);
+    let mut s=new(m,rec,2);
+    let h=s.held[0].as_mut().unwrap();
+    h.opened=true;h.portion=keg(m);dress(h);
+    for i in 0..3 {
+        let side=i%2;
+        if keg(m){s.held[side].as_mut().unwrap().portion=true;}
+        bite(&mut s,&(),side);
+        assert_eq!(COUNT.get(),0,"{}",m.mesh);
+        assert_eq!(BITES.get(),1);
+        if i==2 {break}
+        let h=s.held[side].as_mut().unwrap();
+        assert_eq!(h.bites,i as u8+1);
+        h.path=Some(smoke_toss::Path);
+        throw(&mut s,&(),side);
+        s.clock+=300.;dropped_frame(&mut s,&(),false);
+        assert!(recover(&mut s,&(),1-side,0));
+        assert_eq!(DISCARD.get(),0);
+    }
+ }
+}
+#[test]fn another_copy_of_the_same_record_is_fresh_and_cannot_consume_the_first_twice(){
+ reset_rx();
+ let model=&data::MODELS[70];
+ let mut s=new(model,42,2);
+ s.held[0].as_mut().unwrap().opened=true;
+ bite(&mut s,&(),0);throw(&mut s,&(),0);
+ assert_eq!(COUNT.get(),1);
+ assert!(begin(&mut s,&(),1,[42,0],2,model));
+ assert_eq!(s.dropped.len(),1);
+ let fresh=s.held[1].as_mut().unwrap();
+ assert!(stocked(fresh) && !fresh.opened && fresh.bites==0);
+ fresh.opened=true;
+ bite(&mut s,&(),1);
+ assert_eq!(COUNT.get(),0);
+ assert!(recover(&mut s,&(),0,0));
+ for side in 0..2 {for _ in 0..2{bite(&mut s,&(),side);}}
+ assert_eq!(BITES.get(),2);assert_eq!(COUNT.get(),0);
+}
+
+#[test]fn world_records_have_the_same_fresh_models_and_masks_as_the_wheel_and_vendor(){
+    use std::fmt::Write;
+    let mut rows=String::new();
+    for line in include_str!("../world-records.tsv").lines().skip(1) {
+        let mut fields=line.split('\t');
+        let name=fields.next().unwrap();
+        let hash=u64::from_str_radix(fields.next().unwrap(),16).unwrap();
+        let category=fields.next().unwrap().parse::<i32>().unwrap();
+        let model=purchased_model(hash,category);
+        let same=|m:&Model|m.mesh==model.mesh || hash==0x16C30F8A8D;
+        assert!(model.mesh.starts_with("betapatch\\"),"{name}: {}",model.mesh);
+        assert!(same(data::food_draw(hash,category)));
+        let m=if hash==0x16C30F8A8D{&data::MODELS[80]}else{model};
+        let mut s=new(m,hash,category);
+        let h=s.held[0].as_mut().unwrap();
+        h.liquid=liquid_for(&(),m,0);
+        dress(h);
+        let (liquid,bits)=h.liquid.as_ref().map_or(("",0),|l|(l.mesh,l.mask));
+        writeln!(rows,"{name}\t{hash:X}\t{category}\t{}\t{}\t{}\t{}\t{liquid}\t{bits}",m.mesh,h.glass.mesh,h.glass.look,h.glass.mask).unwrap();
+    }
+    assert_eq!(rows.lines().count(),169);
+    std::fs::write("build/actual-world.tsv",&rows).unwrap();
+    let expected=include_str!("../world-records.tsv").lines().skip(1).collect::<Vec<_>>().join("\n");
+    assert_eq!(expected,rows.trim_end());
 }

@@ -118,7 +118,7 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,partial:std::collections::HashMap<u64,(u8,i32,u8)>}
+ struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,next_heal:f64,dropped:Vec<Dropped>,opened:std::collections::HashMap<u64,bool>}
  fn grasp_off(_:&mut State,_:usize){}
  fn body_of(_:&mut State,_:&Held)->&'static (){&()}
  fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none()}
@@ -127,7 +127,7 @@ mod test_world{
  fn turn_to_mouth(_:&mut Held,_:&Handle,_:usize)->Option<f64>{None}
  fn slot_busy(_:&Handle,_:usize)->bool{false}
  fn slot_pose(_:&Handle,k:usize)->Option<(V3,Q)>{Some((if k==1{AT.get()}else{AT_LEFT.get()},Q0))}
- fn prop_spawn(_:&Handle,m:&'static str,_:&'static str)->Option<Prop>{Some(Prop{mesh:m,id:802,..Default::default()})}
+ fn prop_spawn(_:&Handle,m:&'static str,look:&'static str)->Option<Prop>{Some(Prop{mesh:m,id:802,look,mask:u64::MAX,..Default::default()})}
  fn prop_attach(_:&mut Prop,_:&Handle,_:usize,_:V3,_:Q)->bool{true}
  fn palm(_:usize)->Option<con::Palm>{Some(con::Palm{skin:ZERO,n:[1.,0.,0.],d:[0.,1.,0.],t:[0.,0.,1.]})}
  fn seat(_:usize,t:&con::Take)->Option<(V3,Q)>{Some((t.centre,Q0))}
@@ -155,7 +155,7 @@ mod test_world{
  /*rx_test*/
  fn new(m:&'static Model,id:u64,kind:i32)->State{
   let mut s=State{clock:1.,..Default::default()};
-  let mut h=Held{syringe:false,opened:false,portion:false,served:0,sushi_slot:0,id:[id,0],tdbid:id,kind,model:m,hold:m.hold,bites:0,ahead:0,done:false,glass:Prop{shown:true,id:801,..Default::default()},liquid:None,
+  let mut h=Held{syringe:false,opened:false,portion:false,served:0,sushi_slot:0,id:[id,0],tdbid:id,kind,model:m,hold:m.hold,bites:0,done:false,glass:Prop{shown:true,id:801,..Default::default()},liquid:None,
    since:0.,take:None,local:None,mouth:Default::default(),scale:1.,cut:[0.;3],bounds:(m.min,m.max),ready:false,path:Some(smoke_toss::Path),used:-99.,contact:Contact::default()};
   dress(&mut h);s.held[0]=Some(h);s
  }
@@ -232,7 +232,7 @@ mod test_world{
       for _ in 0..18{buttons(&mut s,0.,1.,false,0.08);}
       AT.set(mouth_world().unwrap());
       for _ in 0..10{buttons(&mut s,0.,1.,false,0.08);}
-      assert!(s.second.is_none());assert_eq!(BITES.get(),if q==3{2}else{1});assert_eq!(s.held[0].as_ref().unwrap().bites,q as u8);
+      assert!(s.second.is_none());assert_eq!(BITES.get(),1);assert_eq!(s.held[0].as_ref().unwrap().bites,q as u8);
     }
     assert_eq!(COUNT.get(),1);assert!(s.held[0].as_ref().unwrap().done);
     assert_eq!(s.held[0].as_ref().unwrap().glass.mask,if strip(model).is_some(){!1u64}else{u64::MAX});
@@ -249,7 +249,7 @@ mod test_world{
    s.held[0].as_mut().unwrap().portion=true;
    REFUSE.set(true);BITES.set(0);COUNT.set(2);
    bite(&mut s,&(),0);REFUSE.set(false);
-   assert!(s.partial.is_empty());assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2)
+   assert!(s.opened.is_empty());assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2)
   }
   for (name,opens) in [("pic_sain_ruisseau.mesh",false),("pic_donaghys.mesh",true)] {
    let m=data::MODELS.iter().find(|m|m.mesh.ends_with(name)).unwrap();
@@ -295,11 +295,11 @@ mod test_world{
       assert!(s.second.is_none());hidden|=slots[n].bits;eaten|=1<<n;
       let h=s.held[0].as_ref().unwrap();assert_eq!(h.served,eaten);
       assert_eq!(h.done,j==5);assert_eq!(h.bites,(j as u8+1)/2);
-      assert_eq!(h.ahead,4);assert_eq!(COUNT.get(),if j==5{1}else{2});
-      assert_eq!(SAVED.get(),if j==5{4}else{0});assert_eq!(LAST.get(),j==5);assert_eq!(BITES.get(),if j==5{2}else{1});
+      assert!(!stocked(h));assert_eq!(COUNT.get(),1);
+      assert_eq!(SAVED.get(),0);assert!(LAST.get());assert_eq!(BITES.get(),1);
       if j<5 {
        assert_eq!(h.glass.mask,!hidden);
-       assert_eq!(s.partial[&709],(h.bites,4,eaten));
+       assert!(s.opened.is_empty());
       }
       if j==0||j==3 {
        s.held[0].as_mut().unwrap().path=Some(smoke_toss::Path);
@@ -310,7 +310,7 @@ mod test_world{
       }
      }
      let h=s.held[0].as_ref().unwrap();assert_eq!(h.glass.mesh,model.stages[2].mesh);
-     assert!(s.partial.is_empty());assert_eq!(DISCARD.get(),0);
+     assert!(s.opened.is_empty());assert_eq!(DISCARD.get(),0);
      for g in [false,true]{buttons(&mut s,0.,if g{1.}else{0.},false,0.03);}
      assert!(s.second.is_none());assert_eq!(COUNT.get(),1);
     }
@@ -325,7 +325,7 @@ mod test_world{
      let mut s=new(model,808,FOOD);
      let h=s.held[0].as_mut().unwrap();
      h.served=prior;h.sushi_slot=slot;h.portion=true;
-     h.bites=prior.count_ones() as u8/2;h.ahead=if prior==0{0}else{4};
+     h.bites=prior.count_ones() as u8/2;
      BITES.set(0);COUNT.set(2);dress(h);
      let next=prior|(1<<slot);
      for (n,p) in parts.iter().enumerate(){
@@ -334,8 +334,8 @@ mod test_world{
      bite(&mut s,&(),0);
      let h=s.held[0].as_ref().unwrap();
      assert_eq!(h.served,next);assert_eq!(h.done,next==63);
-     assert_eq!(COUNT.get(),if next==63{1}else{2});
-     assert_eq!(BITES.get(),if prior==0||next==63{1}else{0});
+     assert_eq!(COUNT.get(),if prior==0{1}else{2});
+     assert_eq!(BITES.get(),if prior==0{1}else{0});
     }
    }
   }
@@ -346,11 +346,11 @@ mod test_world{
     let mut s=new(model,707,if model.sip{2}else{FOOD});
     BITES.set(0);COUNT.set(2);
     bite(&mut s,&(),0);
-    assert_eq!(BITES.get(),1);assert!(!LAST.get());assert_eq!(COUNT.get(),2);
-    assert_eq!(s.partial[&707],(1,4,0));
-    bite(&mut s,&(),0);assert_eq!(BITES.get(),1);assert_eq!(COUNT.get(),2);
-    bite(&mut s,&(),0);assert_eq!(BITES.get(),2);assert!(LAST.get());assert_eq!(SAVED.get(),4);assert_eq!(COUNT.get(),1);
-    bite(&mut s,&(),0);assert_eq!(BITES.get(),2);assert_eq!(COUNT.get(),1)
+    assert_eq!(BITES.get(),1);assert!(LAST.get());assert_eq!(COUNT.get(),1);
+    assert!(s.opened.is_empty());assert!(!stocked(s.held[0].as_ref().unwrap()));
+    for _ in 0..3{
+     bite(&mut s,&(),0);assert_eq!(BITES.get(),1);assert_eq!(COUNT.get(),1);assert_eq!(SAVED.get(),0);
+    }
    }
  }
  #[test]fn both_hands_grip_the_barrels(){
@@ -424,27 +424,32 @@ mod test_world{
   for id in [0x193387DDF1,0x1E6230701A,0x1F57999C85,0x12B5A9AF44]{
    BITES.set(0);COUNT.set(2);let m=data::model_of(id,1);assert!(!m.keeps);
    assert!(m.stages.iter().all(|s|s.mesh==""));
-   let mut s=new(m,id,FOOD);bite(&mut s,&(),0);assert_eq!(BITES.get(),1);assert!(LAST.get()&&s.partial.is_empty()&&s.held[0].is_none());assert_eq!(COUNT.get(),1)
+   let mut s=new(m,id,FOOD);bite(&mut s,&(),0);assert_eq!(BITES.get(),1);assert!(LAST.get()&&s.opened.is_empty()&&s.held[0].is_none());assert_eq!(COUNT.get(),1)
   }
  }
  #[test]fn recover_exact_portion_in_opposite_hand(){
   let m=data::MODELS.iter().find(|x|x.sip&&x.mesh.contains("vr_cellar")&&accessory(x).is_none()&&!x.stages[2].mesh.is_empty()).unwrap();
   let mut s=new(m,24,2);bite(&mut s,&(),0);throw(&mut s,&(),0);
-  assert_eq!(COUNT.get(),2);s.clock+=0.34;assert!(!pickup(&mut s,&(),1,[1.,0.,0.]));
+  assert_eq!(COUNT.get(),1);s.clock+=0.34;assert!(!pickup(&mut s,&(),1,[1.,0.,0.]));
   assert!(pickup(&mut s,&(),1,[0.,0.,0.05]));assert!(!pickup(&mut s,&(),0,ZERO));assert!(!FLYING.get());
   let h=s.held[1].as_ref().unwrap();assert_eq!(h.bites,1);let expected=match pour(m){Some(Pour::Inside(p,_))=>p[1],_=>m.stages[0].mesh};
-  assert_eq!(h.glass.mesh,expected);assert_eq!(h.ahead,4);assert!(!h.ready);
-  bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(BITES.get(),2);assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0);
+  assert_eq!(h.glass.mesh,expected);assert!(!stocked(h));assert!(!h.ready);
+  bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(BITES.get(),1);assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0);
   s.held[1].as_mut().unwrap().path=Some(smoke_toss::Path);throw(&mut s,&(),1);FLYING.set(false);dropped_frame(&mut s,&(),false);
   assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0)
  }
- #[test]fn expired_item_or_external_sale(){
-  for sale in [true,false]{
-   let mut s=new(&data::MODELS[70],77,2);COUNT.set(2);DISCARD.set(0);
-   bite(&mut s,&(),0);throw(&mut s,&(),0);
-   if sale{COUNT.set(1)}else{FLYING.set(false)}
-   s.clock+=1.;dropped_frame(&mut s,&(),false);dropped_frame(&mut s,&(),false);
-   assert!(s.dropped.is_empty());assert_eq!(DISCARD.get(),if sale{0}else{1});assert_eq!(COUNT.get(),1)
+ #[test]fn external_sale_or_cleanup_never_charges_a_started_item(){
+  for used in [true,false]{
+   for sale in [true,false]{
+    let mut s=new(&data::MODELS[70],77,2);COUNT.set(2);DISCARD.set(0);REFUSE.set(false);BITES.set(0);
+    if used {s.held[0].as_mut().unwrap().opened=true;bite(&mut s,&(),0);}
+    throw(&mut s,&(),0);
+    if sale {COUNT.set(COUNT.get()-1)}else{FLYING.set(false)}
+    s.clock+=1.;dropped_frame(&mut s,&(),false);dropped_frame(&mut s,&(),false);
+    assert_eq!(s.dropped.len(),usize::from(used && sale));
+    assert_eq!(DISCARD.get(),i32::from(!used && !sale));assert_eq!(COUNT.get(),if used && sale{0}else{1});
+   }
   }
  }
+
 }

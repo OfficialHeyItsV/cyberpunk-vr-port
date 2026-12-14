@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from world_items import make_world
 
 ROOT = Path(__file__).resolve().parent
 DLL = "cyberpunkvrport/cyberpunkvrport.dll"
@@ -112,6 +113,7 @@ def main():
         if not (core / CELLAR).is_file():
             raise SystemExit("WolvenKit did not produce the item archive")
         print("Items", sha(core / CELLAR), flush=True)
+        make_world(tool, game, tmp, core, wk, require)
         make_audio(tool, game, tmp, core)
         write_zip(core, out / "Beta patch UPDATED.zip")
         for name in chosen:
