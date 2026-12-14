@@ -1,0 +1,253 @@
+diff --git a/original/red4ext/plugins/CazanuBloodPools/shaders/composite.hlsl b/changed/red4ext/plugins/CazanuBloodPools/shaders/composite.hlsl
+index 6f7c64a..e197032 100644
+--- a/original/red4ext/plugins/CazanuBloodPools/shaders/composite.hlsl
++++ b/changed/red4ext/plugins/CazanuBloodPools/shaders/composite.hlsl
+@@ -74,9 +74,80 @@ VertexOut FullscreenVS(uint id : SV_VertexID) {
+     VertexOut o; float2 uv=float2((id<<1)&2,id&2);
+     o.position=float4(uv.x*2-1,1-uv.y*2,0,1); return o;
+ }
+-float3 worldAt(float2 uv,float depth) {
+-    float4 p=mul(float4(uv.x*2-1,1-uv.y*2,depth,1),ClipToWorld); return p.xyz/p.w;
+-}
++// ---- VR port (engine stereo: both eyes side by side in one frame) ------------------------------------------
++// The VR patch of the plugin hands over the left eye's clip-to-world matrix in ClipToWorld and the right eye's
++// in WorldToClip, and marks that with VrMark in ClipToWorld[0][3] (0 in any clip-to-world matrix). Without the
++// mark (a flat screen, or the plugin without its patch) every function below gives the original's result.
++static const float VrMark=7340033.0;
++static int VrEye=0; // the eye of this pixel, vertex or probe: 0 left, 1 right
++bool vrOn() { return ClipToWorld[0][3]==VrMark; }
++float4x4 vrEyeToWorld(int eye) {
++    float4x4 m=ClipToWorld; m[0][3]=0;
++    if(eye!=0)m=WorldToClip;
++    return m;
++}
++float3 vrEyePosition(int eye) { float4 r=eye!=0?WorldToClip[2]:ClipToWorld[2]; return r.xyz/r.w; }
++// A point given from the eye (world - eye position) -> that eye's clip: xy/w its own NDC (y up), w the view depth.
++float4 vrClipFrom(int eye,float3 fromEye) {
++    float4x4 m=vrEyeToWorld(eye);
++    float3 e=m[2].xyz/m[2].w,a=m[0].xyz,b=m[1].xyz,c=m[3].xyz-e*m[3].w;
++    float3 bc=cross(b,c);
++    return float4(dot(fromEye,bc),dot(fromEye,cross(c,a)),0,dot(fromEye,cross(a,b)))/dot(a,bc);
++}
++float4 vrClip(int eye,float3 world) { return vrClipFrom(eye,world-vrEyePosition(eye)); }
++// The original's mul(float4(world,1),WorldToClip), for the eye in VrEye (its z is not kept: no caller reads it).
++float4 vrToClip(float3 world) {
++    if(vrOn())return vrClip(VrEye,world);
++    return mul(float4(world,1),WorldToClip);
++}
++// A uv within the eye's own window -> the uv of that point in the frame, and back.
++float2 vrFrame(float2 uv) { if(vrOn())uv.x=(uv.x+VrEye)*.5; return uv; }
++float2 vrWindow(float2 uv) { if(vrOn())uv.x=uv.x*2-VrEye; return uv; }
++// clamp(uv,m,1-m) within the eye's own window.
++float2 vrInset(float2 uv,float m) {
++    float2 lo=m,hi=1-m;
++    if(vrOn()){lo.x=(VrEye+m)*.5;hi.x=(VrEye+1-m)*.5;}
++    return clamp(uv,lo,hi);
++}
++// A pixel position kept inside the frame, or inside the eye's own half of it.
++float2 vrKeep(float2 pixel) {
++    float2 lo=.5,hi=Resolution.xy-.5;
++    if(vrOn()){lo.x=VrEye*Resolution.x*.5+.5;hi.x=(VrEye+1)*Resolution.x*.5-.5;}
++    return clamp(pixel,lo,hi);
++}
++// A pass with no pixel of its own (compute): take the eye that has this point in its window, the left one first.
++float4 vrSee(float3 world) {
++    VrEye=0;
++    if(vrOn()) {
++        float4 c=vrClip(0,world);
++        if(c.w<=.03||any(abs(c.xy)>=c.w))VrEye=1;
++    }
++    return vrToClip(world);
++}
++// A pixel shader: the eye is the half of the frame the pixel is in.
++void vrPixel(float x) { VrEye=(vrOn()&&x>=Resolution.x*.5)?1:0; }
++// The original's world position of a frame uv and depth, for the eye in VrEye.
++float3 vrWorldAt(float2 uv,float depth) {
++    float4x4 m=ClipToWorld; float x=uv.x*2-1;
++    if(vrOn()){m=vrEyeToWorld(VrEye);x=uv.x*4-2*VrEye-1;}
++    float4 p=mul(float4(x,1-uv.y*2,depth,1),m); return p.xyz/p.w;
++}
++// The same point given from the eye, without the difference of two far world positions.
++float3 vrFromEye(float2 uv,float depth) {
++    float4x4 m=vrEyeToWorld(VrEye);
++    float4 a=m[0]*(uv.x*4-2*VrEye-1)+m[1]*(1-uv.y*2)+m[3],b=m[2];
++    return (a.xyz*b.w-b.xyz*a.w)/(b.w*(a.w+b.w*depth));
++}
++// A vertex of a draw the plugin issues twice (instance&1 = the eye): into that eye's half of the frame, cut at
++// the half's edge. On a flat screen the second copy is not drawn (the caller hides it).
++float4 vrHalf(float4 clip,out float cut) {
++    cut=1;
++    if(vrOn()){clip.x=clip.x*.5+(VrEye!=0?.5:-.5)*clip.w;cut=VrEye!=0?clip.x:-clip.x;}
++    return clip;
++}
++// ---- end of the VR port's block ---------------------------------------------------------------------------
++float3 worldAt(float2 uv,float depth) { return vrWorldAt(uv,depth); }
++float3 vrCamera() { if(vrOn())return vrEyePosition(VrEye); return Camera.xyz; }
+ float hash21(float2 p) {
+     float3 q=frac(float3(p.xyx)*float3(.1031,.1030,.0973)); q+=dot(q,q.yzx+33.33);
+     return frac((q.x+q.y)*q.z);
+@@ -110,7 +181,7 @@ float smoothDepth(float2 uv,float2 texel) {
+ #endif
+ float3 sceneAt(float2 uv) {
+     uint width,height; SceneColor.GetDimensions(width,height);
+-    float2 pixel=clamp(uv*Resolution.xy,.5,Resolution.xy-.5);
++    float2 pixel=vrKeep(uv*Resolution.xy);
+     return max(0,SceneColor.SampleLevel(LinearClamp,pixel/float2(width,height),0).rgb);
+ }
+ float3 sceneSoft(float2 uv,float radiusPixels) {
+@@ -120,13 +191,14 @@ float3 sceneSoft(float2 uv,float radiusPixels) {
+ }
+ float depthAt(float2 uv) {
+     uint width,height;SceneDepth.GetDimensions(width,height);
+-    float2 pixel=clamp(uv*Resolution.xy,.5,Resolution.xy-.5);
++    float2 pixel=vrKeep(uv*Resolution.xy);
+     return SceneDepth.SampleLevel(LinearClamp,pixel/float2(width,height),0);
+ }
+ bool project(float3 world,out float2 uv,out float distanceW) {
+-    float4 clip=mul(float4(world,1),WorldToClip); distanceW=clip.w;
++    float4 clip=vrToClip(world); distanceW=clip.w;
+     uv=float2(clip.x,-clip.y)/max(clip.w,.0001)*.5+.5;
+-    return clip.w>.03&&all(isfinite(uv))&&all(uv>.002)&&all(uv<.998);
++    bool seen=clip.w>.03&&all(isfinite(uv))&&all(uv>.002)&&all(uv<.998);
++    uv=vrFrame(uv); return seen;
+ }
+ float2 environmentUV(float3 direction) {
+     return float2(atan2(direction.y,abs(direction.x)+abs(direction.y)<1e-6?1e-6:direction.x)/6.2831853+.5,clamp(direction.z,.016,.984));
+@@ -167,21 +239,22 @@ void UpdateEnvironmentCS(uint3 id:SV_DispatchThreadID) {
+     if(Camera.w>=0)old=EnvironmentOut[id.xy];
+     float3 origin=OriginSide.xyz+float3(0,0,.035);
+     float2 centerUV;float centerW;
+-    project(origin,centerUV,centerW);
+-    float3 base=sceneSoft(clamp(centerUV,.04,.96),24);
++    vrSee(origin);project(origin,centerUV,centerW);
++    float3 base=sceneSoft(vrInset(centerUV,.04),24);
+     float3 observation=base;float confidence=0,previousDelta=-1e5;
+     bool previousValid=false;
+     [loop] for(uint i=1;i<=32;++i) {
+         float travel=.03+.035*i*i;float2 sampleUV;float rayW;
+         if(!project(origin+direction*travel,sampleUV,rayW))break;
+         float depth=depthAt(sampleUV);
+-        float edge=smoothstep(0,.08,min(min(sampleUV.x,1-sampleUV.x),min(sampleUV.y,1-sampleUV.y)));
++        float2 own=vrWindow(sampleUV);
++        float edge=smoothstep(0,.08,min(min(own.x,1-own.x),min(own.y,1-own.y)));
+         if(depth<=0||depth>=1) {
+             if(travel>2){observation=sceneSoft(sampleUV,3);confidence=edge*.25;}
+             previousValid=false;continue;
+         }
+         float3 hitPoint=worldAt(sampleUV,depth);
+-        float delta=rayW-mul(float4(hitPoint,1),WorldToClip).w;
++        float delta=rayW-vrToClip(hitPoint).w;
+         if(previousValid&&delta>=0&&previousDelta<0) {
+             float separation=distance(hitPoint,origin);
+             float thickness=.12+travel*.06;
+@@ -436,7 +509,7 @@ void hiddenFloor(float2 uv,float zLocal,float open,float2 local,float salt,out f
+ #endif
+ float riserFilm(float3 world,float3 faceNormal,float footprint,out float3 albedo,out float3 normal,out float3 view) {
+     float result=0;albedo=0;normal=float3(0,0,1);
+-    float3 v=Camera.xyz-world;view=v*rsqrt(max(dot(v,v),1e-8));
++    float3 v=vrCamera()-world;view=v*rsqrt(max(dot(v,v),1e-8));
+     for(uint once=0;once<1;++once) {
+     if(dot(faceNormal,view)<0)faceNormal=-faceNormal;
+     if(dot(faceNormal.xy,faceNormal.xy)<1e-6)break;
+@@ -812,7 +885,7 @@ float2 curtainAt(float2 plan,float h,float2 along,float amount,float fine,float
+ }
+ float riserCurtain(float3 world,float3 faceNormal,float footprint,out float3 albedo,out float3 normal,out float3 view,out float thickness) {
+     float result=0;albedo=0;normal=float3(0,0,1);thickness=0;
+-    float3 v=Camera.xyz-world;view=v*rsqrt(max(dot(v,v),1e-8));
++    float3 v=vrCamera()-world;view=v*rsqrt(max(dot(v,v),1e-8));
+     for(uint once=0;once<1;++once) {
+     if(dot(faceNormal,view)<0)faceNormal=-faceNormal;
+     if(dot(faceNormal.xy,faceNormal.xy)<1e-6)break;
+@@ -885,6 +958,7 @@ GBufferOut riserGBuffer(int2 pixel,float3 world,float3 faceNormal,float footprin
+ #endif
+ #ifndef STAIN_LITE
+ POOL_OUTPUT PoolPS(VertexOut input) POOL_TARGET {
++    vrPixel(input.position.x);
+     uint2 pixel=uint2(input.position.xy); float z=SceneDepth.Load(int3(pixel,0));
+     if(z<=0||z>=1)discard;
+     float2 screenUV=input.position.xy/Resolution.xy; float3 world=worldAt(screenUV,z);
+@@ -898,7 +972,7 @@ POOL_OUTPUT PoolPS(VertexOut input) POOL_TARGET {
+     bool noDepth=false,beyond=false,calmFront=false;
+     [branch] if((uint(Look.w)&8)!=0) {
+         float2 reachUV=(world.xy-OriginSide.xy)/OriginSide.w+.5;
+-        float3 reachTo=world-Camera.xyz;
++        float3 reachTo=world-vrCamera();
+         float reachSpan=lateral/max(abs(reachTo.z)*rsqrt(max(dot(reachTo,reachTo),1e-8)),.05)*Resolution.z/OriginSide.w;
+         if(all(reachUV>=0)&&all(reachUV<=1)&&reachSpan>=0) {
+             float mark=Reach.Load(int3(clamp(int2(floor(reachUV*Resolution.z)),0,int(Resolution.z)-1),0));
+@@ -1024,7 +1098,7 @@ POOL_OUTPUT PoolPS(VertexOut input) POOL_TARGET {
+         carried=c.x>.002?c.x:0;carriedCrack=c.y;
+     }
+ #ifdef GBUFFER
+-    float3 toPixel=world-Camera.xyz;
++    float3 toPixel=world-vrCamera();
+     float grazing=max(abs(toPixel.z)*rsqrt(max(dot(toPixel,toPixel),1e-8)),.05);
+     float span=lateral/grazing*Resolution.z/OriginSide.w;
+     bool distant=span>1&&!nearStep&&carried<=0&&!noDepth;
+@@ -1163,7 +1237,7 @@ POOL_OUTPUT PoolPS(VertexOut input) POOL_TARGET {
+     rippleLight+=woundLight;
+ #endif
+     slope+=motionSlope*normalStrength;
+-    float3 normal=normalize(float3(-slope,1)),v=Camera.xyz-world;
++    float3 normal=normalize(float3(-slope,1)),v=vrCamera()-world;
+     float3 view=v*rsqrt(max(dot(v,v),1e-8));
+     float roughness=clamp(Surface.y+(1-body)*.02-bubble*.02,.07,.20);
+     float fresnel=.065+.935*pow(1-saturate(dot(normal,view)),5);
+@@ -1320,6 +1394,7 @@ float4 cubicTaps(Texture2D<float4> t,float2 uv) {
+         b.y*(a.x*t.SampleLevel(LinearClamp,float2(lo.x,hi.y),0)+b.x*t.SampleLevel(LinearClamp,hi,0));
+ }
+ GBufferOut PoolPS(VertexOut input) {
++    vrPixel(input.position.x);
+     uint2 pixel=uint2(input.position.xy); float z=SceneDepth.Load(int3(pixel,0));
+     if(z<=0||z>=1)discard;
+     float2 screenUV=input.position.xy/Resolution.xy; float3 world=worldAt(screenUV,z);
+@@ -1428,7 +1503,7 @@ GBufferOut PoolPS(VertexOut input) {
+     float contourRim=edgeRim(max(0,h-.000035)/max(length(gradient),.00001),pixelWidth)*darkFront*
+         smoothstep(.0005,.004,length(gradient))*smoothstep(.000015,.000065,h);
+     slope+=inwardDirection*contourRim*RimSlope*normalStrength;
+-    float3 normal=normalize(float3(-slope,1)),v=Camera.xyz-world;
++    float3 normal=normalize(float3(-slope,1)),v=vrCamera()-world;
+     float3 view=v*rsqrt(max(dot(v,v),1e-8));
+     float hcLive=max(max(h,deepFront),hiddenColour),hcColour=max(hcLive,clot*2);
+     float thickColour=max(smoothstep(darkDepth*.3,darkDepth*1.7,hcLive),smoothstep(.00008,.0014,clot*2));
+@@ -1458,18 +1533,20 @@ GBufferOut PoolPS(VertexOut input) {
+ }
+ #endif
+ 
+-struct BubbleVertex {float4 position:SV_Position;float2 disk:TEXCOORD0;float3 center:TEXCOORD1;float radius:TEXCOORD2;float age:TEXCOORD3;nointerpolation uint identity:TEXCOORD4;};
++struct BubbleVertex {float4 position:SV_Position;float2 disk:TEXCOORD0;float3 center:TEXCOORD1;float radius:TEXCOORD2;float age:TEXCOORD3;nointerpolation uint identity:TEXCOORD4;float cut:SV_ClipDistance0;};
+ BubbleVertex BubbleVS(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
+     static const float2 corners[6]={float2(-1,-1),float2(1,-1),float2(-1,1),float2(-1,1),float2(1,-1),float2(1,1)};
++    VrEye=int(instance&1);instance>>=1;
+     BubbleVertex o;float4 p=BubbleParticles.Load(int3(instance%16,instance/16,0));
+     float2 uv=p.xy/OriginSide.w+.5;
+     float floorZ=Ground.SampleLevel(LinearClamp,uv,0).r+OriginSide.z;
+     o.center=float3(p.xy+OriginSide.xy,floorZ);o.disk=corners[vertex]*2.85;o.radius=p.z;o.age=p.w;o.identity=instance;
+     float2 xy=o.center.xy+o.disk*p.z;
+     float z=Ground.SampleLevel(LinearClamp,(xy-OriginSide.xy)/OriginSide.w+.5,0).r+OriginSide.z;
+-    o.position=mul(float4(xy,z,1),WorldToClip);
++    o.position=vrToClip(float3(xy,z));
+     o.position.z=o.position.w*.5;
+-    if(p.z<=0||p.w<=0||(uint(Look.w)&1)==0)o.position=float4(2,2,1,1);
++    if(p.z<=0||p.w<=0||(uint(Look.w)&1)==0||(VrEye!=0&&!vrOn()))o.position=float4(2,2,1,1);
++    o.position=vrHalf(o.position,o.cut);
+     return o;
+ }
+ void foamCell(float2 samplePoint,float2 center,float radius,inout float best,inout float2 disk,inout float chosenRadius) {
+@@ -1529,6 +1606,7 @@ float froth(float2 p,float2 key,float inner,float outer,float pixelUnits,out flo
+ }
+ #endif
+ POOL_OUTPUT BubblePS(BubbleVertex input) POOL_TARGET {
++    vrPixel(input.position.x);
+     float2 cellDisk;float cellRadius;
+     bool dome3d=input.identity<3;
+ #ifdef GBUFFER
+@@ -1559,7 +1637,7 @@ POOL_OUTPUT BubblePS(BubbleVertex input) POOL_TARGET {
+ #ifndef GBUFFER
+     if(edge*resolved<.001)discard;
+ #endif
+-    float3 view=normalize(Camera.xyz-world);
++    float3 view=normalize(vrCamera()-world);
+     float3 dome=normalize(float3(cellDisk*.8,sqrt(max(.04,1-r*r))));
+ #ifdef GBUFFER
+     float fade=smoothstep(0,.3,input.age)*wet;

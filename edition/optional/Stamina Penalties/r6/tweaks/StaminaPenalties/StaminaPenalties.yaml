@@ -1,0 +1,8 @@
+StaminaPenalties.enabled: true
+StaminaPenalties.blockSprint: true
+StaminaPenalties.jumpCut: 0.7
+StaminaPenalties.speedCut: 0.5
+StaminaPenalties.recoverAt: 25.0
+StaminaPenalties.wallRunDrain: true
+StaminaPenalties.wallRunDrainRate: 20.0
+StaminaPenalties.noWeaponStamina: true

@@ -1,0 +1,618 @@
+diff --git a/original/r6/scripts/Ping/Menus/Popout.reds b/changed/r6/scripts/Ping/Menus/Popout.reds
+index 0a4ac2a..45454cb 100644
+--- a/original/r6/scripts/Ping/Menus/Popout.reds
++++ b/changed/r6/scripts/Ping/Menus/Popout.reds
+@@ -1,5 +1,3 @@
+-// Popout: swaps the open Settings or Mod Settings page for a panel over the running game
+-// Same rows, but the game keeps drawing behind it. It's a blocking popup, so the player still can't move
+ module Ping.ModSettings
+ import Ping.*
+ import Ping.Settings.*
+@@ -17,7 +15,6 @@ public class PingPopoutPage {
+     public let modSettings: Bool;
+     public let modName: CName;
+     public let liveDrag: Bool;
+-    // What the pause menu gets sent to come back to this page
+     public let menuEvent: CName;
+     public let sections: array<ref<PingPopoutSection>>;
+ 
+@@ -28,7 +25,6 @@ public class PingPopoutPage {
+         ArrayPush(this.sections, section);
+     }
+ 
+-    // Pages get rebuilt on every open, so it's the title that says which one
+     public func Same(other: ref<PingPopoutPage>) -> Bool {
+         return IsDefined(other) && Equals(this.modSettings, other.modSettings) && Equals(this.title, other.title);
+     }
+@@ -47,6 +43,8 @@ public class PingPopout extends ScriptableService {
+     private let m_settingsLast: Bool;
+     private let m_scrollPage: ref<PingPopoutPage>;
+     private let m_scroll: Float;
++    public let m_vrSameLogged: Bool;
++    public let m_vrChainLogged: Bool;
+ 
+     public static func Get() -> ref<PingPopout> {
+         return GameInstance.GetScriptableServiceContainer().GetService(n"Ping.ModSettings.PingPopout") as PingPopout;
+@@ -61,7 +59,6 @@ public class PingPopout extends ScriptableService {
+         this.m_scroll = position;
+     }
+ 
+-    // IK_None turns it off
+     public func SetKey(key: EInputKey) -> Void {
+         if Equals(key, this.m_key) {
+             return;
+@@ -80,7 +77,6 @@ public class PingPopout extends ScriptableService {
+         }
+     }
+ 
+-    // Either menu might get built first and hide its Live button
+     public func SetPauseMenu(open: Bool) -> Void {
+         this.m_pauseMenu = open;
+         let service = PingModSettingsService.Get();
+@@ -126,7 +122,6 @@ public class PingPopout extends ScriptableService {
+         }
+     }
+ 
+-    // Same press and release split as the Mod Settings hotkey, so binding this key doesn't pop anything
+     protected cb func OnKey(evt: ref<KeyInputEvent>) -> Void {
+         if Equals(evt.GetAction(), EInputAction.IACT_Press) {
+             this.m_pressed = !evt.IsAltDown() && !this.IsBusy();
+@@ -145,7 +140,6 @@ public class PingPopout extends ScriptableService {
+         }
+     }
+ 
+-    // A Settings tab popped out since the last mod pick beats the mod Mod Settings would reopen on
+     private func OpenLast() -> Void {
+         let service = PingModSettingsService.Get();
+         let inGame = IsDefined(service) ? service.GetInGameMenu() : null;
+@@ -192,7 +186,6 @@ public class PingPopout extends ScriptableService {
+         return null;
+     }
+ 
+-    // Only from the pause menu, since pre-game has no game to show
+     public func CanPopOut() -> Bool {
+         let service = PingModSettingsService.Get();
+         let inGame = IsDefined(service) ? service.GetInGameMenu() : null;
+@@ -226,13 +219,11 @@ public class PingPopout extends ScriptableService {
+         this.m_page = page;
+         this.m_settingsLast = !page.modSettings;
+         service.GetInGameMenu().PingSpawnMenuEvent(n"OnClosePauseMenu");
+-        // The HUD's popup manager only takes it once the menu is gone and the game ticks again
+         GameInstance.GetDelaySystem(GetGameInstance()).DelayCallbackNextFrame(PingPopoutOpen.Create(this));
+     }
+ 
+     public static func SettingsPage(category: SettingsCategory) -> ref<PingPopoutPage> {
+         let config = PingModSettingsService.Get().GetConfig();
+-        // Plenty of the other tabs break in the panel
+         if !config.settingsPopout || (!config.allSettingsTabs && NotEquals(category.groupPath, n"/graphics")) {
+             return null;
+         }
+@@ -246,7 +237,6 @@ public class PingPopout extends ScriptableService {
+             page.Add(sub.label, sub.options);
+             count += ArraySize(sub.options);
+         }
+-        // Native Settings' tabs only bring headers, its rows come from Lua
+         return count > 0 ? page : null;
+     }
+ 
+@@ -255,7 +245,6 @@ public class PingPopout extends ScriptableService {
+         page.title = DisplayText(mod);
+         page.modSettings = true;
+         page.modName = mod;
+-        // Ping's own sliders resize the panel, so they wait for the release like the menu's do
+         page.liveDrag = NotEquals(mod, n"Ping");
+         page.menuEvent = n"OnSwitchToModSettings";
+         page.Add(n"None", ModSettings.GetVars(mod, n"None"));
+@@ -265,7 +254,6 @@ public class PingPopout extends ScriptableService {
+         return page;
+     }
+ 
+-    // So going back lands here. Last mod is the lowercased label, same as LoadNames
+     public func SetPage(page: ref<PingPopoutPage>) -> Void {
+         this.m_page = page;
+         this.m_settingsLast = !page.modSettings;
+@@ -286,7 +274,6 @@ public class PingPopout extends ScriptableService {
+         this.m_panel.Open(inGame);
+     }
+ 
+-    // reopen: the pause menu event to bring a menu back with, None for straight back to gameplay
+     public func Close(reopen: CName) -> Void {
+         if IsDefined(this.m_panel) {
+             this.m_reopen = reopen;
+@@ -294,7 +281,6 @@ public class PingPopout extends ScriptableService {
+         }
+     }
+ 
+-    // Esc lands here too. Reopening waits for the popup to let go of input, or the menu opens under it and ignores clicks
+     public func OnPanelClosed() -> Void {
+         this.m_panel = null;
+         if IsNameValid(this.m_reopen) {
+@@ -314,7 +300,6 @@ public class PingPopout extends ScriptableService {
+         }
+     }
+ 
+-    // Mod Settings coming back from the panel reopens on the same mod, whatever Reopen Last Mod says
+     public func TakeReopenMod() -> Bool {
+         let reopen = this.m_reopenModAt > 0.0 && PingRealTime() - this.m_reopenModAt < 3.0;
+         this.m_reopenModAt = 0.0;
+@@ -327,7 +312,6 @@ public class PingPopoutOpen extends DelayCallback {
+     private let m_popout: wref<PingPopout>;
+     private let m_reopen: Bool;
+ 
+-    // reopen: back to the menu, rather than on to the panel
+     public static func Create(popout: ref<PingPopout>, opt reopen: Bool) -> ref<PingPopoutOpen> {
+         let self = new PingPopoutOpen();
+         self.m_popout = popout;
+@@ -382,6 +366,12 @@ public class PingPopoutPanel extends InGamePopup {
+     private let m_styleSpacing: Int32;
+     private let m_styleOpacity: Float;
+     private let m_tracking: Bool;
++    private let m_vrSquare: wref<inkCanvas>;
++    private let m_vrWait: ref<inkAnimProxy>;
++    private let m_vrLooks: Int32;
++    private let m_vrEnded: Bool;
++    private let m_vrHeight: Float;
++    private let m_vrTop: Float;
+ 
+     public static func Create(page: ref<PingPopoutPage>) -> ref<PingPopoutPanel> {
+         let self = new PingPopoutPanel();
+@@ -393,13 +383,11 @@ public class PingPopoutPanel extends InGamePopup {
+         return true;
+     }
+ 
+-    // No slow motion and no blur: the live game is the point
+     protected func SetTimeDilation() {}
+     protected func ResetTimeDilation() {}
+     protected func SetBackgroundBlur() {}
+     protected func ResetBackgroundBlur() {}
+ 
+-    // Only the context, which is what keeps the player still. The modal visual state blurs the game
+     protected func SetUIContext() {
+         GameInstance.GetUISystem(this.GetGame()).PushGameContext(UIGameContext.ModalPopup);
+     }
+@@ -408,7 +396,6 @@ public class PingPopoutPanel extends InGamePopup {
+         GameInstance.GetUISystem(this.GetGame()).PopGameContext(UIGameContext.ModalPopup);
+     }
+ 
+-    // Not InGamePopup's: that's a vignette and a centred box. Sizes are the menus' 4K units, so the rows fit as they do there
+     protected cb func OnCreate() {
+         let panel = new inkCanvas();
+         panel.SetName(n"panel");
+@@ -461,7 +448,6 @@ public class PingPopoutPanel extends InGamePopup {
+         buttons.Reparent(header);
+ 
+         let cog = PingMenuButton.Cog();
+-        // Takes Defaults' height, whatever its font comes out at
+         cog.GetRootWidget().SetVAlign(inkEVerticalAlign.Fill);
+         cog.GetRootWidget().SetMargin(inkMargin(0.0, 0.0, 20.0, 0.0));
+         cog.RegisterToCallback(n"OnBtnClick", this, n"OnCogClick");
+@@ -471,7 +457,6 @@ public class PingPopoutPanel extends InGamePopup {
+         defaults.RegisterToCallback(n"OnBtnClick", this, n"OnDefaultsClick");
+         defaults.Reparent(buttons);
+ 
+-        // The menus' own scroll controller, set up as theirs is, so the wheel works the same
+         let scrollHost = new inkCanvas();
+         scrollHost.SetName(n"scrollHost");
+         scrollHost.SetSizeRule(inkESizeRule.Stretch);
+@@ -488,7 +473,6 @@ public class PingPopoutPanel extends InGamePopup {
+         scroll.Reparent(scrollHost);
+         scroll.RegisterToCallback(n"OnScrollChanged", this, n"OnScrolled");
+ 
+-        // In the column's right margin, clear of the rows
+         let track = new inkCanvas();
+         track.SetName(n"track");
+         track.SetAnchor(inkEAnchor.RightFillVerticaly);
+@@ -539,7 +523,6 @@ public class PingPopoutPanel extends InGamePopup {
+         list.SetHAlign(inkEHorizontalAlign.Fill);
+         list.Reparent(scroll);
+ 
+-        // Its own box under the list, so a long description can't push the rows around
+         let descriptionBox = new inkCanvas();
+         descriptionBox.SetName(n"descriptionBox");
+         descriptionBox.SetAnchor(inkEAnchor.BottomFillHorizontaly);
+@@ -583,12 +566,12 @@ public class PingPopoutPanel extends InGamePopup {
+     protected cb func OnInitialize() {
+         super.OnInitialize();
+         this.EnterPage(this.m_page);
++        this.VRPatchStart();   // [VR patch PNG-01] the one added call here: see VRPatchStart
+     }
+ 
+     private func EnterPage(page: ref<PingPopoutPage>) -> Void {
+         this.m_page = page;
+         if page.modSettings {
+-            // Mod Settings' row and header wraps only show mod labels while it thinks its menu is up
+             ModSettings.GetInstance().isActive = true;
+         }
+         this.Rebuild();
+@@ -630,7 +613,6 @@ public class PingPopoutPanel extends InGamePopup {
+         }
+     }
+ 
+-    // Range rows keep their own copy of the value, so new rows beat refreshing the old ones
+     private func Rebuild() -> Void {
+         this.m_list.RemoveAllChildren();
+         ArrayClear(this.m_rows);
+@@ -675,8 +657,10 @@ public class PingPopoutPanel extends InGamePopup {
+         this.Rebuild();
+     }
+ 
+-    // The screen in the menus' 4K units: the UI scales to whichever side fits, and the root canvas runs past the bottom
+     private func VisibleHeight() -> Float {
++        if this.m_vrHeight > 0.0 {
++            return this.m_vrHeight;
++        }
+         let size = ScreenHelper.GetScreenSize(this.GetGame());
+         if size.X <= 0.0 || size.Y <= 0.0 {
+             return 2160.0;
+@@ -684,8 +668,202 @@ public class PingPopoutPanel extends InGamePopup {
+         return size.Y / MinF(size.X / 3840.0, size.Y / 2160.0);
+     }
+ 
+-    // Sliders and key rows give up width to the longest label, down to a floor, before any label gets cut.
+-    // Toggles keep the menus' 900 but only draw the right end of it, so their labels can run up to the ON text
++
++    private func VRPatchStart() -> Void {
++        let root = this.GetRootCompoundWidget();
++        if this.m_vrEnded || IsDefined(this.m_vrSquare) || !IsDefined(root) || !IsDefined(this.m_panel) {
++            return;
++        }
++        let square = new inkCanvas();
++        square.SetName(n"PingVRPatchProbe");
++        square.SetAnchor(inkEAnchor.TopLeft);
++        square.SetAnchorPoint(Vector2(0.0, 0.0));
++        square.SetSize(1000.0, 1000.0);
++        square.SetInteractive(false);
++        square.Reparent(root);
++        this.m_vrSquare = square;
++        this.m_vrWait = PingBar.NextFrame(root, this, n"OnVRPatchLook");
++    }
++
++    protected cb func OnVRPatchLook(anim: ref<inkAnimProxy>) -> Bool {
++        this.m_vrWait = null;
++        let root = this.GetRootCompoundWidget();
++        if this.m_vrEnded || !IsDefined(root) || !IsDefined(this.m_panel) || !IsDefined(this.m_vrSquare) {
++            return true;
++        }
++        this.m_vrLooks += 1;
++        let window: wref<inkWidget>;
++        let under: wref<inkWidget>;
++        let at: wref<inkWidget> = root;
++        let steps = 0;
++        while IsDefined(at) && !IsDefined(window) && steps < 32 {
++            if at.IsA(n"inkVirtualWindow") {
++                window = at;
++            } else {
++                under = at;
++                at = at.GetParentWidget();
++            }
++            steps += 1;
++        }
++        let pp: RectF = GetScreenPosition(this.m_vrSquare);
++        let pw = pp.Right - pp.Left;
++        let ph = pp.Bottom - pp.Top;
++        let ap: RectF;
++        let bp: RectF;
++        let ws: Vector2;
++        let taken = "nothing: no window above the popup's root";
++        if IsDefined(window) {
++            ap = GetScreenPosition(window);
++            ws = window.GetSize();
++            taken = "neither";
++            if IsDefined(under) {
++                bp = GetScreenPosition(under);
++            }
++        }
++        let wp: RectF;
++        let found = false;
++        if this.VRPatchIsWindow(ap, ws, pw, ph) {
++            wp = ap;
++            found = true;
++            taken = "the window";
++        } else {
++            if this.VRPatchIsWindow(bp, ws, pw, ph) {
++                wp = bp;
++                found = true;
++                taken = "the layer's root widget";
++            }
++        }
++        if !found {
++            if this.m_vrLooks < 100 {
++                this.m_vrWait = PingBar.NextFrame(root, this, n"OnVRPatchLook");
++                return true;
++            }
++            this.VRPatchEnd(root, "PNG-01 nothing measured, the mod's own height stays: "
++                + this.VRPatchSeen(pp, ap, bp, ws, taken));
++            return true;
++        }
++        let wh = wp.Bottom - wp.Top;
++        let uy = 1000.0 / ph;
++        let got = wh * uy;
++        let top = (pp.Top - wp.Top) * uy;
++        let left = (pp.Left - wp.Left) * 1000.0 / pw;
++        let own = this.VisibleHeight();
++        let margin = Cast<Float>(this.m_styleMargin);
++        let numbers = "the window is " + FloatToStringPrec(got, 1) + " units high (" + FloatToStringPrec(wh, 1)
++            + " px at " + FloatToStringPrec(uy, 4) + " units a pixel), the mod's own number is "
++            + FloatToStringPrec(own, 1) + " from the Resolution setting " + ScreenHelper.GetResolution(this.GetGame())
++            + "; the popup's root begins " + FloatToStringPrec(top, 1) + " units below the window's top and "
++            + FloatToStringPrec(left, 1) + " right of its left side (the second is only read); Margin setting "
++            + FloatToStringPrec(margin, 0) + "; " + this.VRPatchSeen(pp, ap, bp, ws, taken);
++        if got < 600.0 || AbsF(top) > got {
++            this.VRPatchEnd(root, "PNG-01 the measured numbers cannot be right, the mod's own height stays: " + numbers);
++            return true;
++        }
++        let newHeight = AbsF(got - own) > 0.01 * own;
++        let newTop = AbsF(top) > 0.01 * got;
++        if !newHeight && !newTop {
++            let popout = PingPopout.Get();
++            if IsDefined(popout) && !popout.m_vrSameLogged {
++                popout.m_vrSameLogged = true;
++                this.VRPatchEnd(root, "PNG-01 measured, nothing to change (both within 1%): " + numbers);
++            } else {
++                this.VRPatchEnd(root, "");
++            }
++            return true;
++        }
++        if newHeight {
++            this.m_vrHeight = got;
++        }
++        if newTop {
++            this.m_vrTop = top;
++        }
++        this.VRPatchEnd(root, "PNG-01 panel fitted to its window: panel height "
++            + FloatToStringPrec(MaxF(own - 2.0 * margin, 600.0), 1) + " -> "
++            + FloatToStringPrec(MaxF(this.VisibleHeight() - 2.0 * margin, 600.0), 1) + " units, top margin "
++            + FloatToStringPrec(margin, 1) + " -> " + FloatToStringPrec(margin - this.m_vrTop, 1) + "; " + numbers);
++        if this.m_mouseDown {
++            this.m_styleDirty = true;
++        } else {
++            this.ApplyStyle();
++        }
++        return true;
++    }
++
++    private func VRPatchPlace(margin: Float) -> Void {
++        if this.m_vrTop != 0.0 && IsDefined(this.m_panel) {
++            this.m_panel.SetMargin(inkMargin(margin, margin - this.m_vrTop, 0.0, 0.0));
++        }
++    }
++
++    private func VRPatchEnd(root: wref<inkCompoundWidget>, text: String) -> Void {
++        this.m_vrEnded = true;
++        if IsDefined(root) && IsDefined(this.m_vrSquare) {
++            root.RemoveChild(this.m_vrSquare);
++        }
++        this.m_vrSquare = null;
++        if !PingVRDebugOn() {
++            return;
++        }
++        if StrLen(text) == 0 {
++            return;
++        }
++        ModLog(n"PingVRPatch", text);
++        let popout = PingPopout.Get();
++        if !IsDefined(popout) || popout.m_vrChainLogged {
++            return;
++        }
++        popout.m_vrChainLogged = true;
++        let chain = "";
++        let at: wref<inkWidget> = root;
++        let steps = 0;
++        while IsDefined(at) && steps < 12 {
++            if steps > 0 {
++                chain = chain + " | ";
++            }
++            chain = chain + this.VRPatchDescribe(at);
++            if at.IsA(n"inkVirtualWindow") {
++                at = null;
++            } else {
++                at = at.GetParentWidget();
++            }
++            steps += 1;
++        }
++        ModLog(n"PingVRPatch", "PNG-01 the widgets from the popup's root up to its window (name [class] rectangle on "
++            + "screen in px, size, scale, translation): " + chain);
++    }
++
++    private func VRPatchIsWindow(c: RectF, ws: Vector2, pw: Float, ph: Float) -> Bool {
++        let cw = c.Right - c.Left;
++        let ch = c.Bottom - c.Top;
++        if cw < 10.0 || ch < 10.0 || ws.X < 10.0 || ws.Y < 10.0 || pw < 1.0 || ph < 1.0 {
++            return false;
++        }
++        return AbsF(pw * ch * ws.X - ph * cw * ws.Y) <= 0.01 * ph * cw * ws.Y;
++    }
++
++    private func VRPatchRect(r: RectF) -> String {
++        return FloatToStringPrec(r.Left, 1) + ", " + FloatToStringPrec(r.Top, 1) + " to "
++            + FloatToStringPrec(r.Right, 1) + ", " + FloatToStringPrec(r.Bottom, 1);
++    }
++
++    private func VRPatchSeen(pp: RectF, ap: RectF, bp: RectF, ws: Vector2, taken: String) -> String {
++        return "measured with GetScreenPosition: the 1000-unit square in the popup's root " + this.VRPatchRect(pp)
++            + " px, the window " + this.VRPatchRect(ap) + " px, the layer's root widget " + this.VRPatchRect(bp)
++            + " px; the window's own size " + FloatToStringPrec(ws.X, 1) + " x " + FloatToStringPrec(ws.Y, 1)
++            + "; taken for the window: " + taken + "; look " + IntToString(this.m_vrLooks);
++    }
++
++    private func VRPatchDescribe(w: wref<inkWidget>) -> String {
++        let size: Vector2 = w.GetSize();
++        let scale: Vector2 = w.GetScale();
++        let move: Vector2 = w.GetTranslation();
++        return NameToString(w.GetName()) + " [" + NameToString(w.GetClassName()) + "] "
++            + this.VRPatchRect(GetScreenPosition(w)) + ", size " + FloatToStringPrec(size.X, 1) + " x "
++            + FloatToStringPrec(size.Y, 1) + ", scale " + FloatToStringPrec(scale.X, 4) + " x "
++            + FloatToStringPrec(scale.Y, 4) + ", translation " + FloatToStringPrec(move.X, 1) + ", "
++            + FloatToStringPrec(move.Y, 1);
++    }
++
+     private func ApplyStyle() -> Void {
+         this.m_styleDirty = false;
+         let config = PingModSettingsService.Get().GetConfig();
+@@ -697,6 +875,7 @@ public class PingPopoutPanel extends InGamePopup {
+         let margin = Cast<Float>(config.panelMargin);
+         this.m_panel.SetMargin(inkMargin(margin, margin, 0.0, 0.0));
+         this.m_panel.SetSize(width, MaxF(this.VisibleHeight() - 2.0 * margin, 600.0));
++        this.VRPatchPlace(margin);   // [VR patch PNG-01] the one added call here: see VRPatchPlace
+         this.m_bg.SetOpacity(config.panelOpacity);
+         this.m_descriptionBg.SetOpacity(config.panelOpacity);
+         this.m_description.SetWrappingAtPosition(width - 120.0);
+@@ -725,7 +904,6 @@ public class PingPopoutPanel extends InGamePopup {
+                     root.GetWidget(n"layout/labels").SetWidth(MaxF(room - 900.0, 0.0));
+                     entry.labelRoom = room - 510.0;
+                 } else {
+-                    // String lists sit in a fixed 1800 row, and the slack shoves their control off the edge
+                     root.GetWidget(n"layout").SetWidth(room);
+                     root.GetWidget(n"layout/labels").SetWidth(room - control);
+                     root.GetWidget(n"layout/container").SetWidth(control);
+@@ -748,7 +926,6 @@ public class PingPopoutPanel extends InGamePopup {
+         this.m_measure = PingBar.NextFrame(this.GetRootWidget(), this, n"OnMeasure");
+     }
+ 
+-    // Reads 0 until the text has been laid out, which can take a few frames
+     protected cb func OnMeasure(anim: ref<inkAnimProxy>) -> Bool {
+         let pending = false;
+         for entry in this.m_rows {
+@@ -766,7 +943,6 @@ public class PingPopoutPanel extends InGamePopup {
+         this.m_measureTries = 0;
+         this.m_measured = true;
+         this.ApplyStyle();
+-        // A frame for the restyled rows to lay out, or the position clamps to the short list
+         if !this.m_tracking {
+             this.m_measure = PingBar.NextFrame(this.GetRootWidget(), this, n"OnRestoreScroll");
+         }
+@@ -777,7 +953,6 @@ public class PingPopoutPanel extends InGamePopup {
+         this.m_tracking = true;
+     }
+ 
+-    // Not while rebuilding, or the emptied list saves the top over the real spot
+     protected cb func OnScrolled(value: Vector2) -> Bool {
+         if this.m_tracking {
+             this.m_scroller.UpdateScrollPositionFromScrollArea();
+@@ -785,7 +960,6 @@ public class PingPopoutPanel extends InGamePopup {
+         }
+     }
+ 
+-    // Cut by hand: the label's overflow policy never takes. A row's Refresh puts the full text back, so this runs after those too
+     private func FitLabel(entry: ref<PingPopoutRow>) -> Void {
+         let label = PingPopoutPanel.Label(entry.controller);
+         if !this.m_measured || !IsDefined(label) {
+@@ -803,7 +977,6 @@ public class PingPopoutPanel extends InGamePopup {
+         }
+     }
+ 
+-    // Held for the mouse, so a slider resizing the panel waits for the drag to end
+     public func OnConfigChanged() -> Void {
+         let config = PingModSettingsService.Get().GetConfig();
+         if config.panelWidth == this.m_styleWidth && config.panelMargin == this.m_styleMargin
+@@ -830,13 +1003,11 @@ public class PingPopoutPanel extends InGamePopup {
+                 this.ApplyStyle();
+             }
+         }
+-        // Game settings changed here never reach a var listener, so any release applies
+         if !this.m_page.modSettings {
+             this.ApplyLater();
+         }
+     }
+ 
+-    // Mirrors the menus' own PopulateOptions
+     private func AddRow(library: ResRef, option: ref<ConfigVar>) -> Void {
+         if !IsDefined(option) || !option.IsVisible() {
+             return;
+@@ -850,9 +1021,7 @@ public class PingPopoutPanel extends InGamePopup {
+             return;
+         }
+         row.Setup(option, false);
+-        // Key binding rows don't refresh on Setup here, and would keep the template's "testtest" label and "Test" key
+         row.Refresh();
+-        // A wrapped label measures as one line and spills into the next row. Keep it on one and FitLabel can cut it
+         let label = row.GetPingLabel();
+         if IsDefined(label) {
+             label.SetWrappingAtPosition(10000.0);
+@@ -892,7 +1061,6 @@ public class PingPopoutPanel extends InGamePopup {
+             case ConfigVarType.Float:
+                 return n"settingsSelectorFloat";
+             case ConfigVarType.Name:
+-                // Vanilla only shows these on the key bindings page
+                 if this.m_page.modSettings || Equals(option.GetGroup().GetParentPath(), n"/key_bindings") {
+                     return n"settingsSelectorKeyBinding";
+                 }
+@@ -904,7 +1072,6 @@ public class PingPopoutPanel extends InGamePopup {
+             case ConfigVarType.StringList:
+                 return n"settingsSelectorStringList";
+             case ConfigVarType.NameList:
+-                // The voice-over list wants the menu's download buttons
+                 if Equals(option.GetName(), n"VoiceOver") {
+                     return n"None";
+                 }
+@@ -920,7 +1087,6 @@ public class PingPopoutPanel extends InGamePopup {
+         this.HideHud();
+     }
+ 
+-    // The popup lives in the HUD layer too, so everything else in it goes
+     private func HideHud() -> Void {
+         let popups = this.GetGameController();
+         let layer = GameInstance.GetInkSystem().GetLayer(n"inkHUDLayer");
+@@ -970,7 +1136,6 @@ public class PingPopoutPanel extends InGamePopup {
+         return false;
+     }
+ 
+-    // Arrives under Mod Settings' listener lock, so accepting waits a frame
+     public cb func OnModVariableChangeRequested(groupPath: CName, varName: CName) {
+         this.RefreshRow(groupPath, varName);
+         this.ApplyLater();
+@@ -991,7 +1156,6 @@ public class PingPopoutPanel extends InGamePopup {
+         this.FitLabel(entry);
+     }
+ 
+-    // Spaced out mid-drag: every apply writes settings to disk, and Mod Settings' wakes every mod listening
+     private func ApplyLater() -> Void {
+         if this.m_applying {
+             return;
+@@ -1011,7 +1175,6 @@ public class PingPopoutPanel extends InGamePopup {
+         }
+     }
+ 
+-    // The rows only set their var once the handle is let go
+     protected cb func OnRowSliderChanged(slider: wref<inkSliderController>, progress: Float, value: Float) -> Bool {
+         if !this.m_mouseDown {
+             return false;
+@@ -1077,9 +1240,7 @@ public class PingPopoutPanel extends InGamePopup {
+         if this.m_page.modSettings {
+             ModSettings.AcceptChanges();
+         } else {
+-            // Since 2.5 graphics only change once saved, confirming isn't enough
+             PingApplyUserSettings(this.GetGameController().GetSystemRequestsHandler(), true, true);
+-            // Nothing else refreshes game rows here. Not mid-drag, the slider keeps its own value till then
+             if !this.m_mouseDown {
+                 for entry in this.m_rows {
+                     if IsDefined(entry.controller) {
+@@ -1090,8 +1251,6 @@ public class PingPopoutPanel extends InGamePopup {
+         }
+     }
+ 
+-    // The toggle's click area is sized for the menus' wider label column
+-    // A release that didn't flip it missed, so flip it here
+     protected cb func OnTogglePress(evt: ref<inkPointerEvent>) -> Bool {
+         let row = evt.GetCurrentTarget().GetController() as SettingsSelectorController;
+         this.m_pressValue = IsDefined(row) && PingPopoutPanel.BoolValue(row.GetVar());
+@@ -1170,3 +1329,19 @@ public final func PingUpdateLive() -> Void {
+     }
+     this.m_pingLive.GetRootWidget().SetVisible(popout.CanShowLive() && IsDefined(PingPopout.SettingsPage(this.PingCategory())));
+ }
++
++public func PingVRDebugOn() -> Bool {
++  let slot: ref<ReflectionStaticFunc> = Reflection.GetGlobalFunction(n"GetVRSharedSlot");
++  let args: array<Variant>;
++  let ok: Bool;
++  let value: Variant;
++  if !IsDefined(slot) {
++    return false;
++  }
++  ArrayPush(args, ToVariant(156));
++  value = slot.Call(args, ok);
++  if !ok {
++    return false;
++  }
++  return FromVariant<Float>(value) > 0.5;
++}

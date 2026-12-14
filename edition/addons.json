@@ -1,0 +1,182 @@
+{
+  "DigitalVixen Core - VR Patch": {
+    "files": [
+      "r6/scripts/DigitalVixenVRPatch/DigitalVixenVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Neuralware - Chipware Expansion - VR Patch": {
+    "files": [
+      "r6/scripts/NeuralwareVRPatch/NeuralwareVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Enhanced Kerenzikov - VR Patch": {
+    "files": [
+      "r6/scripts/EnhancedKerenzikovVRPatch/EnhancedKerenzikovVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Takedowns - VR Patch": {
+    "files": [
+      "r6/scripts/TakedownsVRPatch/TakedownsVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Trauma Team International - Premium Coverage - VR Patch": {
+    "files": [
+      "r6/scripts/TraumaTeamVRPatch/TraumaTeamVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Preem Weaponsmith 2.0 - VR Patch": {
+    "files": [
+      "r6/scripts/PreemWeaponsmithVRPatch/PreemWeaponsmithVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Tutorial Popups - VR Patch": {
+    "files": [
+      "r6/scripts/TutorialVRPatch/TutorialVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Drug Dealer - VR Patch": {
+    "files": [
+      "r6/scripts/DrugDealerVRPatch/DrugDealerVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Cyberware EX VR Patch": {
+    "files": [
+      "r6/scripts/CyberwareExVRPatch/CyberwareExVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "CyberFall Wallrunning Mod Menu": {
+    "files": [
+      "bin/x64/plugins/cyber_engine_tweaks/mods/CyberfallMenu/init.lua",
+      "r6/scripts/CyberfallMenu/CyberfallMenu.reds",
+      "r6/tweaks/CyberfallMenu/CyberfallMenu.yaml"
+    ],
+    "patches": []
+  },
+  "1st Night City Bank - VR Patch": {
+    "files": [
+      "r6/scripts/NightCityBankVRPatch/NightCityBankVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Radial Menu Upgrade for Idle-Computer-TV Anywhere mods - VR Patch": {
+    "files": [
+      "r6/scripts/AnywhereVRPatch/AnywhereVRPatch.reds"
+    ],
+    "patches": []
+  },
+  "Computer Anywhere - VR Patch": {
+    "files": [
+      "r6/scripts/ComputerAnywhereVRPatch/ComputerAnywhereVRPatch.reds",
+      "r6/scripts/ComputerAnywhereVRPatch/ComputerAnywhereVRPatchOpen.reds"
+    ],
+    "patches": []
+  },
+  "Virtual Atelier - VR Patch": {
+    "files": [],
+    "patches": [
+      {
+        "source": "Virtual Atelier",
+        "path": "r6/scripts/virtual-atelier-full/core/systems/VirtualAtelierPreviewManager.reds",
+        "before": "F8F807A0200DE538494FF41FACFF76BA9BB03B61B1187E0794A785C08F6D7519",
+        "after": "DE9FB255EA068E4E44B3993602E734B6D23D266CAAD4DD4120717C1694F81F3C",
+        "diff": "patches/Virtual Atelier - VR Patch/VirtualAtelierPreviewManager.reds.patch"
+      }
+    ]
+  },
+  "Redscript Configuration Framework - VR Patch": {
+    "files": [],
+    "patches": [
+      {
+        "source": "Redscript Configuration Framework",
+        "path": "r6/scripts/RedscriptConfigFramework/DVRCF_HubPopup.reds",
+        "before": "B5E586A744ECBCEA07C3907954B8DFBA1DDFF548AC0CC286A410B17A0AAB399D",
+        "after": "6E0445206E83497FF0E468F97071B67DF15417A94B9AE19BC3A082EC9371D531",
+        "diff": "patches/Redscript Configuration Framework - VR Patch/DVRCF_HubPopup.reds.patch"
+      }
+    ]
+  },
+  "Ping (Live Settings - Menu Search) - VR Patch": {
+    "files": [],
+    "patches": [
+      {
+        "source": "Ping (Live Settings - Menu Search)",
+        "path": "r6/scripts/Ping/Menus/Popout.reds",
+        "before": "419ABD7F9F1260E8A635241ED5DCA78E5FDFE4B8DB6057D08CE75AE7A625BC2C",
+        "after": "8F6A4011494DCC644965853FECDBC0B6620DFF99A367244DE882ABB7536AED72",
+        "diff": "patches/Ping (Live Settings - Menu Search) - VR Patch/Popout.reds.patch"
+      }
+    ]
+  },
+  "Sanguine - A Blood Pool Simulation VR Patch": {
+    "files": [],
+    "patches": [
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/CazanuBloodPools.dll",
+        "before": "A2B0054BD33356CCFDA2AC7620953AAA8F6A9B02385F6386FA11BA235081DC89",
+        "after": "61C173B51B7675537EF344B0F61AED256495C88034845AA31A0D9726675B6767",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/CazanuBloodPools.dll.patch"
+      },
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/shaders/compiled.bin",
+        "before": "C4EF934B4C82DD9E3AA2EA71FD295DF9C5969065138B0143AF442045DD192882",
+        "after": "36074A7FC155C4E00F6230CC8025C5FA8B2EBFFBD6851EA485F4909453163FCE",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/compiled.bin.patch"
+      },
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/shaders/composite.hlsl",
+        "before": "AC9E517E427FB90A58782CA81223409B906821907B21CA1C5210E4C9C1185E2C",
+        "after": "3C09317234A8A7FCC0586367A6E66015BB44264078FECBC09614E6AC6A478FBD",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/composite.hlsl.patch"
+      },
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/shaders/soil.hlsl",
+        "before": "B2B717489F709ABC7B9D80F841A503D4C51DB48458751331D17921A7A7C37B0B",
+        "after": "A930E8398741351F42E21BDEF544886DEA60DA9285FE731779CE01ADE33F8ACE",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/soil.hlsl.patch"
+      },
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/shaders/stream.hlsl",
+        "before": "4F84CFEDB71589BE1BF0559BE72E9E695C789209FA833BE9144AE0E96D802F99",
+        "after": "FC6FD065882D70C3F618AD8F16BFCCC2B9B29607032250C3951E8025DA9ECB21",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/stream.hlsl.patch"
+      },
+      {
+        "source": "Sanguine-A Blood Pool Simulation",
+        "path": "red4ext/plugins/CazanuBloodPools/shaders/water.hlsl",
+        "before": "2EEC856437F86B91F6CF0C5116BEC489553AC15F27181E20E3F0FAFA52BECBD1",
+        "after": "60866F17CD115CE2D55307AFE3EA9ACFC6D80B667FD8D4F898D3FC73C9C59FE4",
+        "diff": "patches/Sanguine - A Blood Pool Simulation VR Patch/water.hlsl.patch"
+      }
+    ]
+  },
+  "Stamina Penalties": {
+    "files": [
+      "bin/x64/plugins/cyber_engine_tweaks/mods/StaminaPenalties/init.lua",
+      "r6/scripts/StaminaPenalties/StaminaPenalties.reds",
+      "r6/tweaks/StaminaPenalties/StaminaPenalties.yaml"
+    ],
+    "patches": [
+      {
+        "source": "Reflex Engine - Movement Systems Enhanced",
+        "path": "bin/x64/plugins/cyber_engine_tweaks/mods/ReflexEngine/UI/ui.lua",
+        "before": "A51A00E1926F16AF0FB6AFC914664D25EB0128BD8FE59C6F7814ABEB07AE0025",
+        "after": "759AA28BF6CC10A33DDC5097A8B1C2E10CBFF6D72BD9F2206D97BA81D59D773C",
+        "diff": "patches/Stamina Penalties/ui.lua.patch"
+      }
+    ]
+  }
+}

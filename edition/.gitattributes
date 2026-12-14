@@ -1,6 +1,6 @@
-core/** -text
-optional/** -text
+core/** -text whitespace=cr-at-eol
+optional/** -text whitespace=cr-at-eol
 models/** binary
-patches/** -text
+patches/** -text -whitespace
 *.json text eol=lf
 *.py text eol=lf
