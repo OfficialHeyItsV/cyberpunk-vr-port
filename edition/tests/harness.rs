@@ -155,7 +155,7 @@ mod test_world{
  /*rx_test*/
  fn new(m:&'static Model,id:u64,kind:i32)->State{
   let mut s=State{clock:1.,..Default::default()};
-  let mut h=Held{syringe:false,opened:false,portion:false,served:0,sushi_slot:0,id:[id,0],tdbid:id,kind,model:m,hold:m.hold,bites:0,done:false,glass:Prop{shown:true,id:801,..Default::default()},liquid:None,
+  let mut h=Held{syringe:false,extracted:false,opened:false,portion:false,served:0,sushi_slot:0,id:[id,0],tdbid:id,kind,model:m,hold:m.hold,bites:0,done:false,glass:Prop{shown:true,id:801,..Default::default()},liquid:None,
    since:0.,take:None,local:None,mouth:Default::default(),scale:1.,cut:[0.;3],bounds:(m.min,m.max),ready:false,path:Some(smoke_toss::Path),used:-99.,contact:Contact::default()};
   dress(&mut h);s.held[0]=Some(h);s
  }
@@ -182,7 +182,7 @@ mod test_world{
         let held=s.second.as_ref().unwrap();
         assert_eq!(held.side(),0);assert_eq!(held.part.mask,a.bits);assert_eq!(h.glass.mask & a.bits,0);
         let fills=match pour(h.model){Some(Pour::Inside(_,k))=>FILLS<<k[0],_=>0};
-        assert_eq!(h.glass.mask | fills,!a.bits);
+        assert_eq!(h.glass.mask | fills,if wrapped_bar(model){!15}else{!a.bits});
         buttons(&mut s,0.,0.,false,0.016);
         assert!(s.second.is_some() && !FLYING.get());
         buttons(&mut s,1.,0.,false,0.016);
@@ -201,12 +201,12 @@ mod test_world{
       let h=s.held[1].as_ref().unwrap();assert!(h.opened && h.bites==1);
       bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(COUNT.get(),1);
     }
-    assert_eq!(totals,[24,54]);
+    assert_eq!(totals,[24,69]);
  }
  #[test] fn beans_need_a_right_hand_for_each_portion(){
    let mut count=0;
    for model in &data::MODELS{
-    let Some(a)=accessory(model)else{continue};if a.kind==AccessKind::Dose||!a.kind.portion()||sushi(model).is_some(){continue}
+    let Some(a)=accessory(model)else{continue};if moon_bag(model)||a.kind==AccessKind::Dose||!a.kind.portion()||sushi(model).is_some(){continue}
     count+=1;BITES.set(0);COUNT.set(2);AT.set(ZERO);
     let mut s=new(model,402,FOOD);
     let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;

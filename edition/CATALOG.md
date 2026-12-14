@@ -6,7 +6,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | --- | --- | --- | --- |
 | 59 | Hot Roddy's Road-Ready Coffee (recalled) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_hot_roddys_road_ready_coffee.mesh) | Sip |
 | 60 | Devildick Pepper Chips | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_pepper_chips.mesh) | Open and take three portions |
-| 61 | Creatine-Loaded Protein Log | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_creatine_log.mesh) | Eat in stages |
+| 61 | Creatine-Loaded Protein Log | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_creatine_log.mesh) | Tear wrapper, then eat |
 | 62 | Dolphin Jerky | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_dolphin_jerky.mesh) | Open and take three portions |
 | 63 | Donaghy's | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_donaghys.mesh) | Pull stopper and sip |
 | 64 | Centzon Totochtin | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_alcohol_centzon_totochtin.mesh) | Remove cover, then eat or sip |
@@ -31,8 +31,8 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 83 | Tofu'd Tuna and Pineapple Pizza | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_pizza_pinapple.mesh) | Eat in stages |
 | 84 | Loaded Tamale | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_tamales.mesh) | Eat in stages |
 | 85 | Tajine! | [4](models/vr_cellar_r123/betapatch/vr_cellar/chef_tajine.mesh) | Eat from tray |
-| 86 | Dark chocolate | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_dark_choco.mesh) | Eat in stages |
-| 87 | Milk Chocccolate | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_milk_choco.mesh) | Eat in stages |
+| 86 | Dark chocolate | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_dark_choco.mesh) | Tear wrapper, then eat |
+| 87 | Milk Chocccolate | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_milk_choco.mesh) | Tear wrapper, then eat |
 | 88 | Norimaki | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_norimaki.mesh) | Take six pieces in any order |
 | 89 | Nigiri | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_nigiri.mesh) | Take six pieces in any order |
 | 90 | Pierre's Croissants | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_pierres_croissant.mesh) | Eat in stages |
@@ -80,22 +80,22 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 132 | Orgiatic Vinegar Chili | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_orgiatic_vinegar_chilli.mesh) | Remove seal, then eat or sip |
 | 133 | Moonchies Andromeda | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_andromeda.mesh) | Remove seal, then eat or sip |
 | 134 | Moonchies Pulsar | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_pulsar.mesh) | Remove seal, then eat or sip |
-| 135 | Moonchies Sour Planet | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_sour_planet.mesh) | Eat in stages |
+| 135 | Moonchies Sour Planet | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_sour_planet.mesh) | Tear pouch, take treat, then lick |
 | 136 | Leelou Beans Lagoon | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_leelou_beans_lagoon.mesh) | Take three handfuls |
 | 137 | Leelou Beans Meyer Lemon | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_leelou_beans_meyer_lemon.mesh) | Take three handfuls |
 | 138 | Leelou Beans Plantain | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_leelou_beans_platain.mesh) | Take three handfuls |
 | 139 | Leelou Beans Tropical | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_leelou_beans_tropical.mesh) | Take three handfuls |
-| 140 | Sojasil Eruption | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_eruption.mesh) | Eat in stages |
-| 141 | Sojasil Molotov Cocktail | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_molotov_cocktail.mesh) | Eat in stages |
-| 142 | Sojasil Nitroglycerin | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_nitroglycerin.mesh) | Eat in stages |
-| 143 | Sojasil Radioactive | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_radioactive.mesh) | Eat in stages |
-| 144 | Sojasil Second Impact | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_second_impact.mesh) | Eat in stages |
+| 140 | Sojasil Eruption | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_eruption.mesh) | Tear wrapper, then eat |
+| 141 | Sojasil Molotov Cocktail | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_molotov_cocktail.mesh) | Tear wrapper, then eat |
+| 142 | Sojasil Nitroglycerin | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_nitroglycerin.mesh) | Tear wrapper, then eat |
+| 143 | Sojasil Radioactive | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_radioactive.mesh) | Tear wrapper, then eat |
+| 144 | Sojasil Second Impact | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_sojasil_second_impact.mesh) | Tear wrapper, then eat |
 | 145 | Hawt Dawg | [3](models/vr_cellar_r123/betapatch/vr_cellar/chef_hawt_145.mesh) | Eat in stages |
-| 146 | Moonchies | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_original.mesh) | Eat in stages |
-| 147 | Mr. Whitey | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_mr_whitey.mesh) | Eat in stages |
-| 148 | Orgiatic Omniflave | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_orgiatic.mesh) | Eat in stages |
+| 146 | Moonchies | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_moonchies_original.mesh) | Tear pouch, take treat, then eat |
+| 147 | Mr. Whitey | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_mr_whitey.mesh) | Tear wrapper, then eat |
+| 148 | Orgiatic Omniflave | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_orgiatic.mesh) | Remove tab, then sip |
 | 149 | Pop-Turd | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_popturd.mesh) | Open and take three portions |
-| 150 | Sojasil Dynamite | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_soiasil_dynamite.mesh) | Eat in stages |
+| 150 | Sojasil Dynamite | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_soiasil_dynamite.mesh) | Tear wrapper, then eat |
 | 151 | Pingo Pálido | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_alcohol_ze_teixeira.mesh) | Remove cover, then eat or sip |
 | 152 | O'Dickin Whiskey | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_odickin.mesh) | Remove cover, then eat or sip |
 | 153 | Bolshevik Vodka | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_bolshevik.mesh) | Remove cover, then eat or sip |
@@ -119,11 +119,11 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 171 | Tiancha Pomelo | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_mango.mesh) | Pop tab and sip |
 | 172 | SynthSnack | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_synthsnack.mesh) | Eat in stages |
 | 173 | Jambalaya | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_jambalaya.mesh) | Eat from tray |
-| 174 | Mr. Whitey Mint | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_adam.mesh) | Eat in stages |
+| 174 | Mr. Whitey Mint | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_adam.mesh) | Tear wrapper, then eat |
 | 175 | Burrito XXL Rosado | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito_xxl_gold.mesh) | Eat in stages |
 | 176 | Burrito XXL Turquesa | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burritoxxxturquesa.mesh) | Eat in stages |
-| 177 | Mr. Whitey Crystal | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_mint.mesh) | Eat in stages |
-| 178 | Mr. Whitey Spiced | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_mr_whitey_spice.mesh) | Eat in stages |
+| 177 | Mr. Whitey Crystal | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_mint.mesh) | Tear wrapper, then eat |
+| 178 | Mr. Whitey Spiced | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_mr_whitey_spice.mesh) | Tear wrapper, then eat |
 | 179 | Taco | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_taco.mesh) | Eat in stages |
 | 180 | Shwabshwab Grape | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_grape.mesh) | Eat in stages |
 | 181 | Shwabshwab Ketchup | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_ketchup.mesh) | Eat in stages |
@@ -135,7 +135,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 187 | All Foods Meat Delight | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_meat_delight.mesh) | Remove cover, then eat or sip |
 | 188 | All Foods Veggie Delight | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_veggie_delight.mesh) | Remove cover, then eat or sip |
 | 189 | Slaughterhouse Prime | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_slaughterhouse_prime.mesh) | Remove seal, then eat or sip |
-| 190 | Yikes! Tofu Bar | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_yikes_tofubar.mesh) | Eat in stages |
+| 190 | Yikes! Tofu Bar | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_yikes_tofubar.mesh) | Tear wrapper, then eat |
 | 191 | Ave Saitan | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_ave_seitan.mesh) | Eat in stages |
 | 192 | Bzzzzt! Energy Drink (recalled) | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_bzzzzzt.mesh) | Pop tab and sip |
 | 193 | Phish & Chips | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_sardines.mesh) | Open and take three portions |

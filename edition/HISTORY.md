@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r129. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r130. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| r130 | Select 149 VR world appearances and preserve 20 vanilla models. Add 14 tearable wrappers with new Sojasil and Mr. Whitey prints. Extract Sour Planet or Moonchies Original from separate pouches. Add Omniflave’s tear tab and five flavor tabs. Update Toomato and Soulhiker, close all pizza crusts, contour moving liquids through three fills and hold lidded drinks static. |
 | r129 | Run the full game action on the first accepted bite or sip. Keep the remaining portions on the physical item independently of inventory. Use catalog models for vendor purchases and 169 named world item records. |
 | r128 | Fitted both hands across the full catalog and separate parts. Added trigger pickup for the syringe, hand transfers and nearby recovery without a timer. Let portions keep their parent item while it rests. Changed the controller pulse timing for short events. Replaced displaced fills with enclosed, gravity-selected volumes for 131 vessels at all sip levels. |
 | r127 | Changed equipped neck healing to hold-to-use. Reoriented the kit on the left palm and the syringe across the curled fingers. Constrained thumb poses and tracked the plunger with the thumb pad. Rebuilt liquid geometry and glass ordering. Replaced the can recording and added distinct stopper, metal crown and twist-cap sounds. |
