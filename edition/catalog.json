@@ -1,0 +1,2215 @@
+[
+  {
+    "id": 59,
+    "name": "Hot Roddy's Road-Ready Coffee (recalled)",
+    "records": [
+      "Items.CarFood1"
+    ],
+    "action": "Sip",
+    "meshes": [
+      "pic_hot_roddys_road_ready_coffee.mesh"
+    ]
+  },
+  {
+    "id": 60,
+    "name": "Devildick Pepper Chips",
+    "records": [
+      "Items.CombatFood1"
+    ],
+    "action": "Open and take three portions",
+    "meshes": [
+      "pic_pepper_chips.mesh",
+      "pic_pepper_chips_eaten1.mesh",
+      "pic_pepper_chips_eaten2.mesh",
+      "pic_pepper_chips_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 61,
+    "name": "Creatine-Loaded Protein Log",
+    "records": [
+      "Items.CombatFood2"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_creatine_log.mesh",
+      "pic_creatine_log_eaten1.mesh",
+      "pic_creatine_log_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 62,
+    "name": "Dolphin Jerky",
+    "records": [
+      "Items.CombatFood3"
+    ],
+    "action": "Open and take three portions",
+    "meshes": [
+      "pic_dolphin_jerky.mesh",
+      "pic_dolphin_jerky_eaten1.mesh",
+      "pic_dolphin_jerky_eaten2.mesh",
+      "pic_dolphin_jerky_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 63,
+    "name": "Donaghy's",
+    "records": [
+      "Items.GoodQualityAlcohol1"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_donaghys.mesh",
+      "pic_donaghys_sip1.mesh",
+      "pic_donaghys_sip2.mesh",
+      "pic_donaghys_sip3.mesh"
+    ]
+  },
+  {
+    "id": 64,
+    "name": "Centzon Totochtin",
+    "records": [
+      "Items.GoodQualityAlcohol2"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_centzon_totochtin.mesh",
+      "pic_alcohol_centzon_totochtin_sip1.mesh",
+      "pic_alcohol_centzon_totochtin_sip2.mesh",
+      "pic_alcohol_centzon_totochtin_sip3.mesh"
+    ]
+  },
+  {
+    "id": 65,
+    "name": "Randver",
+    "records": [
+      "Items.GoodQualityAlcohol3"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_alcohol_randver.mesh",
+      "pic_alcohol_randver_sip1.mesh",
+      "pic_alcohol_randver_sip2.mesh",
+      "pic_alcohol_randver_sip3.mesh"
+    ]
+  },
+  {
+    "id": 66,
+    "name": "Ab-synth",
+    "records": [
+      "Items.GoodQualityAlcohol4"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_alcohol_absynth.mesh",
+      "pic_alcohol_absynth_sip1.mesh",
+      "pic_alcohol_absynth_sip2.mesh",
+      "pic_alcohol_absynth_sip3.mesh"
+    ]
+  },
+  {
+    "id": 67,
+    "name": "Champaradise",
+    "records": [
+      "Items.GoodQualityAlcohol5"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_champaradise.mesh",
+      "pic_champaradise_sip1.mesh",
+      "pic_champaradise_sip2.mesh",
+      "pic_champaradise_sip3.mesh"
+    ]
+  },
+  {
+    "id": 68,
+    "name": "La Perle des Alpes",
+    "records": [
+      "Items.GoodQualityAlcohol6"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_chateu_piquette.mesh",
+      "pic_chateu_piquette_sip1.mesh",
+      "pic_chateu_piquette_sip2.mesh",
+      "pic_chateu_piquette_sip3.mesh"
+    ]
+  },
+  {
+    "id": 69,
+    "name": "Sain Ruisseau",
+    "records": [
+      "Items.GoodQualityDrink1"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_sain_ruisseau.mesh",
+      "pic_sain_ruisseau_sip1.mesh",
+      "pic_sain_ruisseau_sip2.mesh",
+      "pic_sain_ruisseau_sip3.mesh"
+    ]
+  },
+  {
+    "id": 70,
+    "name": "Water",
+    "records": [
+      "Items.GoodQualityDrink10"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_beverage_water.mesh",
+      "pic_beverage_water_sip1.mesh",
+      "pic_beverage_water_sip2.mesh",
+      "pic_beverage_water_sip3.mesh"
+    ]
+  },
+  {
+    "id": 71,
+    "name": "Tomato \"Juice\"",
+    "records": [
+      "Items.GoodQualityDrink11"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_beverage_tomato_juice.mesh"
+    ]
+  },
+  {
+    "id": 72,
+    "name": "ChroManticore Lime",
+    "records": [
+      "Items.GoodQualityDrink2"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverage_chromanticore_lime.mesh"
+    ]
+  },
+  {
+    "id": 73,
+    "name": "VITA-MINE",
+    "records": [
+      "Items.GoodQualityDrink3"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverages_vitamine.mesh"
+    ]
+  },
+  {
+    "id": 74,
+    "name": "ChroManticore Carnival",
+    "records": [
+      "Items.GoodQualityDrink4"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverage_chromanticore_fizz.mesh"
+    ]
+  },
+  {
+    "id": 75,
+    "name": "Té Matcha",
+    "records": [
+      "Items.GoodQualityDrink5"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_tea_te_matcha.mesh",
+      "pic_beverage_tea_te_matcha_sip1.mesh",
+      "pic_beverage_tea_te_matcha_sip2.mesh",
+      "pic_beverage_tea_te_matcha_sip3.mesh"
+    ]
+  },
+  {
+    "id": 76,
+    "name": "Té Sencha",
+    "records": [
+      "Items.GoodQualityDrink6"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_tea_te_sencha.mesh",
+      "pic_beverage_tea_te_sencha_sip1.mesh",
+      "pic_beverage_tea_te_sencha_sip2.mesh",
+      "pic_beverage_tea_te_sencha_sip3.mesh"
+    ]
+  },
+  {
+    "id": 77,
+    "name": "Té Oolong",
+    "records": [
+      "Items.GoodQualityDrink7"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_tea_te_oolong.mesh",
+      "pic_beverage_tea_te_oolong_sip1.mesh",
+      "pic_beverage_tea_te_oolong_sip2.mesh",
+      "pic_beverage_tea_te_oolong_sip3.mesh"
+    ]
+  },
+  {
+    "id": 78,
+    "name": "Vatnajökull (Still)",
+    "records": [
+      "Items.GoodQualityDrink8"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_vatnajokull_still.mesh",
+      "pic_vatnajokull_still_sip1.mesh",
+      "pic_vatnajokull_still_sip2.mesh",
+      "pic_vatnajokull_still_sip3.mesh"
+    ]
+  },
+  {
+    "id": 79,
+    "name": "Vatnajökull (Sparkling)",
+    "records": [
+      "Items.GoodQualityDrink9"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_vatnajokull_sparkling.mesh",
+      "pic_vatnajokull_sparkling_sip1.mesh",
+      "pic_vatnajokull_sparkling_sip2.mesh",
+      "pic_vatnajokull_sparkling_sip3.mesh"
+    ]
+  },
+  {
+    "id": 80,
+    "name": "RealFruit — Orange",
+    "records": [
+      "Items.GoodQualityFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_fresh_fruits.mesh",
+      "pic_food_fresh_fruits_eaten1.mesh",
+      "pic_food_fresh_fruits_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 81,
+    "name": "Locust Pepperoni Pizza",
+    "records": [
+      "Items.GoodQualityFood10"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_pizza_locust.mesh",
+      "pic_pizza_locust_eaten1.mesh",
+      "pic_pizza_locust_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 82,
+    "name": "Artichoke 'n' Avocado Pizza",
+    "records": [
+      "Items.GoodQualityFood11"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_pizza_artichoke.mesh",
+      "pic_pizza_artichoke_eaten1.mesh",
+      "pic_pizza_artichoke_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 83,
+    "name": "Tofu'd Tuna and Pineapple Pizza",
+    "records": [
+      "Items.GoodQualityFood12"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_pizza_pinapple.mesh",
+      "pic_pizza_pinapple_eaten1.mesh",
+      "pic_pizza_pinapple_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 84,
+    "name": "Loaded Tamale",
+    "records": [
+      "Items.GoodQualityFood13"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_tamales.mesh",
+      "pic_tamales_eaten1.mesh",
+      "pic_tamales_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 85,
+    "name": "Tajine!",
+    "records": [
+      "Items.GoodQualityFood2"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "chef_tajine.mesh",
+      "chef_tajine_eaten1.mesh",
+      "chef_tajine_eaten2.mesh",
+      "chef_tajine_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 86,
+    "name": "Dark chocolate",
+    "records": [
+      "Items.GoodQualityFood3"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_dark_choco.mesh",
+      "pic_food_dark_choco_eaten1.mesh",
+      "pic_food_dark_choco_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 87,
+    "name": "Milk Chocccolate",
+    "records": [
+      "Items.GoodQualityFood4"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_milk_choco.mesh",
+      "pic_food_milk_choco_eaten1.mesh",
+      "pic_food_milk_choco_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 88,
+    "name": "Norimaki",
+    "records": [
+      "Items.GoodQualityFood5"
+    ],
+    "action": "Take six pieces in any order",
+    "meshes": [
+      "pic_norimaki.mesh",
+      "pic_norimaki_eaten1.mesh",
+      "pic_norimaki_eaten2.mesh",
+      "pic_norimaki_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 89,
+    "name": "Nigiri",
+    "records": [
+      "Items.GoodQualityFood6"
+    ],
+    "action": "Take six pieces in any order",
+    "meshes": [
+      "pic_nigiri.mesh",
+      "pic_nigiri_eaten1.mesh",
+      "pic_nigiri_eaten2.mesh",
+      "pic_nigiri_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 90,
+    "name": "Pierre's Croissants",
+    "records": [
+      "Items.GoodQualityFood7"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_pierres_croissant.mesh",
+      "pic_food_pierres_croissant_eaten1.mesh",
+      "pic_food_pierres_croissant_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 91,
+    "name": "Got Escargot?",
+    "records": [
+      "Items.GoodQualityFood8"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_food_got_escargot.mesh",
+      "pic_food_got_escargot_eaten1.mesh",
+      "pic_food_got_escargot_eaten2.mesh",
+      "pic_food_got_escargot_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 92,
+    "name": "Gojilla",
+    "records": [
+      "Items.GoodQualityFood9"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_food_bellpeppers_and_beef.mesh",
+      "pic_food_bellpeppers_and_beef_eaten1.mesh",
+      "pic_food_bellpeppers_and_beef_eaten2.mesh",
+      "pic_food_bellpeppers_and_beef_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 93,
+    "name": "Cheese HawtDawg",
+    "records": [
+      "Items.HawtDawgCheese"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_hawt_93.mesh",
+      "chef_hawt_93_eaten1.mesh",
+      "chef_hawt_93_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 94,
+    "name": "Chilli HawtDawg",
+    "records": [
+      "Items.HawtDawgChilli"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_hawt_94.mesh",
+      "chef_hawt_94_eaten1.mesh",
+      "chef_hawt_94_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 95,
+    "name": "Hawt Dawg",
+    "records": [
+      "Items.HawtDawgClassic"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_hawt_95.mesh",
+      "chef_hawt_95_eaten1.mesh",
+      "chef_hawt_95_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 96,
+    "name": "Premium HawtDawg",
+    "records": [
+      "Items.HawtDawgKabanos"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_hawt_96.mesh",
+      "chef_hawt_96_eaten1.mesh",
+      "chef_hawt_96_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 97,
+    "name": "Comrade Kolya's Premium Black Caviar",
+    "records": [
+      "Items.HealthFood1"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_comrade_kolyas_premium_black_caviar.mesh",
+      "pic_comrade_kolyas_premium_black_caviar_eaten1.mesh",
+      "pic_comrade_kolyas_premium_black_caviar_eaten2.mesh",
+      "pic_comrade_kolyas_premium_black_caviar_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 98,
+    "name": "Militech MRE (expired)",
+    "records": [
+      "Items.HealthFood2"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_mre.mesh",
+      "pic_mre_eaten1.mesh",
+      "pic_mre_eaten2.mesh",
+      "pic_mre_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 99,
+    "name": "Hefty Chef Fettuccine Alfredo XXL (discontinued)",
+    "records": [
+      "Items.HealthFood3"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_hefty_chef_fettuccine_alfred_xxl.mesh",
+      "pic_hefty_chef_fettuccine_alfred_xxl_eaten1.mesh",
+      "pic_hefty_chef_fettuccine_alfred_xxl_eaten2.mesh",
+      "pic_hefty_chef_fettuccine_alfred_xxl_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 100,
+    "name": "ChroManticore Ultraviolet",
+    "records": [
+      "Items.JudyDrink1"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_mq_055_chromanticore_special.mesh"
+    ]
+  },
+  {
+    "id": 101,
+    "name": "Ham and Mushroom Pizza",
+    "records": [
+      "Items.JudyFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_mq_055_pizza.mesh",
+      "pic_mq_055_pizza_eaten1.mesh",
+      "pic_mq_055_pizza_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 102,
+    "name": "Centzon Totochtin Indigo",
+    "records": [
+      "Items.KerryAlcohol1"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_mq_055_centzon_tequila.mesh",
+      "pic_mq_055_centzon_tequila_sip1.mesh",
+      "pic_mq_055_centzon_tequila_sip2.mesh",
+      "pic_mq_055_centzon_tequila_sip3.mesh"
+    ]
+  },
+  {
+    "id": 103,
+    "name": "Abydos Classic",
+    "records": [
+      "Items.LowQualityAlcohol1"
+    ],
+    "action": "Remove crown and sip",
+    "meshes": [
+      "pic_alcohol_abydos_classic.mesh"
+    ]
+  },
+  {
+    "id": 104,
+    "name": "Abydos King Size",
+    "records": [
+      "Items.LowQualityAlcohol2"
+    ],
+    "action": "Remove crown and sip",
+    "meshes": [
+      "pic_alcohol_abydos_kingsize.mesh"
+    ]
+  },
+  {
+    "id": 105,
+    "name": "Broseph Ale",
+    "records": [
+      "Items.LowQualityAlcohol3"
+    ],
+    "action": "Remove crown and sip",
+    "meshes": [
+      "pic_alcohol_broseph_ale.mesh",
+      "pic_alcohol_broseph_ale_sip1.mesh",
+      "pic_alcohol_broseph_ale_sip2.mesh",
+      "pic_alcohol_broseph_ale_sip3.mesh"
+    ]
+  },
+  {
+    "id": 106,
+    "name": "Broseph Lager",
+    "records": [
+      "Items.LowQualityAlcohol4"
+    ],
+    "action": "Remove crown and sip",
+    "meshes": [
+      "pic_alcohol_broseph_lager.mesh",
+      "pic_alcohol_broseph_lager_sip1.mesh",
+      "pic_alcohol_broseph_lager_sip2.mesh",
+      "pic_alcohol_broseph_lager_sip3.mesh"
+    ]
+  },
+  {
+    "id": 107,
+    "name": "21st Stout",
+    "records": [
+      "Items.LowQualityAlcohol5"
+    ],
+    "action": "Remove crown and sip",
+    "meshes": [
+      "pic_alcohol_21st_stout.mesh",
+      "pic_alcohol_21st_stout_sip1.mesh",
+      "pic_alcohol_21st_stout_sip2.mesh",
+      "pic_alcohol_21st_stout_sip3.mesh"
+    ]
+  },
+  {
+    "id": 108,
+    "name": "Bumelant",
+    "records": [
+      "Items.LowQualityAlcohol6"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_bumelant.mesh",
+      "pic_bumelant_sip1.mesh",
+      "pic_bumelant_sip2.mesh",
+      "pic_bumelant_sip3.mesh"
+    ]
+  },
+  {
+    "id": 109,
+    "name": "Chirrisco",
+    "records": [
+      "Items.LowQualityAlcohol7"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_moonshine.mesh",
+      "pic_alcohol_moonshine_sip1.mesh",
+      "pic_alcohol_moonshine_sip2.mesh",
+      "pic_alcohol_moonshine_sip3.mesh"
+    ]
+  },
+  {
+    "id": 110,
+    "name": "Pitorro",
+    "records": [
+      "Items.LowQualityAlcohol8"
+    ],
+    "action": "Left-hand keg, right nozzle and three trigger pulls",
+    "meshes": [
+      "pic_alcohol_trailerbrew.mesh",
+      "pic_alcohol_trailerbrew_sip1.mesh",
+      "pic_alcohol_trailerbrew_sip2.mesh",
+      "pic_alcohol_trailerbrew_sip3.mesh"
+    ]
+  },
+  {
+    "id": 111,
+    "name": "Tequila Especial",
+    "records": [
+      "Items.LowQualityAlcohol9"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "drink_bottle_p_especial.mesh",
+      "drink_bottle_p_especial_sip1.mesh",
+      "drink_bottle_p_especial_sip2.mesh",
+      "drink_bottle_p_especial_sip3.mesh"
+    ]
+  },
+  {
+    "id": 112,
+    "name": "Matapang Coffee",
+    "records": [
+      "Items.LowQualityDrink1"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_coffee_matapang.mesh",
+      "pic_beverage_coffee_matapang_sip1.mesh",
+      "pic_beverage_coffee_matapang_sip2.mesh",
+      "pic_beverage_coffee_matapang_sip3.mesh"
+    ]
+  },
+  {
+    "id": 113,
+    "name": "NiCola",
+    "records": [
+      "Items.LowQualityDrink10"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_nicola.mesh"
+    ]
+  },
+  {
+    "id": 114,
+    "name": "Coffee",
+    "records": [
+      "Items.LowQualityDrink11"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_coffee_matapang_black.mesh",
+      "pic_beverage_coffee_matapang_black_sip1.mesh",
+      "pic_beverage_coffee_matapang_black_sip2.mesh",
+      "pic_beverage_coffee_matapang_black_sip3.mesh"
+    ]
+  },
+  {
+    "id": 115,
+    "name": "Coffee with Syn-Milk",
+    "records": [
+      "Items.LowQualityDrink12"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_beverage_coffee_milk.mesh",
+      "pic_beverage_coffee_milk_sip1.mesh",
+      "pic_beverage_coffee_milk_sip2.mesh",
+      "pic_beverage_coffee_milk_sip3.mesh"
+    ]
+  },
+  {
+    "id": 116,
+    "name": "Latte",
+    "records": [
+      "Items.LowQualityDrink13"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_beverage_coffee_milk_sugar.mesh",
+      "pic_beverage_coffee_milk_sugar_sip1.mesh",
+      "pic_beverage_coffee_milk_sugar_sip2.mesh",
+      "pic_beverage_coffee_milk_sugar_sip3.mesh"
+    ]
+  },
+  {
+    "id": 117,
+    "name": "Matapang Decaf",
+    "records": [
+      "Items.LowQualityDrink2"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_coffee_matapang_decaf.mesh",
+      "pic_beverage_coffee_matapang_decaf_sip1.mesh",
+      "pic_beverage_coffee_matapang_decaf_sip2.mesh",
+      "pic_beverage_coffee_matapang_decaf_sip3.mesh"
+    ]
+  },
+  {
+    "id": 118,
+    "name": "Dairing Dairy \"Milkshake\"",
+    "records": [
+      "Items.LowQualityDrink3"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_dairing_dairy.mesh"
+    ]
+  },
+  {
+    "id": 119,
+    "name": "Spunky Monkey",
+    "records": [
+      "Items.LowQualityDrink4"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_spunky_monkey.mesh"
+    ]
+  },
+  {
+    "id": 120,
+    "name": "Spunky Monkey Mint",
+    "records": [
+      "Items.LowQualityDrink5"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_spunky_monkey_mint.mesh"
+    ]
+  },
+  {
+    "id": 121,
+    "name": "Cirrus Cola Classic",
+    "records": [
+      "Items.LowQualityDrink6"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_cirrus_classic.mesh"
+    ]
+  },
+  {
+    "id": 122,
+    "name": "Cirrus Cola Corn and Lemon",
+    "records": [
+      "Items.LowQualityDrink7"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_cirrus_lime.mesh"
+    ]
+  },
+  {
+    "id": 123,
+    "name": "Cirrus Cola Blood Breeze",
+    "records": [
+      "Items.LowQualityDrink8"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_cirrus_light.mesh"
+    ]
+  },
+  {
+    "id": 124,
+    "name": "NiCola Blue",
+    "records": [
+      "Items.LowQualityDrink9"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_nicola_blue.mesh"
+    ]
+  },
+  {
+    "id": 125,
+    "name": "EEZYBEEF",
+    "records": [
+      "Items.LowQualityFood1"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_food_eezybeef.mesh",
+      "pic_food_eezybeef_eaten1.mesh",
+      "pic_food_eezybeef_eaten2.mesh",
+      "pic_food_eezybeef_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 126,
+    "name": "Wontons",
+    "records": [
+      "Items.LowQualityFood10"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_food_wonton.mesh",
+      "pic_food_wonton_eaten1.mesh",
+      "pic_food_wonton_eaten2.mesh",
+      "pic_food_wonton_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 127,
+    "name": "Cat Food",
+    "records": [
+      "Items.LowQualityFood11"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_raw_meat.mesh",
+      "pic_raw_meat_eaten1.mesh",
+      "pic_raw_meat_eaten2.mesh",
+      "pic_raw_meat_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 128,
+    "name": "Holobites Grape Pie",
+    "records": [
+      "Items.LowQualityFood12"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_holobites_grape_pie.mesh",
+      "pic_holobites_grape_pie_sip1.mesh",
+      "pic_holobites_grape_pie_sip2.mesh",
+      "pic_holobites_grape_pie_sip3.mesh"
+    ]
+  },
+  {
+    "id": 129,
+    "name": "Holobites Mint Pie",
+    "records": [
+      "Items.LowQualityFood13"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_holobites_mint_pie.mesh",
+      "pic_holobites_mint_pie_sip1.mesh",
+      "pic_holobites_mint_pie_sip2.mesh",
+      "pic_holobites_mint_pie_sip3.mesh"
+    ]
+  },
+  {
+    "id": 130,
+    "name": "Holobites Peach Pie",
+    "records": [
+      "Items.LowQualityFood14"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_holobites_peach_pie.mesh",
+      "pic_holobites_peach_pie_sip1.mesh",
+      "pic_holobites_peach_pie_sip2.mesh",
+      "pic_holobites_peach_pie_sip3.mesh"
+    ]
+  },
+  {
+    "id": 131,
+    "name": "Orgiatic Salsa Agave",
+    "records": [
+      "Items.LowQualityFood15"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_orgiatic_salsa_agave.mesh"
+    ]
+  },
+  {
+    "id": 132,
+    "name": "Orgiatic Vinegar Chili",
+    "records": [
+      "Items.LowQualityFood16"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_orgiatic_vinegar_chilli.mesh"
+    ]
+  },
+  {
+    "id": 133,
+    "name": "Moonchies Andromeda",
+    "records": [
+      "Items.LowQualityFood17"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_moonchies_andromeda.mesh",
+      "pic_moonchies_andromeda_eaten1.mesh",
+      "pic_moonchies_andromeda_eaten2.mesh",
+      "pic_moonchies_andromeda_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 134,
+    "name": "Moonchies Pulsar",
+    "records": [
+      "Items.LowQualityFood18"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_moonchies_pulsar.mesh",
+      "pic_moonchies_pulsar_eaten1.mesh",
+      "pic_moonchies_pulsar_eaten2.mesh",
+      "pic_moonchies_pulsar_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 135,
+    "name": "Moonchies Sour Planet",
+    "records": [
+      "Items.LowQualityFood19"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_moonchies_sour_planet.mesh",
+      "pic_moonchies_sour_planet_eaten1.mesh",
+      "pic_moonchies_sour_planet_eaten2.mesh",
+      "pic_moonchies_sour_planet_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 136,
+    "name": "Leelou Beans Lagoon",
+    "records": [
+      "Items.LowQualityFood20"
+    ],
+    "action": "Take three handfuls",
+    "meshes": [
+      "pic_leelou_beans_lagoon.mesh",
+      "pic_leelou_beans_lagoon_eaten1.mesh",
+      "pic_leelou_beans_lagoon_eaten2.mesh",
+      "pic_leelou_beans_lagoon_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 137,
+    "name": "Leelou Beans Meyer Lemon",
+    "records": [
+      "Items.LowQualityFood21"
+    ],
+    "action": "Take three handfuls",
+    "meshes": [
+      "pic_leelou_beans_meyer_lemon.mesh",
+      "pic_leelou_beans_meyer_lemon_eaten1.mesh",
+      "pic_leelou_beans_meyer_lemon_eaten2.mesh",
+      "pic_leelou_beans_meyer_lemon_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 138,
+    "name": "Leelou Beans Plantain",
+    "records": [
+      "Items.LowQualityFood22"
+    ],
+    "action": "Take three handfuls",
+    "meshes": [
+      "pic_leelou_beans_platain.mesh",
+      "pic_leelou_beans_platain_eaten1.mesh",
+      "pic_leelou_beans_platain_eaten2.mesh",
+      "pic_leelou_beans_platain_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 139,
+    "name": "Leelou Beans Tropical",
+    "records": [
+      "Items.LowQualityFood23"
+    ],
+    "action": "Take three handfuls",
+    "meshes": [
+      "pic_leelou_beans_tropical.mesh",
+      "pic_leelou_beans_tropical_eaten1.mesh",
+      "pic_leelou_beans_tropical_eaten2.mesh",
+      "pic_leelou_beans_tropical_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 140,
+    "name": "Sojasil Eruption",
+    "records": [
+      "Items.LowQualityFood24"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_sojasil_eruption.mesh",
+      "pic_sojasil_eruption_eaten1.mesh",
+      "pic_sojasil_eruption_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 141,
+    "name": "Sojasil Molotov Cocktail",
+    "records": [
+      "Items.LowQualityFood25"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_sojasil_molotov_cocktail.mesh",
+      "pic_sojasil_molotov_cocktail_eaten1.mesh",
+      "pic_sojasil_molotov_cocktail_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 142,
+    "name": "Sojasil Nitroglycerin",
+    "records": [
+      "Items.LowQualityFood26"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_sojasil_nitroglycerin.mesh",
+      "pic_sojasil_nitroglycerin_eaten1.mesh",
+      "pic_sojasil_nitroglycerin_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 143,
+    "name": "Sojasil Radioactive",
+    "records": [
+      "Items.LowQualityFood27"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_sojasil_radioactive.mesh",
+      "pic_sojasil_radioactive_eaten1.mesh",
+      "pic_sojasil_radioactive_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 144,
+    "name": "Sojasil Second Impact",
+    "records": [
+      "Items.LowQualityFood28"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_sojasil_second_impact.mesh",
+      "pic_sojasil_second_impact_eaten1.mesh",
+      "pic_sojasil_second_impact_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 145,
+    "name": "Hawt Dawg",
+    "records": [
+      "Items.LowQualityFood3"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_hawt_145.mesh",
+      "chef_hawt_145_eaten1.mesh",
+      "chef_hawt_145_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 146,
+    "name": "Moonchies",
+    "records": [
+      "Items.LowQualityFood5"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_moonchies_original.mesh",
+      "pic_moonchies_original_eaten1.mesh",
+      "pic_moonchies_original_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 147,
+    "name": "Mr. Whitey",
+    "records": [
+      "Items.LowQualityFood6"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_mr_whitey.mesh",
+      "pic_mr_whitey_eaten1.mesh",
+      "pic_mr_whitey_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 148,
+    "name": "Orgiatic Omniflave",
+    "records": [
+      "Items.LowQualityFood7"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_orgiatic.mesh"
+    ]
+  },
+  {
+    "id": 149,
+    "name": "Pop-Turd",
+    "records": [
+      "Items.LowQualityFood8"
+    ],
+    "action": "Open and take three portions",
+    "meshes": [
+      "pic_popturd.mesh",
+      "pic_popturd_eaten1.mesh",
+      "pic_popturd_eaten2.mesh",
+      "pic_popturd_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 150,
+    "name": "Sojasil Dynamite",
+    "records": [
+      "Items.LowQualityFood9"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_soiasil_dynamite.mesh",
+      "pic_soiasil_dynamite_eaten1.mesh",
+      "pic_soiasil_dynamite_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 151,
+    "name": "Pingo Pálido",
+    "records": [
+      "Items.MediumQualityAlcohol1"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_ze_teixeira.mesh",
+      "pic_alcohol_ze_teixeira_sip1.mesh",
+      "pic_alcohol_ze_teixeira_sip2.mesh",
+      "pic_alcohol_ze_teixeira_sip3.mesh"
+    ]
+  },
+  {
+    "id": 152,
+    "name": "O'Dickin Whiskey",
+    "records": [
+      "Items.MediumQualityAlcohol2"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_odickin.mesh",
+      "pic_odickin_sip1.mesh",
+      "pic_odickin_sip2.mesh",
+      "pic_odickin_sip3.mesh"
+    ]
+  },
+  {
+    "id": 153,
+    "name": "Bolshevik Vodka",
+    "records": [
+      "Items.MediumQualityAlcohol3"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_bolshevik.mesh",
+      "pic_bolshevik_sip1.mesh",
+      "pic_bolshevik_sip2.mesh",
+      "pic_bolshevik_sip3.mesh"
+    ]
+  },
+  {
+    "id": 154,
+    "name": "Conine",
+    "records": [
+      "Items.MediumQualityAlcohol4"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_alcohol_conine.mesh",
+      "pic_alcohol_conine_sip1.mesh",
+      "pic_alcohol_conine_sip2.mesh",
+      "pic_alcohol_conine_sip3.mesh"
+    ]
+  },
+  {
+    "id": 155,
+    "name": "Joe Tiel's Okie Hooch",
+    "records": [
+      "Items.MediumQualityAlcohol5"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_joe_tiels.mesh",
+      "pic_joe_tiels_sip1.mesh",
+      "pic_joe_tiels_sip2.mesh",
+      "pic_joe_tiels_sip3.mesh"
+    ]
+  },
+  {
+    "id": 156,
+    "name": "Papa Garcin",
+    "records": [
+      "Items.MediumQualityAlcohol6"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_papa_garcin.mesh",
+      "pic_alcohol_papa_garcin_sip1.mesh",
+      "pic_alcohol_papa_garcin_sip2.mesh",
+      "pic_alcohol_papa_garcin_sip3.mesh"
+    ]
+  },
+  {
+    "id": 157,
+    "name": "Blue Grass",
+    "records": [
+      "Items.MediumQualityAlcohol7"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_blue_grass.mesh",
+      "pic_alcohol_blue_grass_sip1.mesh",
+      "pic_alcohol_blue_grass_sip2.mesh",
+      "pic_alcohol_blue_grass_sip3.mesh"
+    ]
+  },
+  {
+    "id": 158,
+    "name": "NiCola Fire",
+    "records": [
+      "Items.MediumQualityDrink1"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_nicola_fire.mesh"
+    ]
+  },
+  {
+    "id": 159,
+    "name": "Soulhiker",
+    "records": [
+      "Items.MediumQualityDrink10"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverage_soulhiker.mesh"
+    ]
+  },
+  {
+    "id": 160,
+    "name": "Oolong Tea",
+    "records": [
+      "Items.MediumQualityDrink11"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverages_oolong.mesh",
+      "pic_beverages_oolong_sip1.mesh",
+      "pic_beverages_oolong_sip2.mesh",
+      "pic_beverages_oolong_sip3.mesh"
+    ]
+  },
+  {
+    "id": 161,
+    "name": "Tiancha Pomegranate",
+    "records": [
+      "Items.MediumQualityDrink12"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_tiancha_pomegranate.mesh"
+    ]
+  },
+  {
+    "id": 162,
+    "name": "Tiancha",
+    "records": [
+      "Items.MediumQualityDrink13"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_tiancha_berry.mesh"
+    ]
+  },
+  {
+    "id": 163,
+    "name": "Soop",
+    "records": [
+      "Items.MediumQualityDrink14"
+    ],
+    "action": "Sip",
+    "meshes": [
+      "pic_soop.mesh"
+    ]
+  },
+  {
+    "id": 164,
+    "name": "NiCola Sakura",
+    "records": [
+      "Items.MediumQualityDrink2"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_nicola_red.mesh"
+    ]
+  },
+  {
+    "id": 165,
+    "name": "Real Water (Still)",
+    "records": [
+      "Items.MediumQualityDrink3"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverage_realwater_still.mesh"
+    ]
+  },
+  {
+    "id": 166,
+    "name": "Real Water (Sparkling)",
+    "records": [
+      "Items.MediumQualityDrink4"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverage_realwater_sparkling.mesh"
+    ]
+  },
+  {
+    "id": 167,
+    "name": "Naranjita Classic",
+    "records": [
+      "Items.MediumQualityDrink5"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverages_naranjita_classic.mesh"
+    ]
+  },
+  {
+    "id": 168,
+    "name": "Naranjita Zero",
+    "records": [
+      "Items.MediumQualityDrink6"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_beverages_naranjita_zero.mesh"
+    ]
+  },
+  {
+    "id": 169,
+    "name": "ChroManticore",
+    "records": [
+      "Items.MediumQualityDrink7"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_chromanticore.mesh"
+    ]
+  },
+  {
+    "id": 170,
+    "name": "Tiancha Kumquat",
+    "records": [
+      "Items.MediumQualityDrink8"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_tiancha_kumquat.mesh"
+    ]
+  },
+  {
+    "id": 171,
+    "name": "Tiancha Pomelo",
+    "records": [
+      "Items.MediumQualityDrink9"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_tiancha_mango.mesh"
+    ]
+  },
+  {
+    "id": 172,
+    "name": "SynthSnack",
+    "records": [
+      "Items.MediumQualityFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_synthsnack.mesh"
+    ]
+  },
+  {
+    "id": 173,
+    "name": "Jambalaya",
+    "records": [
+      "Items.MediumQualityFood10"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_jambalaya.mesh",
+      "pic_jambalaya_eaten1.mesh",
+      "pic_jambalaya_eaten2.mesh",
+      "pic_jambalaya_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 174,
+    "name": "Mr. Whitey Mint",
+    "records": [
+      "Items.MediumQualityFood11"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_mrwhitey_adam.mesh",
+      "pic_food_mrwhitey_adam_eaten1.mesh",
+      "pic_food_mrwhitey_adam_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 175,
+    "name": "Burrito XXL Rosado",
+    "records": [
+      "Items.MediumQualityFood12"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_burrito_xxl_gold.mesh",
+      "pic_burrito_xxl_gold_eaten1.mesh",
+      "pic_burrito_xxl_gold_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 176,
+    "name": "Burrito XXL Turquesa",
+    "records": [
+      "Items.MediumQualityFood13"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_burritoxxxturquesa.mesh",
+      "pic_burritoxxxturquesa_eaten1.mesh",
+      "pic_burritoxxxturquesa_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 177,
+    "name": "Mr. Whitey Crystal",
+    "records": [
+      "Items.MediumQualityFood14"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_mrwhitey_mint.mesh",
+      "pic_food_mrwhitey_mint_eaten1.mesh",
+      "pic_food_mrwhitey_mint_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 178,
+    "name": "Mr. Whitey Spiced",
+    "records": [
+      "Items.MediumQualityFood15"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_mr_whitey_spice.mesh",
+      "pic_mr_whitey_spice_eaten1.mesh",
+      "pic_mr_whitey_spice_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 179,
+    "name": "Taco",
+    "records": [
+      "Items.MediumQualityFood16"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_taco.mesh",
+      "pic_taco_eaten1.mesh",
+      "pic_taco_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 180,
+    "name": "Shwabshwab Grape",
+    "records": [
+      "Items.MediumQualityFood17"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_shwabshwab_grape.mesh",
+      "pic_shwabshwab_grape_eaten1.mesh",
+      "pic_shwabshwab_grape_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 181,
+    "name": "Shwabshwab Ketchup",
+    "records": [
+      "Items.MediumQualityFood18"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_shwabshwab_ketchup.mesh",
+      "pic_shwabshwab_ketchup_eaten1.mesh",
+      "pic_shwabshwab_ketchup_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 182,
+    "name": "Shwabshwab Blue",
+    "records": [
+      "Items.MediumQualityFood19"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_shwabshwab_blue.mesh",
+      "pic_shwabshwab_blue_eaten1.mesh",
+      "pic_shwabshwab_blue_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 183,
+    "name": "RaMMMMen",
+    "records": [
+      "Items.MediumQualityFood2"
+    ],
+    "action": "Eat from tray",
+    "meshes": [
+      "pic_food_rammmmen.mesh",
+      "pic_food_rammmmen_eaten1.mesh",
+      "pic_food_rammmmen_eaten2.mesh",
+      "pic_food_rammmmen_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 184,
+    "name": "Slaughterhouse Veggie",
+    "records": [
+      "Items.MediumQualityFood20"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_slaughterhouse_vegetarian.mesh",
+      "pic_slaughterhouse_vegetarian_sip1.mesh",
+      "pic_slaughterhouse_vegetarian_sip2.mesh",
+      "pic_slaughterhouse_vegetarian_sip3.mesh"
+    ]
+  },
+  {
+    "id": 185,
+    "name": "Slaughterhouse Jerky",
+    "records": [
+      "Items.MediumQualityFood3"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_slaughterhouse.mesh",
+      "pic_slaughterhouse_sip1.mesh",
+      "pic_slaughterhouse_sip2.mesh",
+      "pic_slaughterhouse_sip3.mesh"
+    ]
+  },
+  {
+    "id": 186,
+    "name": "Burrito XXL",
+    "records": [
+      "Items.MediumQualityFood4"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_burrito.mesh",
+      "pic_burrito_eaten1.mesh",
+      "pic_burrito_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 187,
+    "name": "All Foods Meat Delight",
+    "records": [
+      "Items.MediumQualityFood5"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_food_meat_delight.mesh"
+    ]
+  },
+  {
+    "id": 188,
+    "name": "All Foods Veggie Delight",
+    "records": [
+      "Items.MediumQualityFood6"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_food_veggie_delight.mesh"
+    ]
+  },
+  {
+    "id": 189,
+    "name": "Slaughterhouse Prime",
+    "records": [
+      "Items.MediumQualityFood7"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_food_slaughterhouse_prime.mesh",
+      "pic_food_slaughterhouse_prime_sip1.mesh",
+      "pic_food_slaughterhouse_prime_sip2.mesh",
+      "pic_food_slaughterhouse_prime_sip3.mesh"
+    ]
+  },
+  {
+    "id": 190,
+    "name": "Yikes! Tofu Bar",
+    "records": [
+      "Items.MediumQualityFood8"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_yikes_tofubar.mesh",
+      "pic_food_yikes_tofubar_eaten1.mesh",
+      "pic_food_yikes_tofubar_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 191,
+    "name": "Ave Saitan",
+    "records": [
+      "Items.MediumQualityFood9"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_food_ave_seitan.mesh",
+      "pic_food_ave_seitan_eaten1.mesh",
+      "pic_food_ave_seitan_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 192,
+    "name": "Bzzzzt! Energy Drink (recalled)",
+    "records": [
+      "Items.NetrunnerFood1"
+    ],
+    "action": "Pop tab and sip",
+    "meshes": [
+      "pic_bzzzzzt.mesh"
+    ]
+  },
+  {
+    "id": 193,
+    "name": "Phish & Chips",
+    "records": [
+      "Items.NetrunnerFood2"
+    ],
+    "action": "Open and take three portions",
+    "meshes": [
+      "pic_sardines.mesh",
+      "pic_sardines_eaten1.mesh",
+      "pic_sardines_eaten2.mesh",
+      "pic_sardines_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 194,
+    "name": "Moonshine",
+    "records": [
+      "Items.NomadsAlcohol1"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_chirrisco.mesh",
+      "pic_alcohol_chirrisco_sip1.mesh",
+      "pic_alcohol_chirrisco_sip2.mesh",
+      "pic_alcohol_chirrisco_sip3.mesh"
+    ]
+  },
+  {
+    "id": 195,
+    "name": "Trailerbrew Beer",
+    "records": [
+      "Items.NomadsAlcohol2"
+    ],
+    "action": "Pull stopper and sip",
+    "meshes": [
+      "pic_alcohol_pitorro.mesh",
+      "pic_alcohol_pitorro_sip1.mesh",
+      "pic_alcohol_pitorro_sip2.mesh",
+      "pic_alcohol_pitorro_sip3.mesh"
+    ]
+  },
+  {
+    "id": 196,
+    "name": "Filtered Rainwater",
+    "records": [
+      "Items.NomadsDrink1"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_beverage_purified_rainwater.mesh",
+      "pic_beverage_purified_rainwater_sip1.mesh",
+      "pic_beverage_purified_rainwater_sip2.mesh",
+      "pic_beverage_purified_rainwater_sip3.mesh"
+    ]
+  },
+  {
+    "id": 197,
+    "name": "Cactus Juice",
+    "records": [
+      "Items.NomadsDrink2"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_cactus_juice.mesh"
+    ]
+  },
+  {
+    "id": 198,
+    "name": "Soy Paste",
+    "records": [
+      "Items.NomadsFood1"
+    ],
+    "action": "Remove seal, then eat or sip",
+    "meshes": [
+      "pic_food_soy_paste.mesh"
+    ]
+  },
+  {
+    "id": 199,
+    "name": "Dried Meat",
+    "records": [
+      "Items.NomadsFood2"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_dried_meat.mesh",
+      "pic_dried_meat_eaten1.mesh",
+      "pic_dried_meat_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 200,
+    "name": "Galician Pierogi",
+    "records": [
+      "Items.PanamFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "pic_mq_055_pierog.mesh",
+      "pic_mq_055_pierog_eaten1.mesh",
+      "pic_mq_055_pierog_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 201,
+    "name": "Prototype Pseudoembryonic Cell Builder",
+    "records": [
+      "Items.PermanentHealthFood"
+    ],
+    "action": "Two pills together",
+    "meshes": [
+      "pic_prototype_pseudoembryonic_cell_builder.mesh"
+    ]
+  },
+  {
+    "id": 202,
+    "name": "Dendritic Protoplasma Supplier",
+    "records": [
+      "Items.PermanentMemoryRegenFood"
+    ],
+    "action": "Three pills together",
+    "meshes": [
+      "pic_dendritic_protoplasma_supplier.mesh"
+    ]
+  },
+  {
+    "id": 203,
+    "name": "Military-Grade Lactic Acid Recyclers",
+    "records": [
+      "Items.PermanentStaminaRegenFood"
+    ],
+    "action": "Three pills together",
+    "meshes": [
+      "pic_military_grade_lactic_acid_recyclers.mesh"
+    ]
+  },
+  {
+    "id": 204,
+    "name": "Kopi Kadal Coffee",
+    "records": [
+      "Items.RiverDrink1"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_mq_055_kopi_kadal.mesh",
+      "pic_mq_055_kopi_kadal_sip1.mesh",
+      "pic_mq_055_kopi_kadal_sip2.mesh",
+      "pic_mq_055_kopi_kadal_sip3.mesh"
+    ]
+  },
+  {
+    "id": 205,
+    "name": "Sweets for Sweetie Cupcake",
+    "records": [
+      "Items.RiverFood1"
+    ],
+    "action": "Three bites, then drop cup",
+    "meshes": [
+      "pic_mq_055_cupcake.mesh",
+      "pic_mq_055_cupcake_eaten1.mesh",
+      "pic_mq_055_cupcake_eaten2.mesh",
+      "pic_mq_055_cupcake_eaten3.mesh"
+    ]
+  },
+  {
+    "id": 206,
+    "name": "Exotic flora and fungi mystery bag",
+    "records": [
+      "Items.StealthFood1"
+    ],
+    "action": "Three pills together",
+    "meshes": [
+      "pic_mystery_bag.mesh"
+    ]
+  },
+  {
+    "id": 207,
+    "name": "Calavera Feliz",
+    "records": [
+      "Items.TopQualityAlcohol1"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_calavera_feliz.mesh",
+      "pic_calavera_feliz_sip1.mesh",
+      "pic_calavera_feliz_sip2.mesh",
+      "pic_calavera_feliz_sip3.mesh"
+    ]
+  },
+  {
+    "id": 208,
+    "name": "The David Martinez",
+    "records": [
+      "Items.TopQualityAlcohol10"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_david_martinez_drink.mesh",
+      "pic_david_martinez_drink_sip1.mesh",
+      "pic_david_martinez_drink_sip2.mesh",
+      "pic_david_martinez_drink_sip3.mesh"
+    ]
+  },
+  {
+    "id": 209,
+    "name": "Armagnac Massy",
+    "records": [
+      "Items.TopQualityAlcohol3"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_massy_armagnac.mesh",
+      "pic_alcohol_massy_armagnac_sip1.mesh",
+      "pic_alcohol_massy_armagnac_sip2.mesh",
+      "pic_alcohol_massy_armagnac_sip3.mesh"
+    ]
+  },
+  {
+    "id": 210,
+    "name": "Sake Utagawa",
+    "records": [
+      "Items.TopQualityAlcohol4"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_sake_utagawa.mesh",
+      "pic_alcohol_sake_utagawa_sip1.mesh",
+      "pic_alcohol_sake_utagawa_sip2.mesh",
+      "pic_alcohol_sake_utagawa_sip3.mesh"
+    ]
+  },
+  {
+    "id": 211,
+    "name": "Baalbek Arak",
+    "records": [
+      "Items.TopQualityAlcohol5"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_baalbek_arak.mesh",
+      "pic_alcohol_baalbek_arak_sip1.mesh",
+      "pic_alcohol_baalbek_arak_sip2.mesh",
+      "pic_alcohol_baalbek_arak_sip3.mesh"
+    ]
+  },
+  {
+    "id": 212,
+    "name": "ROMVLVS GIN",
+    "records": [
+      "Items.TopQualityAlcohol6"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_romvlvs_gin.mesh",
+      "pic_alcohol_romvlvs_gin_sip1.mesh",
+      "pic_alcohol_romvlvs_gin_sip2.mesh",
+      "pic_alcohol_romvlvs_gin_sip3.mesh"
+    ]
+  },
+  {
+    "id": 213,
+    "name": "Paul Night",
+    "records": [
+      "Items.TopQualityAlcohol7"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_paul_night.mesh",
+      "pic_alcohol_paul_night_sip1.mesh",
+      "pic_alcohol_paul_night_sip2.mesh",
+      "pic_alcohol_paul_night_sip3.mesh"
+    ]
+  },
+  {
+    "id": 214,
+    "name": "Johnny Silverhand",
+    "records": [
+      "Items.TopQualityAlcohol8"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_johnny_silverhand.mesh",
+      "pic_johnny_silverhand_sip1.mesh",
+      "pic_johnny_silverhand_sip2.mesh",
+      "pic_johnny_silverhand_sip3.mesh"
+    ]
+  },
+  {
+    "id": 215,
+    "name": "Jackie Welles",
+    "records": [
+      "Items.TopQualityAlcohol9"
+    ],
+    "action": "Sip and lower fill",
+    "meshes": [
+      "pic_jackie_welles.mesh",
+      "pic_jackie_welles_sip1.mesh",
+      "pic_jackie_welles_sip2.mesh",
+      "pic_jackie_welles_sip3.mesh"
+    ]
+  },
+  {
+    "id": 216,
+    "name": "Chateau Delen 2012",
+    "records": [
+      "Items.TopQualityAlcohol2"
+    ],
+    "action": "Remove cover, then eat or sip",
+    "meshes": [
+      "pic_alcohol_chateu_delen.mesh",
+      "pic_alcohol_chateu_delen_sip1.mesh",
+      "pic_alcohol_chateu_delen_sip2.mesh",
+      "pic_alcohol_chateu_delen_sip3.mesh"
+    ]
+  },
+  {
+    "id": 217,
+    "name": "Black Lace",
+    "records": [
+      "Items.BlackLaceV0",
+      "Items.BlackLaceV1"
+    ],
+    "action": "Trigger at mouth",
+    "meshes": [
+      "rx_inhaler_1_royce_blacklace.mesh",
+      "rx_inhaler_1_royce_blacklace_sip1.mesh"
+    ]
+  },
+  {
+    "id": 218,
+    "name": "Ol' Donkey",
+    "records": [
+      "Items.Blackmarket_CarryCapacityBooster"
+    ],
+    "action": "Open, take pill",
+    "meshes": [
+      "rx_ol_donkey.mesh",
+      "rx_ol_donkey_sip1.mesh"
+    ]
+  },
+  {
+    "id": 219,
+    "name": "AssKick",
+    "records": [
+      "Items.Blackmarket_HealthBooster"
+    ],
+    "action": "Trigger at mouth",
+    "meshes": [
+      "rx_asskick.mesh",
+      "rx_asskick_sip1.mesh"
+    ]
+  },
+  {
+    "id": 220,
+    "name": "Oxy Booster",
+    "records": [
+      "Items.OxyBooster"
+    ],
+    "action": "Trigger at mouth",
+    "meshes": [
+      "rx_oxygen_booster.mesh",
+      "rx_oxygen_booster_sip1.mesh"
+    ]
+  },
+  {
+    "id": 221,
+    "name": "RAM Nugs",
+    "records": [
+      "Items.Blackmarket_MemoryBooster"
+    ],
+    "action": "Open, take three nuggets",
+    "meshes": [
+      "rx_ram_nugs.mesh",
+      "rx_ram_nugs_sip1.mesh",
+      "rx_ram_nugs_sip2.mesh",
+      "rx_ram_nugs_sip3.mesh"
+    ]
+  },
+  {
+    "id": 222,
+    "name": "Jellytricity",
+    "records": [
+      "Items.Blackmarket_StaminaBooster"
+    ],
+    "action": "Uncap and sip three times",
+    "meshes": [
+      "rx_stamina_tube.mesh",
+      "rx_stamina_tube_sip1.mesh",
+      "rx_stamina_tube_sip2.mesh",
+      "rx_stamina_tube_sip3.mesh"
+    ]
+  },
+  {
+    "id": 223,
+    "name": "Capacity Booster",
+    "records": [
+      "Items.CarryCapacityBooster"
+    ],
+    "action": "Uncap, take one handful",
+    "meshes": [
+      "rx_carry_capacity_booster.mesh",
+      "rx_carry_capacity_booster_sip1.mesh"
+    ]
+  },
+  {
+    "id": 224,
+    "name": "RAM Jolt",
+    "records": [
+      "Items.MemoryBooster"
+    ],
+    "action": "Uncap, take one handful",
+    "meshes": [
+      "rx_memory_booster.mesh",
+      "rx_memory_booster_sip1.mesh"
+    ]
+  },
+  {
+    "id": 225,
+    "name": "Stamina Booster",
+    "records": [
+      "Items.StaminaBooster"
+    ],
+    "action": "Uncap, take one handful",
+    "meshes": [
+      "rx_stamina_booster.mesh",
+      "rx_stamina_booster_sip1.mesh"
+    ]
+  },
+  {
+    "id": 226,
+    "name": "Health Booster",
+    "records": [
+      "Items.HealthBooster"
+    ],
+    "action": "Open case, grip syringe, press tip to body",
+    "meshes": [
+      "rx_health_booster.mesh",
+      "rx_health_booster_sip1.mesh"
+    ]
+  },
+  {
+    "id": 301,
+    "name": "RealFruit — Pear",
+    "records": [
+      "Items.GoodQualityFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_pear.mesh",
+      "chef_pear_eaten1.mesh",
+      "chef_pear_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 302,
+    "name": "RealFruit — Apple",
+    "records": [
+      "Items.GoodQualityFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_apple.mesh",
+      "chef_apple_eaten1.mesh",
+      "chef_apple_eaten2.mesh"
+    ]
+  },
+  {
+    "id": 303,
+    "name": "RealFruit — Banana",
+    "records": [
+      "Items.GoodQualityFood1"
+    ],
+    "action": "Eat in stages",
+    "meshes": [
+      "chef_banana.mesh",
+      "chef_banana_eaten1.mesh",
+      "chef_banana_eaten2.mesh"
+    ]
+  }
+]
