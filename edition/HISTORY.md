@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r136. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r137. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| r137 | Give Bolshevik clear glass and a smooth opaque amber-brown fill. Restore translucent green glass on Ab-Synth and make its green liquid visible. |
 | r136 | Refit both hands against the item meshes, including open wrappers, shrinking bags, loose portions, the healing devices and the syringe. Limit pickup rotation to tested positions. |
 | r135 | Orient food and medication labels on pickup and transfer. Correct left-hand wrapper and tube grips and refit Moonchies and Burrito XXL packages. The local 3D viewer now shows both hands using the runtime poses. |
 | r134 | Bundle locally verified drink maps, align openings and labels on pickup, add two sip lids and separate 21st Stout’s dark beer from its amber glass. Check the installed archives against the active profile. |

@@ -81,8 +81,8 @@
   },
   "66": {
     "integrated": true,
-    "rgb": "47cd65",
-    "solid": false,
+    "rgb": "43c958",
+    "solid": true,
     "stages": [
       "sealed_066_0.mesh",
       "sealed_066_1.mesh",
@@ -1067,8 +1067,8 @@
   },
   "153": {
     "integrated": true,
-    "rgb": "c4c3bd",
-    "solid": false,
+    "rgb": "75402c",
+    "solid": true,
     "stages": [
       "sealed_153_0.mesh",
       "sealed_153_1.mesh",
