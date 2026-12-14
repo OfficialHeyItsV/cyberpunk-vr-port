@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. The final two cover the script bridge and r124 input changes. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. The remaining entries cover the script bridge and input changes through r125. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -182,3 +182,4 @@ The first 176 entries come from the r123 native build checklist. The final two c
 | CON-20 | v285-r123 | Recover a dropped item with a compatible free hand. Keep its stage and effects. Unfinished items leave inventory on expiry. |
 | CON-07 | r120–r124 | VRConsume bridges inventory actions, vendor events and staged consumption. |
 | CON-21 | r124 | Confirm entry with one pulse per target. Use trigger to open or take food, grip to take the syringe and grip again to release a carried item. |
+| CON-22 | r125 | Squeeze and release grip to drop a carried item. Pickup, pause and changing items cancel pending drops. Detached covers follow trigger release. Stronger item pulses distinguish proximity from activation. |

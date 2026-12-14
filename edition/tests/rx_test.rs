@@ -113,6 +113,7 @@ fn open_rx(i:u16)->State{
  HAND.set(add(top.max,[0.048,0.,0.]));
  for _ in 0..10{buttons(&mut s,0.,0.,false,0.01);}
  assert_eq!(CUES.get(),[0,1]);
+ let entry=LAST_PULSE.get()[1];assert!(entry.0>=0.55 && entry.1>=40);
  buttons(&mut s,1.,0.,true,0.01);
  assert!(!s.held[0].as_ref().unwrap().opened);
  HAND.set([1.,1.,1.]);buttons(&mut s,0.,0.,false,0.01);
@@ -121,6 +122,7 @@ fn open_rx(i:u16)->State{
  buttons(&mut s,0.,1.,false,0.01);
  assert!(s.held[0].as_ref().unwrap().opened);
  assert!(CUES.get()[1]>=3);
+ let action=LAST_PULSE.get()[1];assert!(action.0>entry.0 && action.1>entry.1);
 }
 #[test]fn syringe_needs_grip_and_cannot_be_used_by_trigger(){
  let mut s=open_rx(226);
@@ -129,9 +131,12 @@ fn open_rx(i:u16)->State{
  assert!(s.held[1].is_none());
  buttons(&mut s,0.,0.,true,0.015);
  assert!(s.held[1].as_ref().unwrap().syringe);
+ grip_step(&mut s,[false,false],false);
+ assert!(s.held[1].as_ref().unwrap().syringe && s.dropped.is_empty());
  for t in [0.,1.,0.] {held_frame(&mut s,&(),1,t,false,0.05,false);}
  assert!(s.held[1].is_some());assert_eq!(BITES.get(),0);
- held_frame(&mut s,&(),1,0.,true,0.04,false);
+ for _ in 0..5{grip_step(&mut s,[false,true],false);assert!(s.dropped.is_empty());}
+ grip_step(&mut s,[false,false],false);
  assert!(s.held[1].is_none() && s.dropped.len()==1);
 }
 #[test]fn trigger_does_not_drop_or_unseal_when_blocked(){
@@ -139,7 +144,7 @@ fn open_rx(i:u16)->State{
  let mut s=new(m,42,FOOD);s.held.swap(0,1);
  let h=s.held[1].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
  HAND.set(touch_point(accessory(m).unwrap()));
- for t in [0.,1.]{offhand_frame(&mut s,&(),[t,0.],[false;2],0.01,true);}
+ for t in [0.,1.]{let g=grip_frame(&mut s,[false;2],true);offhand_frame(&mut s,&(),[t,0.],g,0.01,true);}
  for t in [0.,1.,0.] {
      buttons(&mut s,1.,t,false,0.015);
      held_frame(&mut s,&(),1,t,false,0.015,false);
@@ -154,7 +159,8 @@ fn open_rx(i:u16)->State{
  reset_rx();let mut s=new(&INHALER,42,HEAL);
  let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
  for _ in 0..4{held_frame(&mut s,&(),0,0.,false,0.02,false);}
- assert!(s.held[0].is_some());held_frame(&mut s,&(),0,0.,true,0.02,false);
+ grip_step(&mut s,[true,false],false);
+ assert!(s.held[0].is_some());grip_step(&mut s,[false,false],false);
  assert!(s.held[0].is_none());assert!(s.dropped.is_empty());
 }
 #[test]fn rotated_cap_and_wrist_offset(){
@@ -173,7 +179,75 @@ fn open_rx(i:u16)->State{
  buttons(&mut s,0.,0.,true,0.01);assert!(s.second.is_none());
  buttons(&mut s,0.,1.,false,0.01);assert!(s.second.is_some());
  buttons(&mut s,0.,0.,false,0.01);assert!(s.second.is_some());
- buttons(&mut s,0.,0.,true,0.01);
+ for _ in 0..4{buttons(&mut s,0.,0.,true,0.01);assert!(s.second.is_some());}
+ buttons(&mut s,0.,0.,false,0.01);
  assert!(s.second.is_none());assert!(!s.held[0].as_ref().unwrap().portion);
  assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2);
+}
+
+fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
+ let g=grip_frame(s,down,blocked);
+ offhand_frame(s,&(),[0.,0.],g,0.015,blocked);
+ for side in 0..2{held_frame(s,&(),side,0.,g[side]==GripAction::Drop,0.015,blocked);}
+}
+#[test]fn drop_only_on_matching_release_and_pickup_is_sticky(){
+ for side in 0..2 {
+  reset_rx();
+  let mut s=new(medication(217),42,FOOD);
+  s.held.swap(0,side);
+  let h=s.held[side].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
+  let mut down=[false;2];down[side]=true;
+  for _ in 0..30 {grip_step(&mut s,down,false);assert!(s.held[side].is_some() && s.dropped.is_empty());}
+  grip_step(&mut s,[false;2],false);
+  assert!(s.held[side].is_none());assert_eq!(s.dropped.len(),1);
+  assert!(LAST_PULSE.get()[side].0>=0.60);
+  grip_step(&mut s,[false;2],false);assert_eq!(s.dropped.len(),1);
+  if side==1 {
+   s.clock+=0.4;
+   assert_eq!(grip_frame(&mut s,down,false)[side],GripAction::Press);
+   assert!(recover(&mut s,&(),side,0));
+   s.held[side].as_mut().unwrap().local=Some((ZERO,Q0));
+   grip_step(&mut s,[false;2],false);
+   assert!(s.held[side].is_some() && s.dropped.is_empty());
+  }
+ }
+}
+#[test]fn pause_or_replacement_cancels_drop(){
+ reset_rx();let mut s=new(medication(217),42,FOOD);
+ s.held[0].as_mut().unwrap().local=Some((ZERO,Q0));
+ for (down,blocked) in [(true,false),(true,true),(true,false),(false,false),(true,false),(false,true),(false,false)] {
+  grip_step(&mut s,[down,false],blocked);assert!(s.held[0].is_some());
+ }
+ grip_step(&mut s,[true,false],false);
+ s.held[0].as_mut().unwrap().glass.id+=1;
+ grip_step(&mut s,[false,false],false);
+ assert!(s.held[0].is_some() && s.dropped.is_empty());
+}
+#[test]fn independent_hands_and_trigger_only_cover(){
+ reset_rx();let m=medication(223);let mut s=new(m,42,FOOD);
+ s.held[0].as_mut().unwrap().local=Some((ZERO,Q0));
+ HAND.set(touch_point(strip(m).unwrap()));
+ buttons(&mut s,0.,0.,false,0.02);
+ buttons(&mut s,0.,1.,false,0.02);
+ for down in [true,true,false] {
+  let g=grip_frame(&mut s,[true,down],false);
+  offhand_frame(&mut s,&(),[0.,1.],g,0.02,false);
+  assert!(s.second.is_some() && s.held[0].is_some() && !FLYING.get());
+ }
+ grip_step(&mut s,[true,false],false);
+ assert!(s.second.is_none() && FLYING.get() && s.held[0].is_some());
+ grip_step(&mut s,[false,false],false);
+ assert!(s.held[0].is_none() && s.dropped.len()==1);
+}
+#[test]fn mouth_haptics_are_stronger_on_success(){
+ for sip in [true,false] {
+  reset_rx();let m=data::MODELS.iter().find(|m|m.sip==sip && !keg(m) && drug(m)==0 && accessory(m).is_none()).unwrap();
+  let mut s=new(m,42,FOOD);
+  let mut cue=Cue::default();
+  cue.near(999,0,0.,0.05,0.08);
+  let enter=LAST_PULSE.get()[0];assert!(enter.0>=0.50 && enter.1>=40);
+  bite(&mut s,&(),0);
+  let success=LAST_PULSE.get()[0];
+  assert!(success.0>enter.0 && success.1>enter.1);
+ }
 }
