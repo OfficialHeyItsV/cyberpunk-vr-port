@@ -279,6 +279,8 @@ pub(super) unsafe fn solve_thumb(
     out: &mut [Q; 3],
     deg: &mut [f32; 4],
     person: bool,
+    item: bool,
+    plunger: Option<V3>,
 ) -> bool {
     let Some(c) = chain_of(buf, side, hand, &THUMB_SLOTS, start) else { return false };
     let rot0 = [c.local[0].q, c.local[1].q, c.local[2].q];
@@ -406,6 +408,16 @@ pub(super) unsafe fn solve_thumb(
     // range unless nothing else is clear), the two joints never back more than a pressed pad gives
     let lo = [-20.0 * K_DEG, -50.0 * K_DEG, -60.0 * K_DEG, 0.0 * K_DEG, -5.0 * K_DEG];
     let hi = [80.0 * K_DEG, 85.0 * K_DEG, 60.0 * K_DEG, 60.0 * K_DEG, 80.0 * K_DEG];
+    // Consumables use opposition without hyperextension or a sharply
+    // hooked distal joint. Leave other hand interactions unchanged.
+    let mut lo=lo;
+    let mut hi=hi;
+    if item {
+        lo[3]=0.0;
+        lo[4]=0.0;
+        hi[3]=50.0*K_DEG;
+        hi[4]=60.0*K_DEG;
+    }
     let roll_with = |e: f32, p: f32| clamp(ROLL_PER_LIFT * ((e - elev0) + 0.5 * (away0 - p)), lo[2], hi[2]);
     // A goal past the thumb's reach (a big part's far side) drawn in along the way to it from the thumb's base and back
     // onto the surface: the near side the thumb can get to, not a pull toward where it cannot.
@@ -428,6 +440,8 @@ pub(super) unsafe fn solve_thumb(
         goal = th.nearest(&pad);
     }
     let rest = rest_for(kind);
+    let piston_axis = rot(&th.pose.q, &e_axis(2));
+    if let Some(disk)=plunger {goal=disk;}
     // the thumb lying on what the palm lies on: a face, a ball too big to close round
     let lies = kind == Kind::Flat || (kind == Kind::Ball && th.shape == K_SPHERE && th.half[0] >= WRAP_RADIUS);
     // the pad itself opposed to the fingers' pads across a plate (a crab's claw): its roll free, the pad to face it
@@ -553,7 +567,14 @@ pub(super) unsafe fn solve_thumb(
         }
         // The pad facing the thing: the way the distal joint bends it, against the surface's normal; on the segment's
         // axis off the bone.
-        let pad = mad(&mad(&pp[2], &seg, 0.7), &pad_n, THUMB_PALM[2]);
+        // Use the measured middle slice of the pad rather than the end
+        // of the distal bone. The nail points away from the contact.
+        let pad = if item {
+            let mid=&THUMB_TIP[2];
+            mad(&mad(&pp[2], &seg, mid.u), &pad_n, mid.pad)
+        } else {
+            mad(&mad(&pp[2], &seg, 0.7), &pad_n, THUMB_PALM[2])
+        };
         // on a face the palm lies on the thumb lies too: touching with any part of it (its pad looks at the index finger)
         let gap = if lies { nearest } else { pad_gap };
         let off = sub(&pad, &goal);
@@ -574,11 +595,27 @@ pub(super) unsafe fn solve_thumb(
         // lying on a face the thumb follows it from its base, not bent at its joints (a sharp MCP reads as broken)
         let jw = if lies { 3.0 } else { 1.0 };
         let comfort = THUMB_COMFORT * (de * de + 1.5 * dp * dp + jw * (dm * dm + di * di)) + 0.5 * dr * dr + THUMB_WALL * (pe * pe + pa * pa + pw * pw);
+        if plunger.is_some() {
+            // Seat the pad flat on the disk, including the stroke. Avoid
+            // intersecting the rim with the neighbouring fleshier slices.
+            let axial=dot(&off,&piston_axis);
+            let mut sink=0.0;
+            for s in &THUMB_TIP {
+                let v=sub(&mad(&mad(&pp[2],&seg,s.u),&pad_n,s.pad),&goal);
+                let d=dot(&v,&piston_axis);
+                if dot(&v,&v)-d*d<0.011*0.011 {sink=max(sink,-d-0.0008);}
+            }
+            let loss = 4e4*dot(&off,&off) + 5e4*(axial*axial+sink*sink)
+                + 9.0*(1.0 + dot(&pad_n,&piston_axis)) + 1e5*pen + comfort;
+            return (loss, sqrt(pen), axial, len(&off));
+        }
         let total = 1e5 * pen
             + 2e3 * max(gap, 0.0) * max(gap, 0.0)
-            + 30.0 * dot(&off, &off)
+            + (if item {95.0} else {30.0}) * dot(&off, &off)
             + (if lies {
                 0.0
+            } else if item {
+                if opposes {0.65} else {0.28}
             } else if opposes {
                 0.4
             } else {
@@ -598,11 +635,13 @@ pub(super) unsafe fn solve_thumb(
             while m <= hi[3] + 1e-4 {
                 let mut i = 0.0f32;
                 while i <= hi[4] + 1e-4 {
-                    for rk in 0..(if opposes { 3 } else { 1 }) {
+                    for rk in 0..(if plunger.is_some() { 5 } else if opposes { 3 } else { 1 }) {
                         // opposed across a plate also turned to it: the coupling's roll, then -60 and -20 deg
                         let roll = match rk {
                             0 => roll_with(e, p),
                             1 => lo[2],
+                            3 => 20.0 * K_DEG,
+                            4 => hi[2],
                             _ => -20.0 * K_DEG,
                         };
                         let a = ThumbAngles { elev: e, away: p, roll, mcp: m, ip: i };
@@ -777,26 +816,40 @@ pub(super) unsafe fn solve(buf: *const u8, side: i32, hand: i32, st: &mut Side) 
             CyberpunkVR_DebugGraspAngles[sd][5 + i * 3 + j] = degs[i][j];
         }
     }
-    let mut thumb = [ID; 3];
-    let mut deg = [0.0f32; 4];
-    if solve_thumb(buf, side, hand, kind, axis, &th, &pm, &start, &closed, &mut thumb, &mut deg, person && kind == Kind::Wrap) {
-        for j in 0..3 {
-            st.rot[THUMB_SLOTS[j]] = thumb[j];
-        }
-        for j in 0..4 {
-            CyberpunkVR_DebugGraspAngles[sd][1 + j] = deg[j];
-        }
-    }
+    // Refine only the two fingers on the wings, before solving thumb
+    // opposition. Never overwrite the anatomical thumb with a tip IK pass.
     if let Some((rev,pads))=st.item_pads {
         if rev==st.rev {
-            for (slots,pad) in [THUMB_SLOTS,FINGERS[0].slot,FINGERS[1].slot].iter().zip(pads) {
-                let Some(point)=pad else {continue};
+            for i in 0..2 {
+                let Some(point)=pads[i+1] else {continue};
+                let slots=&FINGERS[i].slot;
                 let Some(chain)=chain_of(buf,side,hand,slots,&start) else {continue};
                 let goal=mad(&pm.slot.p,&rot(&pm.slot.q,&point),1.0);
                 let mut turns=slots.map(|j|st.rot[j]);
                 fit_contact(&chain,&mut turns,&goal);
                 for j in 0..3 {st.rot[slots[j]]=turns[j];}
+                let (points,frames)=joints(&chain,&turns);
+                let finger=&mut closed[i];
+                for j in 0..3 {
+                    finger.a[j]=mad(&finger.a[j],&sub(&points[j],&finger.j[j]),1.);
+                    finger.b[j]=mad(&finger.b[j],&sub(&points[j+1],&finger.j[j+1]),1.);
+                }
+                finger.j=points;
+                finger.proximal=frames[0];
             }
+        }
+    }
+    let mut thumb = [ID; 3];
+    let mut deg = [0.0f32; 4];
+    let targets=st.item_pads.filter(|(rev,_)|*rev==st.rev).map(|(_,pads)|pads);
+    let plunger=targets.and_then(|p|p[0]).map(|v|mad(&pm.slot.p,&rot(&pm.slot.q,&v),1.0));
+    if solve_thumb(buf, side, hand, kind, axis, &th, &pm, &start, &closed, &mut thumb, &mut deg,
+        person && kind == Kind::Wrap, targets.is_some(), plunger) {
+        for j in 0..3 {
+            st.rot[THUMB_SLOTS[j]] = thumb[j];
+        }
+        for j in 0..4 {
+            CyberpunkVR_DebugGraspAngles[sd][1 + j] = deg[j];
         }
     }
     CyberpunkVR_DebugGraspAngles[sd][0] = kind as i32 as f32;

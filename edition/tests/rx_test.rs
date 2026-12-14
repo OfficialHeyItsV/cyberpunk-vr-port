@@ -159,13 +159,31 @@ fn open_rx(i:u16)->State{
  held_frame(&mut s,&(),1,0.,true,0.015,false);
  assert!(s.held[1].is_none());assert_eq!(s.dropped.len(),1);
 }
-#[test]fn grip_release_alone_keeps_neck_heal_in_hand(){
- reset_rx();let mut s=new(&INHALER,42,HEAL);
- let h=s.held[0].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
- for _ in 0..4{held_frame(&mut s,&(),0,0.,false,0.02,false);}
- grip_step(&mut s,[true,false],false);
- assert!(s.held[0].is_some());grip_step(&mut s,[false,false],false);
- assert!(s.held[0].is_none());assert!(s.dropped.is_empty());
+#[test]fn neck_heal_releases_on_first_grip_up_even_during_load_or_pause(){
+ for model in [&INHALER,&INJECTOR] {for side in 0..2 {for blocked in [false,true] {
+  reset_rx();let mut s=new(model,42,HEAL);
+  if side==1 {s.held.swap(0,1);}
+  let mut down=[false;2];down[side]=true;s.grip=down;
+  for _ in 0..5{grip_step(&mut s,down,false);assert!(s.held[side].is_some());}
+  assert!(s.input.armed_drop[side].is_none());
+  if blocked {s.held[side].as_mut().unwrap().local=None;}
+  LAST_PULSE.set([(0.,0);2]);
+  grip_step(&mut s,[false;2],blocked);
+  assert!(s.held[side].is_none() && s.dropped.is_empty());
+  assert_eq!(LAST_PULSE.get()[side],(0.90,60));
+  LAST_PULSE.set([(0.,0);2]);
+  grip_step(&mut s,[false;2],false);assert_eq!(LAST_PULSE.get()[side],(0.,0));
+ }}}
+}
+#[test]fn kit_back_rests_on_left_palm_and_lid_opens_outwards(){
+ let m=medication(226);let p=palm(0).unwrap();let t=catalogue_take(m,&p).unwrap();
+ let (origin,q)=con::origin(t.p,t.q,t.centre);
+ let at=|y|add(origin,qrot(q,[0.,y,0.076]));
+ assert_eq!(fixed_side(m),Some(0));
+ assert_eq!(t.hold,con::PALM);
+ assert!(super::belt::dist(at(0.0205),add(p.skin,mul(p.d,0.027)))<0.0001);
+ assert!(super::belt::dist(qrot(q,[0.,0.,1.]),p.d)<0.0001);
+ assert!(super::belt::dist(sub(at(-0.027),at(0.0205)),mul(p.n,0.0475))<0.0001);
 }
 #[test]fn rotated_cap_and_wrist_offset(){
  let a=strip(medication(223)).unwrap();
@@ -290,6 +308,32 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  assert!(!hold.step(0,true,false,false));
  assert!(hold.step(0,false,true,false));
 }
+#[test]fn bottle_audio_only_on_commit(){
+ let mut counts=[0;3];
+ for model in &data::MODELS {
+  let Some(clip)=opening_clip(model) else{continue};
+  let a=accessory(model).unwrap();
+  if a.kind==AccessKind::Tab {assert_eq!(clip,"VRConsume/can_open.wav");continue;}
+  let k=match clip {
+   "VRConsume/bottle_open.wav"=>0,
+   "VRConsume/stopper_open.wav"=>1,
+   "VRConsume/twist_open.wav"=>2,
+   _=>panic!("unknown clip")
+  };
+  counts[k]+=1;
+  reset_rx();CRACKS.set(0);OPENED.set("");
+  let mut s=new(model,42,FOOD);s.held.swap(0,1);
+  s.held[1].as_mut().unwrap().local=Some((ZERO,Q0));
+  HAND.set([0.8,0.,0.]);for t in [0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  assert_eq!(CRACKS.get(),0);
+  HAND.set(touch_point(a));
+  for t in [0.,1.,1.,0.,1.,0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  assert_eq!(CRACKS.get(),1,"{}",model.mesh);
+  assert_eq!(OPENED.get(),clip);
+  assert!(s.held[1].as_ref().unwrap().opened);
+ }
+ assert_eq!(counts,[5,20,10]);
+}
 #[test]fn each_tab_cracks_once_and_only_in_reach(){
  let mut n=0;
  for model in &data::MODELS{
@@ -326,25 +370,46 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  assert!(a[0].unwrap()[2]>b[0].unwrap()[2]);assert_eq!(a[1..],b[1..]);
  let t=rx_grip(&palm(1).unwrap(),226).unwrap();
  let at=|j:usize|qrot(t.q,sub(a[j].unwrap(),t.centre));
- assert!(at(1)[2]>0. && at(2)[2]<0. && at(0)[1]<0.);
- assert!(qrot(t.q,[0.,0.,-1.])[1]>0.99);
+ let wing=sub(at(1),at(2));
+ assert!(wing[2]>0. && at(0)[2]>0.);
+ assert!(qrot(t.q,[0.,0.,1.])[2]>0.90);
+ let under=add(t.p,at(0));
+ assert!(super::belt::dist(under,[0.055625,0.042925,0.045146])<0.0001);
+ assert!((super::belt::dist(a[0].unwrap(),b[0].unwrap())-0.028).abs()<1e-6);
 }
 #[test]fn fluid_volume_preserves_bounds_through_sip_and_recovery(){
- let mut n=0;
+ let mut n=[0,0];
  for m in &data::MODELS{
-  let Some((mesh,masks))=pour(m)else{continue};
+  let Some(layout)=pour(m)else{continue};
   let mut s=new(m,42,FOOD);
   let h=s.held[0].as_mut().unwrap();
   h.liquid=liquid_for(&(),m,0);
-  h.liquid.as_mut().unwrap().scale=[1.;3];
-  for j in 0..3{
-   h.bites=j;dress(h);let l=h.liquid.as_ref().unwrap();
-   assert_eq!(l.scale,[1.;3]);assert_eq!(l.mesh,mesh);assert_eq!(l.look,pour_look(j));
-   assert_eq!(h.glass.mask&masks[j as usize],0);
+  for j in 0..3 {
+   h.bites=j;dress(h);
+   match layout {
+    Pour::Inside(stages)=>{
+     assert!(h.liquid.is_none());
+     assert_eq!(h.glass.mesh,stages[j as usize]);
+     if let Some(top)=strip(m) {
+        h.opened=true;dress(h);
+        if j==0 || !m.mesh.ends_with("pic_comrade_kolyas_premium_black_caviar.mesh"){
+          assert_eq!(h.glass.mask&top.bits,0);
+        }
+     }
+     if j==0{n[0]+=1;}
+    }
+    Pour::Separate(mesh)=>{
+     let l=h.liquid.as_ref().unwrap();
+     assert_eq!(l.mesh,mesh);assert_eq!(l.look,pour_look(j));
+     if j==0{n[1]+=1;}
+    }
+   }
   }
-  assert!(liquid_for(&(),m,3).is_none());n+=1;
+  assert!(liquid_for(&(),m,3).is_none());
+  h.liquid=None;h.bites=3;dress(h);
+  assert!(!h.glass.mesh.contains("inside_"));
  }
- assert_eq!(n,94);
+ assert_eq!(n,[48,46]);
 }
 
 #[test]fn quick_edges_are_separated_and_pause_flushes_pending_pulses(){
@@ -355,4 +420,30 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  assert_eq!(events.iter().map(|q|q.1).collect::<Vec<_>>(),[65,78,44,52,56]);
  for pair in events.windows(2){assert!((pair[1].0-pair[0].0)*10>=pair[0].1+20);}
  q.add(0.9,65);q.advance(0.01,true);assert_eq!(q.advance(0.25,false),None);
+}
+
+#[test]fn neck_entry_draw_and_first_release_are_distinct(){
+ for side in 0..2 {for kind in [1,2] {
+  reset_rx();EQUIP.set(kind);
+  let mut s=State{clock:1.,..Default::default()};
+  let mut used=[true;2];used[side]=false;
+  CUES.set([0;2]);HAND.set([0.3,0.,0.]);
+  neck_frame(&mut s,&(),[GripAction::Idle;2],used);
+  assert_eq!(CUES.get()[side],0);
+  HAND.set([NECK-0.01,0.,0.]);
+  for _ in 0..8 {neck_frame(&mut s,&(),[GripAction::Idle;2],used);}
+  assert_eq!(CUES.get()[side],1);
+  let mut down=[false;2];down[side]=true;
+  let g=grip_frame(&mut s,down,false);
+  neck_frame(&mut s,&(),g,used);
+  assert_eq!(CUES.get()[side],2);
+  let m=s.held[side].as_ref().unwrap().model;
+  assert!(std::ptr::eq(m,if kind==1{&INHALER}else{&INJECTOR}));
+  grip_step(&mut s,down,false);
+  assert_eq!(CUES.get()[side],2);
+  assert!(s.held[side].as_ref().unwrap().local.is_some());
+  grip_step(&mut s,[false;2],false);
+  assert_eq!(CUES.get()[side],3);
+  assert!(s.held[side].is_none() && s.dropped.is_empty());
+ }}
 }

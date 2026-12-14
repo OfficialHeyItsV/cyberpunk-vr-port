@@ -1103,7 +1103,22 @@ pub fn item_contacts(side:usize, pads:[Option<[f32;3]>;3]) {
     let mut st=lock(side);
     if !st.active || st.req.baked || st.person {return;}
     st.rev=st.rev.wrapping_add(1);
+    // A plunger target marks the syringe. The narrow barrel needs a wrap
+    // below the wings instead of a three-tip pinch around its middle.
+    if pads[0].is_some() {st.req.force=Kind::Wrap as i32;}
     st.item_pads=Some((st.rev,pads));
+}
+
+/// Hold the broad back of the Health Booster on the open hand. Do not
+/// reclassify this thin box as an edge pinch when the case opens.
+pub fn cradle_case(side:usize) {
+    if side>=2 {return;}
+    let mut st=lock(side);
+    if st.active && st.item_pads.is_some_and(|(rev,_)|rev==st.rev) {
+        st.req.force=Kind::Flat as i32;
+        st.rev=st.rev.wrapping_add(1);
+        st.item_pads=Some((st.rev,[None;3]));
+    }
 }
 
 /// GraspPalmFrame: the palm this hand measured last -- its skin point, its normal and its direction along the fingers,

@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. The remaining entries cover the script bridge and input changes through r126. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. The remaining entries cover the script bridge and input changes through r127. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -186,3 +186,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-23 | r126 | An entry cue and a pulse at each button edge. The first release keeps detached objects in hand. Repeat with the same button to release them. |
 | CON-24 | r126 | Grasp zones for 171 designs, separate medical contact targets, plunger travel and the health monitor effect on successful injection. |
 | CON-25 | r126 | Native liquid volumes for 94 containers and an original opening sound for 24 tabbed cans. |
+| CON-26 | r127 | Hold grip continuously for equipped neck devices. Entry, draw and first release each pulse. The Health Booster syringe keeps the two-cycle rule. |
+| CON-27 | r127 | Rest the kit across the palm. Use joint limits for consumable thumb poses and seat the syringe thumb pad on the moving plunger. |
+| CON-28 | r127 | Integrate liquid with the walls on 48 models. Allow extra wave and wall clearance on all 94 liquid volumes. |
+| CON-29 | r127 | Play a single opening sound for each can, crown, stopper or screw-top bottle. |

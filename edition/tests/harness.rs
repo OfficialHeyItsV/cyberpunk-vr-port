@@ -69,9 +69,9 @@ mod smoke_toss{
  pub fn food_pose(_:u64)->Option<(V3,Q)>{FLYING.get().then_some((ZERO,Q0))}
 }
 mod reach{pub fn choice_hub_up()->bool{false}}
-mod holster{pub fn grip_consumed(_:usize)->bool{false}}
+mod holster{pub fn near_other_holster(_:usize,_:Option<usize>)->bool{false}pub fn grip_consumed(_:usize)->bool{false}}
 mod smoke{pub fn haptic(_:i32,_:usize){}}
-mod cvr_rig{pub mod vrik{pub mod hand_claim{pub fn claim(_:i32,_:bool){}}}}
+mod cvr_rig{pub mod vrik{pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod hand_claim{pub fn claim(_:i32,_:bool){}}}}
 macro_rules! vlog {($($t:tt)*)=>{{}}}
 mod cvr_host{pub(crate) use vlog;pub(crate) use vlog as log;}
 #[derive(Default)]struct Prop{id:u64,entity:Handle,mask:u64,scale:[f32;3],dirty:bool,shown:bool,mesh:&'static str,look:&'static str}
@@ -102,8 +102,11 @@ fn item(_: &[u64;2])->A<'_>{A::Id}
 fn script_item(_: &str,_:&Handle)->Option<[u64;2]>{Some([42,0])}
 fn script(_: &str,_:&[A]){}
 fn m<T:Default>(_:&Handle, n:&str,_:&[Value])->Result<T,()>{assert_eq!(n,"IsInCombat");Ok(T::default())}
+thread_local!{static EQUIP:Cell<i32>=Cell::new(1);}
+fn neck()->Option<V3>{Some(ZERO)}
 fn script_num(n:&str,a:&[A])->Option<f64>{
  Some(match n{
+ "VRConHealKind"=>EQUIP.get() as f64,
  "VRConCount"=>COUNT.get() as f64,
  "VRConDiscard"=>{DISCARD.set(DISCARD.get()+1);COUNT.set(COUNT.get()-1);1.},
  "VRConHealUse"=>{USES.set(USES.get()+1);1.},
@@ -135,7 +138,9 @@ mod test_world{
    static CRACKS:Cell<usize>=Cell::new(0);
  }
  fn injector_feedback(_:&Handle){HEAL_FX.set(HEAL_FX.get()+1);}
- fn can_crack(){CRACKS.set(CRACKS.get()+1);}
+ thread_local!{static OPENED:Cell<&'static str>=Cell::new("");}
+ fn play_opening(name:&'static str){OPENED.set(name);CRACKS.set(CRACKS.get()+1);}
+ fn cradle_case(_:usize){}
  fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
  /*staged*/
  fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
@@ -420,7 +425,8 @@ mod test_world{
   let mut s=new(m,24,2);bite(&mut s,&(),0);throw(&mut s,&(),0);
   assert_eq!(COUNT.get(),2);s.clock+=0.34;assert!(!pickup(&mut s,&(),1,[1.,0.,0.]));
   assert!(pickup(&mut s,&(),1,[0.,0.,0.05]));assert!(!pickup(&mut s,&(),0,ZERO));assert!(!FLYING.get());
-  let h=s.held[1].as_ref().unwrap();assert_eq!(h.bites,1);assert_eq!(h.glass.mesh,m.stages[0].mesh);assert_eq!(h.ahead,4);assert!(!h.ready);
+  let h=s.held[1].as_ref().unwrap();assert_eq!(h.bites,1);let expected=match pour(m){Some(Pour::Inside(p))=>p[1],_=>m.stages[0].mesh};
+  assert_eq!(h.glass.mesh,expected);assert_eq!(h.ahead,4);assert!(!h.ready);
   bite(&mut s,&(),1);bite(&mut s,&(),1);assert_eq!(BITES.get(),2);assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0);
   s.held[1].as_mut().unwrap().path=Some(smoke_toss::Path);throw(&mut s,&(),1);FLYING.set(false);dropped_frame(&mut s,&(),false);
   assert_eq!(COUNT.get(),1);assert_eq!(DISCARD.get(),0)

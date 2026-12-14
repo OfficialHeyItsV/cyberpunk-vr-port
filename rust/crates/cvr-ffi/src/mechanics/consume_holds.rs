@@ -1,6 +1,6 @@
 // Per-model grasp volumes in local metres. See edition/holds.json for the item register.
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum HoldZone { Body, Handle, Keg, Device, Support, Palm, Fruit, FlatFood, Pack, Bar }
+enum HoldZone { Kit, Body, Handle, Keg, Device, Support, Palm, Fruit, FlatFood, Pack, Bar }
 fn contact_zone(model:&Model)->Option<(HoldZone,V3,V3)> {
     use self::HoldZone::*;
     Some(match model.mesh {
@@ -171,7 +171,7 @@ fn contact_zone(model:&Model)->Option<(HoldZone,V3,V3)> {
         r"betapatch\vr_cellar\rx_carry_capacity_booster.mesh" => (Body, [0.000000, 0.000000, 0.032340], [0.031286, 0.031286, 0.030800]),
         r"betapatch\vr_cellar\rx_memory_booster.mesh" => (Body, [0.000000, 0.000000, 0.032340], [0.031286, 0.031286, 0.030800]),
         r"betapatch\vr_cellar\rx_stamina_booster.mesh" => (Body, [0.000000, 0.000000, 0.032340], [0.031286, 0.031286, 0.030800]),
-        r"betapatch\vr_cellar\rx_health_booster.mesh" => (Pack, [-0.022000, 0.010000, 0.061000], [0.026000, 0.010000, 0.046000]),
+        r"betapatch\vr_cellar\rx_health_booster.mesh" => (Kit, [0.000000, 0.010000, 0.076000], [0.052000, 0.010500, 0.076000]),
         r"betapatch\vr_cellar\chef_pear.mesh" => (Fruit, [-0.025917, -0.000262, 0.032013], [0.030409, 0.030409, 0.030409]),
         r"betapatch\vr_cellar\chef_apple.mesh" => (Fruit, [-0.006509, 0.000377, 0.035169], [0.034638, 0.034638, 0.034638]),
         r"betapatch\vr_cellar\chef_banana.mesh" => (Bar, [-0.006340, 0.000420, 0.016999], [0.055000, 0.027437, 0.016517]),
