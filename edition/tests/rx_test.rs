@@ -12,7 +12,11 @@ fn open_rx(i:u16)->State{
     assert_eq!(s.second.as_ref().unwrap().part.mask,cap.bits);
     assert_eq!(s.held[0].as_ref().unwrap().glass.mask & cap.bits,0);
     buttons(&mut s,0.,0.,false,0.05);
-    assert!(s.second.is_none());assert_eq!(COUNT.get(),2);
+    assert!(s.second.is_some() && !FLYING.get());
+    buttons(&mut s,0.,1.,false,0.05);
+    assert!(s.second.is_some());
+    buttons(&mut s,0.,0.,false,0.05);
+    assert!(s.second.is_none() && FLYING.get());assert_eq!(COUNT.get(),2);
     s
 }
 #[test]fn specific_medication_records_only(){
@@ -173,13 +177,16 @@ fn open_rx(i:u16)->State{
  assert!(target_gap(a,origin,q,0.87,wrist,Some([center,center]))<0.103);
  assert!(target_gap(a,origin,q,0.87,ZERO,Some([center,center]))>0.103);
 }
-#[test]fn trigger_only_takes_finger_food_and_grip_returns_it(){
+#[test]fn same_trigger_takes_and_returns_finger_food(){
  let mut s=open_rx(218);
  HAND.set(touch_point(rx_pick(medication(218),0).unwrap()));
  buttons(&mut s,0.,0.,true,0.01);assert!(s.second.is_none());
  buttons(&mut s,0.,1.,false,0.01);assert!(s.second.is_some());
  buttons(&mut s,0.,0.,false,0.01);assert!(s.second.is_some());
  for _ in 0..4{buttons(&mut s,0.,0.,true,0.01);assert!(s.second.is_some());}
+ buttons(&mut s,0.,0.,false,0.01);
+ assert!(s.second.is_some());
+ buttons(&mut s,0.,1.,false,0.01);assert!(s.second.is_some());
  buttons(&mut s,0.,0.,false,0.01);
  assert!(s.second.is_none());assert!(!s.held[0].as_ref().unwrap().portion);
  assert_eq!(BITES.get(),0);assert_eq!(COUNT.get(),2);
@@ -235,6 +242,11 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   assert!(s.second.is_some() && s.held[0].is_some() && !FLYING.get());
  }
  grip_step(&mut s,[true,false],false);
+ assert!(s.second.is_some() && !FLYING.get());
+ let g=grip_frame(&mut s,[true,false],false);
+ offhand_frame(&mut s,&(),[0.,1.],g,0.02,false);
+ assert!(s.second.is_some());
+ grip_step(&mut s,[true,false],false);
  assert!(s.second.is_none() && FLYING.get() && s.held[0].is_some());
  grip_step(&mut s,[false,false],false);
  assert!(s.held[0].is_none() && s.dropped.len()==1);
@@ -250,4 +262,97 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   let success=LAST_PULSE.get()[0];
   assert!(success.0>enter.0 && success.1>enter.1);
  }
+}
+
+#[test]fn one_proximity_and_four_deliberate_edges(){
+ reset_rx();CUES.set([0,0]);
+ let m=medication(226);let mut s=new(m,42,FOOD);
+ s.held[0].as_mut().unwrap().local=Some((ZERO,Q0));
+ HAND.set(touch_point(strip(m).unwrap()));
+ for (step,t) in [0.,1.,0.,1.,0.].into_iter().enumerate(){
+  buttons(&mut s,0.,t,false,0.016);
+  assert_eq!(CUES.get(),[0,step as u32+1]);
+  assert_eq!(s.second.is_some(),(1..4).contains(&step));
+  assert_eq!(FLYING.get(),step==4);
+  if step<4{
+   for _ in 0..12{buttons(&mut s,0.,t,false,0.01);}
+   assert_eq!(CUES.get()[1],step as u32+1);
+  }
+ }
+ assert_eq!(COUNT.get(),2);
+}
+#[test]fn paused_trigger_cannot_drop_cover(){
+ let mut hold=TriggerHold::Taking;
+ assert!(!hold.step(0,false,true,false));
+ assert!(!hold.step(0,true,false,false));
+ assert!(!hold.step(0,false,false,true));
+ assert!(!hold.step(0,false,true,false));
+ assert!(!hold.step(0,true,false,false));
+ assert!(hold.step(0,false,true,false));
+}
+#[test]fn each_tab_cracks_once_and_only_in_reach(){
+ let mut n=0;
+ for model in &data::MODELS{
+  let Some(a)=accessory(model).filter(|a|a.kind==AccessKind::Tab)else{continue};
+  reset_rx();CRACKS.set(0);let mut s=new(model,42,FOOD);s.held.swap(0,1);
+  s.held[1].as_mut().unwrap().local=Some((ZERO,Q0));
+  HAND.set([0.8,0.,0.]);for t in [0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  assert_eq!(CRACKS.get(),0);
+  HAND.set(touch_point(a));
+  for t in [0.,1.,1.,0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  assert_eq!(CRACKS.get(),1);
+  assert!(s.second.is_none());n+=1;
+ }
+ assert_eq!(n,24);
+}
+#[test]fn every_catalogue_grasp_has_a_finite_seat_in_each_hand(){
+ let mut n=0;
+ for model in &data::MODELS{
+  if contact_zone(model).is_none(){continue}
+  n+=1;
+  for sign in [-1.,1.]{
+   let p=con::Palm{skin:ZERO,n:[sign,0.,0.],d:[0.,1.,0.],t:[0.,0.,1.]};
+   let take=catalogue_take(model,&p).unwrap();
+   assert!(take.half.into_iter().all(|x|x.is_finite() && x>0.));
+   assert!(take.p.into_iter().all(f64::is_finite));
+   assert!((take.q.into_iter().map(|x|x*x).sum::<f64>()-1.).abs()<0.001);
+   for j in 0..3{assert!((model.min[j] as f64-0.003..model.max[j] as f64+0.003).contains(&take.centre[j]),"{}",model.mesh);}
+  }
+ }
+ assert_eq!(n,171);
+}
+#[test]fn syringe_thumb_follows_piston_and_fingers_stay_on_wings(){
+ let a=device_contacts(226,false);let b=device_contacts(226,true);
+ assert!(a[0].unwrap()[2]>b[0].unwrap()[2]);assert_eq!(a[1..],b[1..]);
+ let t=rx_grip(&palm(1).unwrap(),226).unwrap();
+ let at=|j:usize|qrot(t.q,sub(a[j].unwrap(),t.centre));
+ assert!(at(1)[2]>0. && at(2)[2]<0. && at(0)[1]<0.);
+ assert!(qrot(t.q,[0.,0.,-1.])[1]>0.99);
+}
+#[test]fn fluid_volume_preserves_bounds_through_sip_and_recovery(){
+ let mut n=0;
+ for m in &data::MODELS{
+  let Some((mesh,masks))=pour(m)else{continue};
+  let mut s=new(m,42,FOOD);
+  let h=s.held[0].as_mut().unwrap();
+  h.liquid=liquid_for(&(),m,0);
+  h.liquid.as_mut().unwrap().scale=[1.;3];
+  for j in 0..3{
+   h.bites=j;dress(h);let l=h.liquid.as_ref().unwrap();
+   assert_eq!(l.scale,[1.;3]);assert_eq!(l.mesh,mesh);assert_eq!(l.look,pour_look(j));
+   assert_eq!(h.glass.mask&masks[j as usize],0);
+  }
+  assert!(liquid_for(&(),m,3).is_none());n+=1;
+ }
+ assert_eq!(n,94);
+}
+
+#[test]fn quick_edges_are_separated_and_pause_flushes_pending_pulses(){
+ let mut q=PulseQueue::default();
+ for ms in [65,78,44,52,56]{q.add(0.9,ms);}
+ let mut events=Vec::new();
+ for frame in 0..75{if let Some((_,ms))=q.advance(0.01,false){events.push((frame,ms));}}
+ assert_eq!(events.iter().map(|q|q.1).collect::<Vec<_>>(),[65,78,44,52,56]);
+ for pair in events.windows(2){assert!((pair[1].0-pair[0].0)*10>=pair[0].1+20);}
+ q.add(0.9,65);q.advance(0.01,true);assert_eq!(q.advance(0.25,false),None);
 }

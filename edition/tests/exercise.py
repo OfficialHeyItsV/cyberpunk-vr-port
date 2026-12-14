@@ -14,6 +14,9 @@ assert 'trig' not in g[g.index('let activate = if injector'):g.index('} else {\n
 assert 'kind == HEAL' in part('    if h.kind == HEAL {\n        heal_frame','    // A trigger can activate')
 raw=part('const NO_STAGE:', '/// One drawn entity')+part('struct Held {','/// The fingers on a held thing')+part('// CON-20. Keep ownership','/// A bite or a sip:')+func('held_frame')+'\n'+func('bite')+'\n'+func('dress')+'\n'+func('record')+part('// The exporter measures','// ---------------------------------------------------------------- the neck,')
 raw+='\n'.join(re.findall(r'^const (?:NEAR_UP|LOAD_WAIT|NEAR_BOX|ARM|FREE|USE_NEAR|USE_GAP|LEVELS|PULSE_TAKE|PULSE_GO|SIDE):.*$',src,re.M))
+for f in ['consume_holds.rs','consume_pours.rs']:
+ raw=raw.replace('include!("'+f+'");',(kit/'cvr-ffi/src/mechanics'/f).read_text())
+raw+='\n'+func('liquid_for')
 h=(D/'tests/harness.rs').read_text().replace('/*staged*/',raw).replace('/*data*/',(kit/'cvr-ffi/src/mechanics/consume_data.rs').as_posix()).replace('/*host*/',str(kit/'cvr-host/src/consume.rs').replace('\\','/'))
 import json
 ids=[(r,m['id'])for m in json.loads((D/'tests/meds.json').read_bytes())for r in m['ids']]

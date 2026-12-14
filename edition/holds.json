@@ -1,0 +1,2738 @@
+[
+  {
+    "id": 59,
+    "mesh": "pic_hot_roddys_road_ready_coffee.mesh",
+    "name": "Hot Roddy's Road-Ready Coffee (recalled)",
+    "hold": "Pack",
+    "centre_mm": [
+      -9.52,
+      0.0,
+      -90.99
+    ],
+    "half_mm": [
+      26.0,
+      11.01,
+      46.0
+    ]
+  },
+  {
+    "id": 60,
+    "mesh": "pic_pepper_chips.mesh",
+    "name": "Devildick Pepper Chips",
+    "hold": "Pack",
+    "centre_mm": [
+      -11.37,
+      0.0,
+      -96.9
+    ],
+    "half_mm": [
+      26.0,
+      18.34,
+      46.0
+    ]
+  },
+  {
+    "id": 61,
+    "mesh": "pic_creatine_log.mesh",
+    "name": "Creatine-Loaded Protein Log",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.62
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      11.9
+    ]
+  },
+  {
+    "id": 62,
+    "mesh": "pic_dolphin_jerky.mesh",
+    "name": "Dolphin Jerky",
+    "hold": "Pack",
+    "centre_mm": [
+      -32.36,
+      -0.29,
+      -80.33
+    ],
+    "half_mm": [
+      26.0,
+      13.21,
+      46.0
+    ]
+  },
+  {
+    "id": 63,
+    "mesh": "pic_donaghys.mesh",
+    "name": "Donaghy's",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.46
+    ],
+    "half_mm": [
+      35.0,
+      35.0,
+      61.0
+    ]
+  },
+  {
+    "id": 64,
+    "mesh": "pic_alcohol_centzon_totochtin.mesh",
+    "name": "Centzon Totochtin",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      127.27
+    ],
+    "half_mm": [
+      34.0,
+      34.0,
+      61.0
+    ]
+  },
+  {
+    "id": 65,
+    "mesh": "pic_alcohol_randver.mesh",
+    "name": "Randver",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      109.63
+    ],
+    "half_mm": [
+      42.05,
+      42.05,
+      61.0
+    ]
+  },
+  {
+    "id": 66,
+    "mesh": "pic_alcohol_absynth.mesh",
+    "name": "Ab-synth",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      118.06
+    ],
+    "half_mm": [
+      38.48,
+      38.48,
+      61.0
+    ]
+  },
+  {
+    "id": 67,
+    "mesh": "pic_champaradise.mesh",
+    "name": "Champaradise",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      132.37
+    ],
+    "half_mm": [
+      42.53,
+      42.53,
+      61.0
+    ]
+  },
+  {
+    "id": 68,
+    "mesh": "pic_chateu_piquette.mesh",
+    "name": "La Perle des Alpes",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.64
+    ],
+    "half_mm": [
+      42.57,
+      42.57,
+      61.0
+    ]
+  },
+  {
+    "id": 69,
+    "mesh": "pic_sain_ruisseau.mesh",
+    "name": "Sain Ruisseau",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      84.0
+    ],
+    "half_mm": [
+      31.0,
+      31.0,
+      61.0
+    ]
+  },
+  {
+    "id": 70,
+    "mesh": "pic_beverage_water.mesh",
+    "name": "Water",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      92.69
+    ],
+    "half_mm": [
+      39.0,
+      39.0,
+      61.0
+    ]
+  },
+  {
+    "id": 71,
+    "mesh": "pic_beverage_tomato_juice.mesh",
+    "name": "Tomato \"Juice\"",
+    "hold": "Pack",
+    "centre_mm": [
+      -23.0,
+      0.0,
+      -71.38
+    ],
+    "half_mm": [
+      26.0,
+      15.53,
+      46.0
+    ]
+  },
+  {
+    "id": 72,
+    "mesh": "pic_beverage_chromanticore_lime.mesh",
+    "name": "ChroManticore Lime",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.87
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 73,
+    "mesh": "pic_beverages_vitamine.mesh",
+    "name": "VITA-MINE",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      83.38
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 74,
+    "mesh": "pic_beverage_chromanticore_fizz.mesh",
+    "name": "ChroManticore Carnival",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.87
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 75,
+    "mesh": "pic_beverage_tea_te_matcha.mesh",
+    "name": "Té Matcha",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      71.32
+    ],
+    "half_mm": [
+      38.77,
+      38.77,
+      58.22
+    ]
+  },
+  {
+    "id": 76,
+    "mesh": "pic_beverage_tea_te_sencha.mesh",
+    "name": "Té Sencha",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      71.32
+    ],
+    "half_mm": [
+      36.7,
+      36.7,
+      58.22
+    ]
+  },
+  {
+    "id": 77,
+    "mesh": "pic_beverage_tea_te_oolong.mesh",
+    "name": "Té Oolong",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      71.32
+    ],
+    "half_mm": [
+      38.77,
+      38.77,
+      58.22
+    ]
+  },
+  {
+    "id": 78,
+    "mesh": "pic_vatnajokull_still.mesh",
+    "name": "Vatnajökull (Still)",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      91.95
+    ],
+    "half_mm": [
+      41.0,
+      41.0,
+      61.0
+    ]
+  },
+  {
+    "id": 79,
+    "mesh": "pic_vatnajokull_sparkling.mesh",
+    "name": "Vatnajökull (Sparkling)",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      91.95
+    ],
+    "half_mm": [
+      41.0,
+      41.0,
+      61.0
+    ]
+  },
+  {
+    "id": 80,
+    "mesh": "pic_food_fresh_fruits.mesh",
+    "name": "RealFruit — Orange",
+    "hold": "Fruit",
+    "centre_mm": [
+      -0.25,
+      0.1,
+      33.91
+    ],
+    "half_mm": [
+      33.1,
+      33.1,
+      33.1
+    ]
+  },
+  {
+    "id": 81,
+    "mesh": "pic_pizza_locust.mesh",
+    "name": "Locust Pepperoni Pizza",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      5.26
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      5.85
+    ]
+  },
+  {
+    "id": 82,
+    "mesh": "pic_pizza_artichoke.mesh",
+    "name": "Artichoke 'n' Avocado Pizza",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      5.65
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      6.23
+    ]
+  },
+  {
+    "id": 83,
+    "mesh": "pic_pizza_pinapple.mesh",
+    "name": "Tofu'd Tuna and Pineapple Pizza",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      5.29
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      5.88
+    ]
+  },
+  {
+    "id": 84,
+    "mesh": "pic_tamales.mesh",
+    "name": "Loaded Tamale",
+    "hold": "Bar",
+    "centre_mm": [
+      -13.48,
+      1.29,
+      21.0
+    ],
+    "half_mm": [
+      54.0,
+      26.79,
+      25.5
+    ]
+  },
+  {
+    "id": 85,
+    "mesh": "chef_tajine.mesh",
+    "name": "Tajine!",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      7.0
+    ]
+  },
+  {
+    "id": 86,
+    "mesh": "pic_food_dark_choco.mesh",
+    "name": "Dark chocolate",
+    "hold": "Bar",
+    "centre_mm": [
+      -32.0,
+      -0.0,
+      10.74
+    ],
+    "half_mm": [
+      40.0,
+      42.09,
+      11.33
+    ]
+  },
+  {
+    "id": 87,
+    "mesh": "pic_food_milk_choco.mesh",
+    "name": "Milk Chocccolate",
+    "hold": "Bar",
+    "centre_mm": [
+      -32.0,
+      -0.0,
+      10.74
+    ],
+    "half_mm": [
+      40.0,
+      42.09,
+      11.33
+    ]
+  },
+  {
+    "id": 88,
+    "mesh": "pic_norimaki.mesh",
+    "name": "Norimaki",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      7.0
+    ]
+  },
+  {
+    "id": 89,
+    "mesh": "pic_nigiri.mesh",
+    "name": "Nigiri",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      6.85
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      6.85
+    ]
+  },
+  {
+    "id": 90,
+    "mesh": "pic_food_pierres_croissant.mesh",
+    "name": "Pierre's Croissants",
+    "hold": "FlatFood",
+    "centre_mm": [
+      0.0,
+      0.25,
+      18.93
+    ],
+    "half_mm": [
+      78.0,
+      40.75,
+      21.19
+    ]
+  },
+  {
+    "id": 91,
+    "mesh": "pic_food_got_escargot.mesh",
+    "name": "Got Escargot?",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      6.67
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      6.67
+    ]
+  },
+  {
+    "id": 92,
+    "mesh": "pic_food_bellpeppers_and_beef.mesh",
+    "name": "Gojilla",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      57.0,
+      57.0,
+      7.0
+    ]
+  },
+  {
+    "id": 93,
+    "mesh": "chef_hawt_93.mesh",
+    "name": "Cheese HawtDawg",
+    "hold": "Bar",
+    "centre_mm": [
+      -15.48,
+      0.02,
+      22.53
+    ],
+    "half_mm": [
+      54.0,
+      30.52,
+      22.68
+    ]
+  },
+  {
+    "id": 94,
+    "mesh": "chef_hawt_94.mesh",
+    "name": "Chilli HawtDawg",
+    "hold": "Bar",
+    "centre_mm": [
+      -15.48,
+      0.02,
+      22.53
+    ],
+    "half_mm": [
+      54.0,
+      30.52,
+      22.68
+    ]
+  },
+  {
+    "id": 95,
+    "mesh": "chef_hawt_95.mesh",
+    "name": "Hawt Dawg",
+    "hold": "Bar",
+    "centre_mm": [
+      -15.48,
+      0.02,
+      21.53
+    ],
+    "half_mm": [
+      54.0,
+      30.52,
+      21.68
+    ]
+  },
+  {
+    "id": 96,
+    "mesh": "chef_hawt_96.mesh",
+    "name": "Premium HawtDawg",
+    "hold": "Bar",
+    "centre_mm": [
+      -15.48,
+      0.02,
+      21.54
+    ],
+    "half_mm": [
+      54.0,
+      30.52,
+      21.7
+    ]
+  },
+  {
+    "id": 97,
+    "mesh": "pic_comrade_kolyas_premium_black_caviar.mesh",
+    "name": "Comrade Kolya's Premium Black Caviar",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      26.46
+    ],
+    "half_mm": [
+      37.65,
+      37.65,
+      25.2
+    ]
+  },
+  {
+    "id": 98,
+    "mesh": "pic_mre.mesh",
+    "name": "Militech MRE (expired)",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      5.52
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      5.52
+    ]
+  },
+  {
+    "id": 99,
+    "mesh": "pic_hefty_chef_fettuccine_alfred_xxl.mesh",
+    "name": "Hefty Chef Fettuccine Alfredo XXL (discontinued)",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      7.0
+    ]
+  },
+  {
+    "id": 100,
+    "mesh": "pic_mq_055_chromanticore_special.mesh",
+    "name": "ChroManticore Ultraviolet",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      96.41
+    ],
+    "half_mm": [
+      39.11,
+      39.11,
+      61.0
+    ]
+  },
+  {
+    "id": 101,
+    "mesh": "pic_mq_055_pizza.mesh",
+    "name": "Ham and Mushroom Pizza",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      4.24
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      4.72
+    ]
+  },
+  {
+    "id": 102,
+    "mesh": "pic_mq_055_centzon_tequila.mesh",
+    "name": "Centzon Totochtin Indigo",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      118.07
+    ],
+    "half_mm": [
+      36.06,
+      36.06,
+      61.0
+    ]
+  },
+  {
+    "id": 103,
+    "mesh": "pic_alcohol_abydos_classic.mesh",
+    "name": "Abydos Classic",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      104.76
+    ],
+    "half_mm": [
+      33.86,
+      33.86,
+      61.0
+    ]
+  },
+  {
+    "id": 104,
+    "mesh": "pic_alcohol_abydos_kingsize.mesh",
+    "name": "Abydos King Size",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.12
+    ],
+    "half_mm": [
+      41.95,
+      41.95,
+      61.0
+    ]
+  },
+  {
+    "id": 105,
+    "mesh": "pic_alcohol_broseph_ale.mesh",
+    "name": "Broseph Ale",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.75
+    ],
+    "half_mm": [
+      37.0,
+      37.0,
+      61.0
+    ]
+  },
+  {
+    "id": 106,
+    "mesh": "pic_alcohol_broseph_lager.mesh",
+    "name": "Broseph Lager",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.75
+    ],
+    "half_mm": [
+      37.0,
+      37.0,
+      61.0
+    ]
+  },
+  {
+    "id": 107,
+    "mesh": "pic_alcohol_21st_stout.mesh",
+    "name": "21st Stout",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      104.68
+    ],
+    "half_mm": [
+      33.86,
+      33.86,
+      61.0
+    ]
+  },
+  {
+    "id": 108,
+    "mesh": "pic_bumelant.mesh",
+    "name": "Bumelant",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      122.91
+    ],
+    "half_mm": [
+      42.84,
+      42.84,
+      61.0
+    ]
+  },
+  {
+    "id": 109,
+    "mesh": "pic_alcohol_moonshine.mesh",
+    "name": "Chirrisco",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      92.97
+    ],
+    "half_mm": [
+      42.0,
+      42.0,
+      61.0
+    ]
+  },
+  {
+    "id": 110,
+    "mesh": "pic_alcohol_trailerbrew.mesh",
+    "name": "Pitorro",
+    "hold": "Keg",
+    "centre_mm": [
+      0.0,
+      0.0,
+      194.0
+    ],
+    "half_mm": [
+      43.0,
+      10.0,
+      10.0
+    ]
+  },
+  {
+    "id": 111,
+    "mesh": "drink_bottle_p_especial.mesh",
+    "name": "Tequila Especial",
+    "hold": "Handle",
+    "centre_mm": [
+      0.0,
+      -19.0,
+      263.0
+    ],
+    "half_mm": [
+      18.0,
+      38.0,
+      8.0
+    ]
+  },
+  {
+    "id": 112,
+    "mesh": "pic_beverage_coffee_matapang.mesh",
+    "name": "Matapang Coffee",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      59.69
+    ],
+    "half_mm": [
+      36.65,
+      36.65,
+      48.72
+    ]
+  },
+  {
+    "id": 113,
+    "mesh": "pic_nicola.mesh",
+    "name": "NiCola",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 114,
+    "mesh": "pic_beverage_coffee_matapang_black.mesh",
+    "name": "Coffee",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      59.69
+    ],
+    "half_mm": [
+      36.65,
+      36.65,
+      48.72
+    ]
+  },
+  {
+    "id": 115,
+    "mesh": "pic_beverage_coffee_milk.mesh",
+    "name": "Coffee with Syn-Milk",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      67.44
+    ],
+    "half_mm": [
+      23.0,
+      23.0,
+      61.0
+    ]
+  },
+  {
+    "id": 116,
+    "mesh": "pic_beverage_coffee_milk_sugar.mesh",
+    "name": "Latte",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      67.44
+    ],
+    "half_mm": [
+      23.0,
+      23.0,
+      61.0
+    ]
+  },
+  {
+    "id": 117,
+    "mesh": "pic_beverage_coffee_matapang_decaf.mesh",
+    "name": "Matapang Decaf",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      66.42
+    ],
+    "half_mm": [
+      37.39,
+      37.39,
+      54.22
+    ]
+  },
+  {
+    "id": 118,
+    "mesh": "pic_dairing_dairy.mesh",
+    "name": "Dairing Dairy \"Milkshake\"",
+    "hold": "Pack",
+    "centre_mm": [
+      -28.85,
+      -0.0,
+      -76.4
+    ],
+    "half_mm": [
+      26.0,
+      15.96,
+      46.0
+    ]
+  },
+  {
+    "id": 119,
+    "mesh": "pic_spunky_monkey.mesh",
+    "name": "Spunky Monkey",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      91.58
+    ],
+    "half_mm": [
+      35.78,
+      35.78,
+      61.0
+    ]
+  },
+  {
+    "id": 120,
+    "mesh": "pic_spunky_monkey_mint.mesh",
+    "name": "Spunky Monkey Mint",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      91.58
+    ],
+    "half_mm": [
+      35.78,
+      35.78,
+      61.0
+    ]
+  },
+  {
+    "id": 121,
+    "mesh": "pic_cirrus_classic.mesh",
+    "name": "Cirrus Cola Classic",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.45
+    ],
+    "half_mm": [
+      36.12,
+      36.12,
+      55.87
+    ]
+  },
+  {
+    "id": 122,
+    "mesh": "pic_cirrus_lime.mesh",
+    "name": "Cirrus Cola Corn and Lemon",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.45
+    ],
+    "half_mm": [
+      36.12,
+      36.12,
+      55.87
+    ]
+  },
+  {
+    "id": 123,
+    "mesh": "pic_cirrus_light.mesh",
+    "name": "Cirrus Cola Blood Breeze",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.45
+    ],
+    "half_mm": [
+      36.12,
+      36.12,
+      55.87
+    ]
+  },
+  {
+    "id": 124,
+    "mesh": "pic_nicola_blue.mesh",
+    "name": "NiCola Blue",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 125,
+    "mesh": "pic_food_eezybeef.mesh",
+    "name": "EEZYBEEF",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      4.79
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      4.79
+    ]
+  },
+  {
+    "id": 126,
+    "mesh": "pic_food_wonton.mesh",
+    "name": "Wontons",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      7.0
+    ]
+  },
+  {
+    "id": 127,
+    "mesh": "pic_raw_meat.mesh",
+    "name": "Cat Food",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      4.58
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      4.58
+    ]
+  },
+  {
+    "id": 128,
+    "mesh": "pic_holobites_grape_pie.mesh",
+    "name": "Holobites Grape Pie",
+    "hold": "Pack",
+    "centre_mm": [
+      22.52,
+      0.0,
+      -61.94
+    ],
+    "half_mm": [
+      26.0,
+      11.4,
+      46.0
+    ]
+  },
+  {
+    "id": 129,
+    "mesh": "pic_holobites_mint_pie.mesh",
+    "name": "Holobites Mint Pie",
+    "hold": "Pack",
+    "centre_mm": [
+      22.52,
+      0.0,
+      -61.94
+    ],
+    "half_mm": [
+      26.0,
+      11.4,
+      46.0
+    ]
+  },
+  {
+    "id": 130,
+    "mesh": "pic_holobites_peach_pie.mesh",
+    "name": "Holobites Peach Pie",
+    "hold": "Pack",
+    "centre_mm": [
+      22.52,
+      0.0,
+      -61.94
+    ],
+    "half_mm": [
+      26.0,
+      11.4,
+      46.0
+    ]
+  },
+  {
+    "id": 131,
+    "mesh": "pic_orgiatic_salsa_agave.mesh",
+    "name": "Orgiatic Salsa Agave",
+    "hold": "Bar",
+    "centre_mm": [
+      -20.0,
+      0.02,
+      12.42
+    ],
+    "half_mm": [
+      49.0,
+      22.0,
+      9.0
+    ]
+  },
+  {
+    "id": 132,
+    "mesh": "pic_orgiatic_vinegar_chilli.mesh",
+    "name": "Orgiatic Vinegar Chili",
+    "hold": "Bar",
+    "centre_mm": [
+      -20.0,
+      0.02,
+      12.42
+    ],
+    "half_mm": [
+      49.0,
+      22.0,
+      9.0
+    ]
+  },
+  {
+    "id": 133,
+    "mesh": "pic_moonchies_andromeda.mesh",
+    "name": "Moonchies Andromeda",
+    "hold": "Pack",
+    "centre_mm": [
+      -34.79,
+      -0.37,
+      -55.65
+    ],
+    "half_mm": [
+      26.0,
+      14.4,
+      35.74
+    ]
+  },
+  {
+    "id": 134,
+    "mesh": "pic_moonchies_pulsar.mesh",
+    "name": "Moonchies Pulsar",
+    "hold": "Pack",
+    "centre_mm": [
+      -34.79,
+      -0.37,
+      -56.19
+    ],
+    "half_mm": [
+      26.0,
+      14.4,
+      35.22
+    ]
+  },
+  {
+    "id": 135,
+    "mesh": "pic_moonchies_sour_planet.mesh",
+    "name": "Moonchies Sour Planet",
+    "hold": "Bar",
+    "centre_mm": [
+      -42.5,
+      0.0,
+      21.0
+    ],
+    "half_mm": [
+      33.0,
+      3.5,
+      3.5
+    ]
+  },
+  {
+    "id": 136,
+    "mesh": "pic_leelou_beans_lagoon.mesh",
+    "name": "Leelou Beans Lagoon",
+    "hold": "Pack",
+    "centre_mm": [
+      -8.38,
+      -1.36,
+      -72.92
+    ],
+    "half_mm": [
+      25.13,
+      17.41,
+      46.0
+    ]
+  },
+  {
+    "id": 137,
+    "mesh": "pic_leelou_beans_meyer_lemon.mesh",
+    "name": "Leelou Beans Meyer Lemon",
+    "hold": "Pack",
+    "centre_mm": [
+      -8.38,
+      -1.36,
+      -72.92
+    ],
+    "half_mm": [
+      25.13,
+      17.41,
+      46.0
+    ]
+  },
+  {
+    "id": 138,
+    "mesh": "pic_leelou_beans_platain.mesh",
+    "name": "Leelou Beans Plantain",
+    "hold": "Pack",
+    "centre_mm": [
+      -8.38,
+      -1.38,
+      -72.92
+    ],
+    "half_mm": [
+      25.13,
+      17.43,
+      46.0
+    ]
+  },
+  {
+    "id": 139,
+    "mesh": "pic_leelou_beans_tropical.mesh",
+    "name": "Leelou Beans Tropical",
+    "hold": "Pack",
+    "centre_mm": [
+      -8.38,
+      -1.38,
+      -72.92
+    ],
+    "half_mm": [
+      25.13,
+      17.43,
+      46.0
+    ]
+  },
+  {
+    "id": 140,
+    "mesh": "pic_sojasil_eruption.mesh",
+    "name": "Sojasil Eruption",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 141,
+    "mesh": "pic_sojasil_molotov_cocktail.mesh",
+    "name": "Sojasil Molotov Cocktail",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 142,
+    "mesh": "pic_sojasil_nitroglycerin.mesh",
+    "name": "Sojasil Nitroglycerin",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 143,
+    "mesh": "pic_sojasil_radioactive.mesh",
+    "name": "Sojasil Radioactive",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 144,
+    "mesh": "pic_sojasil_second_impact.mesh",
+    "name": "Sojasil Second Impact",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 145,
+    "mesh": "chef_hawt_145.mesh",
+    "name": "Hawt Dawg",
+    "hold": "Bar",
+    "centre_mm": [
+      -15.48,
+      0.02,
+      21.53
+    ],
+    "half_mm": [
+      54.0,
+      30.52,
+      21.68
+    ]
+  },
+  {
+    "id": 146,
+    "mesh": "pic_moonchies_original.mesh",
+    "name": "Moonchies",
+    "hold": "FlatFood",
+    "centre_mm": [
+      0.0,
+      0.0,
+      14.65
+    ],
+    "half_mm": [
+      44.0,
+      44.0,
+      14.65
+    ]
+  },
+  {
+    "id": 147,
+    "mesh": "pic_mr_whitey.mesh",
+    "name": "Mr. Whitey",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 148,
+    "mesh": "pic_orgiatic.mesh",
+    "name": "Orgiatic Omniflave",
+    "hold": "Bar",
+    "centre_mm": [
+      -20.75,
+      0.5,
+      12.0
+    ],
+    "half_mm": [
+      49.0,
+      22.0,
+      9.0
+    ]
+  },
+  {
+    "id": 149,
+    "mesh": "pic_popturd.mesh",
+    "name": "Pop-Turd",
+    "hold": "Pack",
+    "centre_mm": [
+      -21.67,
+      0.04,
+      -71.32
+    ],
+    "half_mm": [
+      26.0,
+      16.51,
+      46.0
+    ]
+  },
+  {
+    "id": 150,
+    "mesh": "pic_soiasil_dynamite.mesh",
+    "name": "Sojasil Dynamite",
+    "hold": "Bar",
+    "centre_mm": [
+      -11.94,
+      -0.01,
+      15.72
+    ],
+    "half_mm": [
+      54.0,
+      19.72,
+      15.97
+    ]
+  },
+  {
+    "id": 151,
+    "mesh": "pic_alcohol_ze_teixeira.mesh",
+    "name": "Pingo Pálido",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      105.42
+    ],
+    "half_mm": [
+      35.0,
+      35.0,
+      61.0
+    ]
+  },
+  {
+    "id": 152,
+    "mesh": "pic_odickin.mesh",
+    "name": "O'Dickin Whiskey",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.8
+    ],
+    "half_mm": [
+      34.0,
+      34.0,
+      61.0
+    ]
+  },
+  {
+    "id": 153,
+    "mesh": "pic_bolshevik.mesh",
+    "name": "Bolshevik Vodka",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      128.65
+    ],
+    "half_mm": [
+      40.09,
+      40.09,
+      61.0
+    ]
+  },
+  {
+    "id": 154,
+    "mesh": "pic_alcohol_conine.mesh",
+    "name": "Conine",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      113.84
+    ],
+    "half_mm": [
+      42.66,
+      42.66,
+      61.0
+    ]
+  },
+  {
+    "id": 155,
+    "mesh": "pic_joe_tiels.mesh",
+    "name": "Joe Tiel's Okie Hooch",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      110.77
+    ],
+    "half_mm": [
+      33.0,
+      33.0,
+      61.0
+    ]
+  },
+  {
+    "id": 156,
+    "mesh": "pic_alcohol_papa_garcin.mesh",
+    "name": "Papa Garcin",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      113.85
+    ],
+    "half_mm": [
+      33.96,
+      33.96,
+      61.0
+    ]
+  },
+  {
+    "id": 157,
+    "mesh": "pic_alcohol_blue_grass.mesh",
+    "name": "Blue Grass",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      118.0
+    ],
+    "half_mm": [
+      39.72,
+      39.72,
+      61.0
+    ]
+  },
+  {
+    "id": 158,
+    "mesh": "pic_nicola_fire.mesh",
+    "name": "NiCola Fire",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 159,
+    "mesh": "pic_beverage_soulhiker.mesh",
+    "name": "Soulhiker",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      96.34
+    ],
+    "half_mm": [
+      39.11,
+      39.11,
+      61.0
+    ]
+  },
+  {
+    "id": 160,
+    "mesh": "pic_beverages_oolong.mesh",
+    "name": "Oolong Tea",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      81.12
+    ],
+    "half_mm": [
+      38.0,
+      38.0,
+      61.0
+    ]
+  },
+  {
+    "id": 161,
+    "mesh": "pic_tiancha_pomegranate.mesh",
+    "name": "Tiancha Pomegranate",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      35.63,
+      35.63,
+      55.84
+    ]
+  },
+  {
+    "id": 162,
+    "mesh": "pic_tiancha_berry.mesh",
+    "name": "Tiancha",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      35.63,
+      35.63,
+      55.84
+    ]
+  },
+  {
+    "id": 163,
+    "mesh": "pic_soop.mesh",
+    "name": "Soop",
+    "hold": "Pack",
+    "centre_mm": [
+      -24.77,
+      0.0,
+      -88.42
+    ],
+    "half_mm": [
+      26.0,
+      12.08,
+      46.0
+    ]
+  },
+  {
+    "id": 164,
+    "mesh": "pic_nicola_red.mesh",
+    "name": "NiCola Sakura",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 165,
+    "mesh": "pic_beverage_realwater_still.mesh",
+    "name": "Real Water (Still)",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 166,
+    "mesh": "pic_beverage_realwater_sparkling.mesh",
+    "name": "Real Water (Sparkling)",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      37.18,
+      37.18,
+      55.84
+    ]
+  },
+  {
+    "id": 167,
+    "mesh": "pic_beverages_naranjita_classic.mesh",
+    "name": "Naranjita Classic",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.87
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 168,
+    "mesh": "pic_beverages_naranjita_zero.mesh",
+    "name": "Naranjita Zero",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.87
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 169,
+    "mesh": "pic_chromanticore.mesh",
+    "name": "ChroManticore",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.87
+    ],
+    "half_mm": [
+      37.72,
+      37.72,
+      61.0
+    ]
+  },
+  {
+    "id": 170,
+    "mesh": "pic_tiancha_kumquat.mesh",
+    "name": "Tiancha Kumquat",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      35.63,
+      35.63,
+      55.84
+    ]
+  },
+  {
+    "id": 171,
+    "mesh": "pic_tiancha_mango.mesh",
+    "name": "Tiancha Pomelo",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      68.41
+    ],
+    "half_mm": [
+      35.63,
+      35.63,
+      55.84
+    ]
+  },
+  {
+    "id": 172,
+    "mesh": "pic_food_synthsnack.mesh",
+    "name": "SynthSnack",
+    "hold": "Pack",
+    "centre_mm": [
+      -33.8,
+      0.0,
+      -97.15
+    ],
+    "half_mm": [
+      26.0,
+      11.01,
+      46.0
+    ]
+  },
+  {
+    "id": 173,
+    "mesh": "pic_jambalaya.mesh",
+    "name": "Jambalaya",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "half_mm": [
+      69.0,
+      59.0,
+      7.0
+    ]
+  },
+  {
+    "id": 174,
+    "mesh": "pic_food_mrwhitey_adam.mesh",
+    "name": "Mr. Whitey Mint",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 175,
+    "mesh": "pic_burrito_xxl_gold.mesh",
+    "name": "Burrito XXL Rosado",
+    "hold": "Bar",
+    "centre_mm": [
+      -18.57,
+      0.13,
+      18.13
+    ],
+    "half_mm": [
+      53.94,
+      21.15,
+      20.13
+    ]
+  },
+  {
+    "id": 176,
+    "mesh": "pic_burritoxxxturquesa.mesh",
+    "name": "Burrito XXL Turquesa",
+    "hold": "Bar",
+    "centre_mm": [
+      -18.58,
+      0.13,
+      18.13
+    ],
+    "half_mm": [
+      53.93,
+      21.15,
+      20.13
+    ]
+  },
+  {
+    "id": 177,
+    "mesh": "pic_food_mrwhitey_mint.mesh",
+    "name": "Mr. Whitey Crystal",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 178,
+    "mesh": "pic_mr_whitey_spice.mesh",
+    "name": "Mr. Whitey Spiced",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 179,
+    "mesh": "pic_taco.mesh",
+    "name": "Taco",
+    "hold": "Bar",
+    "centre_mm": [
+      0.33,
+      0.06,
+      18.01
+    ],
+    "half_mm": [
+      55.0,
+      27.48,
+      29.2
+    ]
+  },
+  {
+    "id": 180,
+    "mesh": "pic_shwabshwab_grape.mesh",
+    "name": "Shwabshwab Grape",
+    "hold": "Palm",
+    "centre_mm": [
+      0.0,
+      1.5,
+      7.29
+    ],
+    "half_mm": [
+      36.4,
+      28.5,
+      7.09
+    ]
+  },
+  {
+    "id": 181,
+    "mesh": "pic_shwabshwab_ketchup.mesh",
+    "name": "Shwabshwab Ketchup",
+    "hold": "Palm",
+    "centre_mm": [
+      0.0,
+      1.5,
+      7.29
+    ],
+    "half_mm": [
+      36.4,
+      28.5,
+      7.09
+    ]
+  },
+  {
+    "id": 182,
+    "mesh": "pic_shwabshwab_blue.mesh",
+    "name": "Shwabshwab Blue",
+    "hold": "Palm",
+    "centre_mm": [
+      0.0,
+      1.5,
+      7.29
+    ],
+    "half_mm": [
+      36.4,
+      28.5,
+      7.09
+    ]
+  },
+  {
+    "id": 183,
+    "mesh": "pic_food_rammmmen.mesh",
+    "name": "RaMMMMen",
+    "hold": "Support",
+    "centre_mm": [
+      0.0,
+      0.0,
+      6.95
+    ],
+    "half_mm": [
+      69.0,
+      53.62,
+      6.95
+    ]
+  },
+  {
+    "id": 184,
+    "mesh": "pic_slaughterhouse_vegetarian.mesh",
+    "name": "Slaughterhouse Veggie",
+    "hold": "Pack",
+    "centre_mm": [
+      -35.09,
+      0.0,
+      -91.47
+    ],
+    "half_mm": [
+      26.0,
+      11.65,
+      46.0
+    ]
+  },
+  {
+    "id": 185,
+    "mesh": "pic_slaughterhouse.mesh",
+    "name": "Slaughterhouse Jerky",
+    "hold": "Pack",
+    "centre_mm": [
+      -35.09,
+      0.0,
+      -91.47
+    ],
+    "half_mm": [
+      26.0,
+      11.65,
+      46.0
+    ]
+  },
+  {
+    "id": 186,
+    "mesh": "pic_burrito.mesh",
+    "name": "Burrito XXL",
+    "hold": "Bar",
+    "centre_mm": [
+      -18.56,
+      0.13,
+      18.13
+    ],
+    "half_mm": [
+      53.95,
+      21.15,
+      20.13
+    ]
+  },
+  {
+    "id": 187,
+    "mesh": "pic_food_meat_delight.mesh",
+    "name": "All Foods Meat Delight",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      52.5
+    ],
+    "half_mm": [
+      19.08,
+      19.08,
+      50.0
+    ]
+  },
+  {
+    "id": 188,
+    "mesh": "pic_food_veggie_delight.mesh",
+    "name": "All Foods Veggie Delight",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      52.5
+    ],
+    "half_mm": [
+      19.08,
+      19.08,
+      50.0
+    ]
+  },
+  {
+    "id": 189,
+    "mesh": "pic_food_slaughterhouse_prime.mesh",
+    "name": "Slaughterhouse Prime",
+    "hold": "Pack",
+    "centre_mm": [
+      -35.09,
+      0.0,
+      -91.47
+    ],
+    "half_mm": [
+      26.0,
+      11.65,
+      46.0
+    ]
+  },
+  {
+    "id": 190,
+    "mesh": "pic_food_yikes_tofubar.mesh",
+    "name": "Yikes! Tofu Bar",
+    "hold": "Bar",
+    "centre_mm": [
+      -12.64,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      54.0,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 191,
+    "mesh": "pic_food_ave_seitan.mesh",
+    "name": "Ave Saitan",
+    "hold": "FlatFood",
+    "centre_mm": [
+      0.2,
+      0.07,
+      11.85
+    ],
+    "half_mm": [
+      71.33,
+      22.41,
+      12.13
+    ]
+  },
+  {
+    "id": 192,
+    "mesh": "pic_bzzzzzt.mesh",
+    "name": "Bzzzzt! Energy Drink (recalled)",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      95.76
+    ],
+    "half_mm": [
+      37.82,
+      37.82,
+      61.0
+    ]
+  },
+  {
+    "id": 193,
+    "mesh": "pic_sardines.mesh",
+    "name": "Phish & Chips",
+    "hold": "Pack",
+    "centre_mm": [
+      -14.5,
+      -0.61,
+      -83.48
+    ],
+    "half_mm": [
+      26.0,
+      13.01,
+      46.0
+    ]
+  },
+  {
+    "id": 194,
+    "mesh": "pic_alcohol_chirrisco.mesh",
+    "name": "Moonshine",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      46.62
+    ],
+    "half_mm": [
+      45.0,
+      45.0,
+      44.4
+    ]
+  },
+  {
+    "id": 195,
+    "mesh": "pic_alcohol_pitorro.mesh",
+    "name": "Trailerbrew Beer",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      93.19
+    ],
+    "half_mm": [
+      43.0,
+      43.0,
+      61.0
+    ]
+  },
+  {
+    "id": 196,
+    "mesh": "pic_beverage_purified_rainwater.mesh",
+    "name": "Filtered Rainwater",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      100.21
+    ],
+    "half_mm": [
+      34.0,
+      34.0,
+      61.0
+    ]
+  },
+  {
+    "id": 197,
+    "mesh": "pic_cactus_juice.mesh",
+    "name": "Cactus Juice",
+    "hold": "Pack",
+    "centre_mm": [
+      -28.85,
+      -0.0,
+      -76.05
+    ],
+    "half_mm": [
+      26.0,
+      15.96,
+      46.0
+    ]
+  },
+  {
+    "id": 198,
+    "mesh": "pic_food_soy_paste.mesh",
+    "name": "Soy Paste",
+    "hold": "Pack",
+    "centre_mm": [
+      32.4,
+      0.0,
+      -61.94
+    ],
+    "half_mm": [
+      26.0,
+      11.4,
+      46.0
+    ]
+  },
+  {
+    "id": 199,
+    "mesh": "pic_dried_meat.mesh",
+    "name": "Dried Meat",
+    "hold": "Bar",
+    "centre_mm": [
+      -13.01,
+      0.0,
+      5.6
+    ],
+    "half_mm": [
+      54.0,
+      17.0,
+      5.69
+    ]
+  },
+  {
+    "id": 200,
+    "mesh": "pic_mq_055_pierog.mesh",
+    "name": "Galician Pierogi",
+    "hold": "FlatFood",
+    "centre_mm": [
+      0.0,
+      -1.94,
+      15.0
+    ],
+    "half_mm": [
+      50.57,
+      35.64,
+      16.3
+    ]
+  },
+  {
+    "id": 201,
+    "mesh": "pic_prototype_pseudoembryonic_cell_builder.mesh",
+    "name": "Prototype Pseudoembryonic Cell Builder",
+    "hold": "Palm",
+    "centre_mm": [
+      -0.44,
+      -0.22,
+      3.61
+    ],
+    "half_mm": [
+      14.63,
+      9.95,
+      3.65
+    ]
+  },
+  {
+    "id": 202,
+    "mesh": "pic_dendritic_protoplasma_supplier.mesh",
+    "name": "Dendritic Protoplasma Supplier",
+    "hold": "Palm",
+    "centre_mm": [
+      -0.8,
+      -2.1,
+      3.61
+    ],
+    "half_mm": [
+      18.26,
+      12.88,
+      3.65
+    ]
+  },
+  {
+    "id": 203,
+    "mesh": "pic_military_grade_lactic_acid_recyclers.mesh",
+    "name": "Military-Grade Lactic Acid Recyclers",
+    "hold": "Palm",
+    "centre_mm": [
+      -0.8,
+      -2.1,
+      3.61
+    ],
+    "half_mm": [
+      18.26,
+      12.88,
+      3.65
+    ]
+  },
+  {
+    "id": 204,
+    "mesh": "pic_mq_055_kopi_kadal.mesh",
+    "name": "Kopi Kadal Coffee",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      49.52
+    ],
+    "half_mm": [
+      38.89,
+      38.89,
+      40.43
+    ]
+  },
+  {
+    "id": 205,
+    "mesh": "pic_mq_055_cupcake.mesh",
+    "name": "Sweets for Sweetie Cupcake",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      28.56
+    ],
+    "half_mm": [
+      33.0,
+      33.0,
+      27.2
+    ]
+  },
+  {
+    "id": 206,
+    "mesh": "pic_mystery_bag.mesh",
+    "name": "Exotic flora and fungi mystery bag",
+    "hold": "Palm",
+    "centre_mm": [
+      -0.8,
+      -2.1,
+      3.61
+    ],
+    "half_mm": [
+      18.26,
+      12.88,
+      3.65
+    ]
+  },
+  {
+    "id": 207,
+    "mesh": "pic_calavera_feliz.mesh",
+    "name": "Calavera Feliz",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.63
+    ],
+    "half_mm": [
+      45.54,
+      45.54,
+      61.0
+    ]
+  },
+  {
+    "id": 208,
+    "mesh": "pic_david_martinez_drink.mesh",
+    "name": "The David Martinez",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      39.48
+    ],
+    "half_mm": [
+      36.0,
+      36.0,
+      37.6
+    ]
+  },
+  {
+    "id": 209,
+    "mesh": "pic_alcohol_massy_armagnac.mesh",
+    "name": "Armagnac Massy",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      79.36
+    ],
+    "half_mm": [
+      26.0,
+      26.0,
+      61.0
+    ]
+  },
+  {
+    "id": 210,
+    "mesh": "pic_alcohol_sake_utagawa.mesh",
+    "name": "Sake Utagawa",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      113.84
+    ],
+    "half_mm": [
+      40.8,
+      40.8,
+      61.0
+    ]
+  },
+  {
+    "id": 211,
+    "mesh": "pic_alcohol_baalbek_arak.mesh",
+    "name": "Baalbek Arak",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      92.78
+    ],
+    "half_mm": [
+      44.54,
+      44.54,
+      61.0
+    ]
+  },
+  {
+    "id": 212,
+    "mesh": "pic_alcohol_romvlvs_gin.mesh",
+    "name": "ROMVLVS GIN",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      113.97
+    ],
+    "half_mm": [
+      37.79,
+      37.79,
+      61.0
+    ]
+  },
+  {
+    "id": 213,
+    "mesh": "pic_alcohol_paul_night.mesh",
+    "name": "Paul Night",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      93.75
+    ],
+    "half_mm": [
+      35.0,
+      35.0,
+      61.0
+    ]
+  },
+  {
+    "id": 214,
+    "mesh": "pic_johnny_silverhand.mesh",
+    "name": "Johnny Silverhand",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      40.74
+    ],
+    "half_mm": [
+      44.0,
+      44.0,
+      38.8
+    ]
+  },
+  {
+    "id": 215,
+    "mesh": "pic_jackie_welles.mesh",
+    "name": "Jackie Welles",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      42.84
+    ],
+    "half_mm": [
+      39.0,
+      39.0,
+      40.8
+    ]
+  },
+  {
+    "id": 216,
+    "mesh": "pic_alcohol_chateu_delen.mesh",
+    "name": "Chateau Delen 2012",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      130.64
+    ],
+    "half_mm": [
+      42.49,
+      42.49,
+      61.0
+    ]
+  },
+  {
+    "id": 217,
+    "mesh": "rx_inhaler_1_royce_blacklace.mesh",
+    "name": "Black Lace",
+    "hold": "Device",
+    "centre_mm": [
+      0.0,
+      0.0,
+      78.0
+    ],
+    "half_mm": [
+      24.0,
+      22.0,
+      33.0
+    ]
+  },
+  {
+    "id": 218,
+    "mesh": "rx_ol_donkey.mesh",
+    "name": "Ol' Donkey",
+    "hold": "Pack",
+    "centre_mm": [
+      -8.24,
+      0.0,
+      50.53
+    ],
+    "half_mm": [
+      24.73,
+      12.72,
+      46.0
+    ]
+  },
+  {
+    "id": 219,
+    "mesh": "rx_asskick.mesh",
+    "name": "AssKick",
+    "hold": "Device",
+    "centre_mm": [
+      0.0,
+      0.0,
+      54.0
+    ],
+    "half_mm": [
+      16.0,
+      16.0,
+      45.0
+    ]
+  },
+  {
+    "id": 220,
+    "mesh": "rx_oxygen_booster.mesh",
+    "name": "Oxy Booster",
+    "hold": "Device",
+    "centre_mm": [
+      0.0,
+      0.0,
+      54.0
+    ],
+    "half_mm": [
+      16.0,
+      16.0,
+      45.0
+    ]
+  },
+  {
+    "id": 221,
+    "mesh": "rx_ram_nugs.mesh",
+    "name": "RAM Nugs",
+    "hold": "Pack",
+    "centre_mm": [
+      -11.22,
+      0.0,
+      46.24
+    ],
+    "half_mm": [
+      26.0,
+      19.76,
+      45.05
+    ]
+  },
+  {
+    "id": 222,
+    "mesh": "rx_stamina_tube.mesh",
+    "name": "Jellytricity",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      93.0
+    ],
+    "half_mm": [
+      16.0,
+      16.0,
+      55.6
+    ]
+  },
+  {
+    "id": 223,
+    "mesh": "rx_carry_capacity_booster.mesh",
+    "name": "Capacity Booster",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      32.34
+    ],
+    "half_mm": [
+      31.29,
+      31.29,
+      30.8
+    ]
+  },
+  {
+    "id": 224,
+    "mesh": "rx_memory_booster.mesh",
+    "name": "RAM Jolt",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      32.34
+    ],
+    "half_mm": [
+      31.29,
+      31.29,
+      30.8
+    ]
+  },
+  {
+    "id": 225,
+    "mesh": "rx_stamina_booster.mesh",
+    "name": "Stamina Booster",
+    "hold": "Body",
+    "centre_mm": [
+      0.0,
+      0.0,
+      32.34
+    ],
+    "half_mm": [
+      31.29,
+      31.29,
+      30.8
+    ]
+  },
+  {
+    "id": 226,
+    "mesh": "rx_health_booster.mesh",
+    "name": "Health Booster",
+    "hold": "Pack",
+    "centre_mm": [
+      -22.0,
+      10.0,
+      61.0
+    ],
+    "half_mm": [
+      26.0,
+      10.0,
+      46.0
+    ]
+  },
+  {
+    "id": 301,
+    "mesh": "chef_pear.mesh",
+    "name": "RealFruit — Pear",
+    "hold": "Fruit",
+    "centre_mm": [
+      -25.92,
+      -0.26,
+      32.01
+    ],
+    "half_mm": [
+      30.41,
+      30.41,
+      30.41
+    ]
+  },
+  {
+    "id": 302,
+    "mesh": "chef_apple.mesh",
+    "name": "RealFruit — Apple",
+    "hold": "Fruit",
+    "centre_mm": [
+      -6.51,
+      0.38,
+      35.17
+    ],
+    "half_mm": [
+      34.64,
+      34.64,
+      34.64
+    ]
+  },
+  {
+    "id": 303,
+    "mesh": "chef_banana.mesh",
+    "name": "RealFruit — Banana",
+    "hold": "Bar",
+    "centre_mm": [
+      -6.34,
+      0.42,
+      17.0
+    ],
+    "half_mm": [
+      55.0,
+      27.44,
+      16.52
+    ]
+  }
+]
