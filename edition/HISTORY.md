@@ -4,6 +4,7 @@ These are development milestones. Later changes supersede earlier controls. Use 
 
 | Revision | Change |
 | --- | --- |
+| r132 | Give 40 tearable packages a tear sound, five metal crowns a bottle-opening sound and 21 caps and lids a short pop. Use the first crunch for each accepted pepper chip. Keep can tabs and fitted stoppers unchanged. |
 | r131 | Add three Shwabshwab and three Burrito XXL packages with left-hand support and right-trigger opening. Use 155 VR world appearances and keep 14 original. Add reverse faces to opaque surfaces, connect the split hot dog rolls, center the Pitorro gauge, adjust Pingo Pálido and redraw Baalbek, Capacity Booster, RAM Jolt and Stamina Booster. Darken Kopi Kadal coffee. Synchronize Trailerbrew grain with the liquid surface. |
 | r130 | Select 149 VR world appearances and preserve 20 vanilla models. Add 14 tearable wrappers with new Sojasil and Mr. Whitey prints. Extract Sour Planet or Moonchies Original from separate pouches. Add Omniflave’s tear tab and five flavor tabs. Update Toomato and Soulhiker, close all pizza crusts, contour moving liquids through three fills and hold lidded drinks static. |
 | r129 | Run the full game action on the first accepted bite or sip. Keep the remaining portions on the physical item independently of inventory. Use catalog models for vendor purchases and 169 named world item records. |

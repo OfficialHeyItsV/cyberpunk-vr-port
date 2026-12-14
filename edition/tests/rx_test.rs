@@ -327,31 +327,76 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  assert!(!hold.step(0,true,false,false));
  assert!(hold.step(0,false,true,false));
 }
-#[test]fn bottle_audio_only_on_commit(){
- let mut counts=[0;3];
+#[test]fn opening_audio_only_on_commit(){
+ let mut counts=[0;4];
  for model in &data::MODELS {
   let Some(clip)=opening_clip(model) else{continue};
-  let a=accessory(model).unwrap();
+  let a=strip(model).or_else(||accessory(model)).unwrap();
   if a.kind==AccessKind::Tab {assert_eq!(clip,"VRConsume/can_open.wav");continue;}
+  assert!(!a.kind.portion());
   let k=match clip {
    "VRConsume/bottle_open.wav"=>0,
    "VRConsume/stopper_open.wav"=>1,
    "VRConsume/twist_open.wav"=>2,
+   "VRConsume/plastic_tear.wav"=>3,
    _=>panic!("unknown clip")
   };
   counts[k]+=1;
   reset_rx();CRACKS.set(0);OPENED.set("");
-  let mut s=new(model,42,FOOD);s.held.swap(0,1);
-  s.held[1].as_mut().unwrap().local=Some((ZERO,Q0));
-  HAND.set([0.8,0.,0.]);for t in [0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  let mut s=new(model,42,FOOD);
+  let parent=if a.kind.right() {0} else {1};
+  if parent==1 {s.held.swap(0,1);}
+  let h=s.held[parent].as_mut().unwrap();h.local=Some((ZERO,Q0));h.path=None;
+  let tap=|s:&mut State,t| if parent==1 {buttons(s,t,0.,false,0.016)} else {buttons(s,0.,t,false,0.016)};
+  HAND.set([0.8,0.,0.]);for t in [0.,1.,0.]{tap(&mut s,t);}
   assert_eq!(CRACKS.get(),0);
   HAND.set(touch_point(a));
-  for t in [0.,1.,1.,0.,1.,0.,1.,0.]{buttons(&mut s,t,0.,false,0.016);}
+  for t in [0.,1.,1.,0.,1.,0.]{tap(&mut s,t);}
+  let h=s.held[parent].as_mut().unwrap();
+  assert!(h.opened,"{}",model.mesh);
+  expose(h);
   assert_eq!(CRACKS.get(),1,"{}",model.mesh);
   assert_eq!(OPENED.get(),clip);
-  assert!(s.held[1].as_ref().unwrap().opened);
  }
- assert_eq!(counts,[5,20,10]);
+ assert_eq!(counts,[5,20,21,40]);
+}
+
+#[test]fn chip_crunch_is_one_per_accepted_piece(){
+ let chips=data::MODELS.iter().find(|m|pose_number(m)==60).unwrap();
+ assert_eq!(data::MODELS.iter().filter(|m|bite_clip(m).is_some()).count(),1);
+ for refused in [true,false] {
+  reset_rx();CRACKS.set(0);DEFAULT_FOOD_SOUNDS.set(0);
+  let mut s=new(chips,42,FOOD);
+  bite(&mut s,&(),0);assert_eq!(CRACKS.get(),0);
+  let h=s.held[0].as_mut().unwrap();
+  expose(h);assert_eq!(OPENED.get(),"VRConsume/plastic_tear.wav");CRACKS.set(0);
+  bite(&mut s,&(),0);assert_eq!(CRACKS.get(),0);
+  REFUSE.set(refused);
+  for n in 1..=3 {
+   s.held[0].as_mut().unwrap().portion=true;
+   bite(&mut s,&(),0);
+   if refused {assert_eq!(CRACKS.get(),0);break}
+   assert_eq!(OPENED.get(),"VRConsume/chip_crunch.wav");assert_eq!(CRACKS.get(),n);
+   s.held[0].as_mut().unwrap().portion=false;
+   bite(&mut s,&(),0);assert_eq!(CRACKS.get(),n);
+  }
+  assert_eq!(DEFAULT_FOOD_SOUNDS.get(),0);
+ }
+ reset_rx();let mut s=new(chips,42,FOOD);
+ let h=s.held[0].as_mut().unwrap();h.opened=true;h.portion=true;
+ VOICE_FREE.set(false);bite(&mut s,&(),0);VOICE_FREE.set(true);
+ assert_eq!(DEFAULT_FOOD_SOUNDS.get(),1);
+}
+
+#[test]fn pill_lids_and_tear_off_medicine_strips_have_different_sounds(){
+ for m in &data::MODELS {
+  match drug(m) {
+   218|221=>assert_eq!(opening_clip(m),Some("VRConsume/plastic_tear.wav")),
+   222..=225=>assert_eq!(opening_clip(m),Some("VRConsume/twist_open.wav")),
+   226=>assert_eq!(opening_clip(m),None),
+   _=>{}
+  }
+ }
 }
 #[test]fn each_tab_cracks_once_and_only_in_reach(){
  let mut n=0;

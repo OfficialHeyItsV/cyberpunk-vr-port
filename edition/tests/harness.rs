@@ -100,7 +100,10 @@ fn hand_world(_:usize)->Option<V3>{Some(HAND.get())}
 enum A<'a>{H(&'a Handle),N(f64),B(bool),Id}
 fn item(_: &[u64;2])->A<'_>{A::Id}
 fn script_item(_: &str,_:&Handle)->Option<[u64;2]>{Some([42,0])}
-fn script(_: &str,_:&[A]){}
+thread_local!{static DEFAULT_FOOD_SOUNDS:Cell<usize>=Cell::new(0);}
+fn script(name: &str,_:&[A]){
+ if name=="VRConSound" {DEFAULT_FOOD_SOUNDS.set(DEFAULT_FOOD_SOUNDS.get()+1);}
+}
 fn m<T:Default>(_:&Handle, n:&str,_:&[Value])->Result<T,()>{assert_eq!(n,"IsInCombat");Ok(T::default())}
 thread_local!{static EQUIP:Cell<i32>=Cell::new(1);}
 fn neck()->Option<V3>{Some(ZERO)}
@@ -139,7 +142,11 @@ mod test_world{
  }
  fn injector_feedback(_:&Handle){HEAL_FX.set(HEAL_FX.get()+1);}
  thread_local!{static OPENED:Cell<&'static str>=Cell::new("");}
- fn play_opening(name:&'static str){OPENED.set(name);CRACKS.set(CRACKS.get()+1);}
+ thread_local!{static VOICE_FREE:Cell<bool>=Cell::new(true);}
+ fn play_item_sound(name:&'static str)->bool{
+   if !VOICE_FREE.get(){return false}
+   OPENED.set(name);CRACKS.set(CRACKS.get()+1);true
+ }
  fn cradle_case(_:usize){}
  fn apply_fit(_:usize,_:&HandFit){}
  fn syringe_grip(_:usize,_:bool){}
