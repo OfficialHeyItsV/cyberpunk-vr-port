@@ -34,7 +34,7 @@ fn open_rx(i:u16)->State{
   let m=data::MODELS.iter().find(|m|pose_number(m)==i).unwrap();
   let mut s=new(m,42,FOOD);s.held.swap(0,1);
   let a=accessory(m).unwrap();
-  assert_eq!(a.bits,mask);assert!(hand_fit(m,mask,0).is_some());
+  assert_eq!(a.bits,mask);assert!(hand_fit(m,mask,0,1,false).is_some());
   assert_eq!(opening_clip(m).unwrap(),format!("VRConsume/{clip}.wav"));
   let h=s.held[1].as_mut().unwrap();
   assert!(locked(h));assert_eq!(h.glass.mask & mask,mask);
@@ -396,7 +396,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   for t in [0.,1.,1.,0.,1.,0.]{tap(&mut s,t);}
   let h=s.held[parent].as_mut().unwrap();
   assert!(h.opened,"{}",model.mesh);
-  expose(h);
+  expose(h,0,1.,&());
   assert_eq!(CRACKS.get(),1,"{}",model.mesh);
   assert_eq!(OPENED.get(),clip);
  }
@@ -411,7 +411,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   let mut s=new(chips,42,FOOD);
   bite(&mut s,&(),0);assert_eq!(CRACKS.get(),0);
   let h=s.held[0].as_mut().unwrap();
-  expose(h);assert_eq!(OPENED.get(),"VRConsume/plastic_tear.wav");CRACKS.set(0);
+  expose(h,0,1.,&());assert_eq!(OPENED.get(),"VRConsume/plastic_tear.wav");CRACKS.set(0);
   bite(&mut s,&(),0);assert_eq!(CRACKS.get(),0);
   REFUSE.set(refused);
   for n in 1..=3 {
@@ -592,7 +592,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
     let mut p=palm(side).unwrap();
     p.n=[if side==0 {1.}else{-1.},0.,0.];
     let mut t=con::take(con::UP,v3(m.min),v3(m.max),&p,false).unwrap();
-    let f=hand_fit(m,0,j).unwrap_or_else(||panic!("{} {}",m.mesh,m.look));
+    let f=hand_fit(m,0,j,side,j!=0).unwrap_or_else(||panic!("{} {}",m.mesh,m.look));
     let (pos,q)=f.place(&p,side,&mut t).unwrap();
     assert!(pos.into_iter().all(|x|x.is_finite() && x.abs()<0.20));
     let axes=[p.n,p.d,p.t];
@@ -607,7 +607,7 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   }
   for a in [strip(m),accessory(m)].into_iter().flatten(){
    if a.bits!=0 && !(drug(m)==226 && a.kind==AccessKind::Dose) {
-    assert!(hand_fit(m,a.bits,0).is_some(),"{} {}",m.mesh,a.bits);
+    assert!(hand_fit(m,a.bits,0,1,true).is_some(),"{} {}",m.mesh,a.bits);
    }
   }
  }
@@ -806,7 +806,7 @@ fn eat_detached_portion(s:&mut State){
         let h=s.held[0].as_mut().unwrap();
         assert!(locked(h));
         assert_eq!(h.glass.mask,if pose_number(m)==61 {463}else{15});
-        expose(h);
+        expose(h,0,1.,&());
         assert!(!locked(h));
         assert_eq!(h.glass.mask,!15);
         for _ in 1..3 {
@@ -822,7 +822,7 @@ fn eat_detached_portion(s:&mut State){
     for m in data::MODELS.iter().filter(|m| snack_bag(m)){
         n+=1;
         assert_eq!(fixed_side(m),Some(0));
-        for bit in [1,2,snack_bits(m)] {assert!(hand_fit(m,bit,0).is_some());}
+        for bit in [1,2,snack_bits(m)] {assert!(hand_fit(m,bit,0,1,true).is_some());}
         if burrito(m) {assert_eq!(accessory(m).unwrap().bits,28);}
         reset_rx();COUNT.set(2);BITES.set(0);AT.set(ZERO);
         let mut s=new(m,42,FOOD);
@@ -891,7 +891,7 @@ fn eat_detached_portion(s:&mut State){
  assert!(s.held.iter().all(Option::is_none));
  BUSY_HAND.set(None);s.clock+=0.2;world_frame(&mut s,&());assert_eq!(WORLD_ID.get(),None);
  let h=s.held[1].as_mut().unwrap();assert_eq!(pose_number(h.model),59);assert!(locked(h));
- expose(h);assert_eq!(COUNT.get(),1);assert_eq!(BITES.get(),0);
+ expose(h,0,1.,&());assert_eq!(COUNT.get(),1);assert_eq!(BITES.get(),0);
  for _ in 0..3 {bite(&mut s,&(),1);assert_eq!(COUNT.get(),0);assert_eq!(BITES.get(),1);}
 }
 #[test]fn sip_only_from_the_exposed_end_of_a_rotated_pouch(){
@@ -912,7 +912,7 @@ fn eat_detached_portion(s:&mut State){
     };
     approach(&mut s,0.18);approach(&mut s,0.02);
     assert_eq!(BITES.get(),0);
-    expose(s.held[side].as_mut().unwrap());
+    expose(s.held[side].as_mut().unwrap(),side,s.clock,&());
     for j in 0..3 {
      approach(&mut s,0.18);approach(&mut s,0.08);approach(&mut s,-0.04);
      assert_eq!(s.held[side].as_ref().unwrap().bites,j);
@@ -942,7 +942,7 @@ fn eat_detached_portion(s:&mut State){
    for stage in 0..=3 {
     let mut t=catalogue_take(model,&p).unwrap();
     assert_eq!(t.hold,con::UP,"{id}");
-    let fit=hand_fit(model,0,stage).unwrap();
+    let fit=hand_fit(model,0,stage,side,stage!=0).unwrap();
     let (centre,q)=fit.place(&p,side,&mut t).unwrap();
     let local=con::origin(centre,q,t.centre);
     for n in 0..24 {
@@ -989,10 +989,10 @@ fn printed_faces_follow_the_grip_and_unwrapped_portions_keep_their_fit() {
             for bites in 0..=3 {
                 let mut t = catalogue_take(model,&p).unwrap();
                 let part = if snack_bag(model) { 2 } else { 0 };
-                let fit = hand_fit(model,part,bites).unwrap();
+                let fit = hand_fit(model,part,bites,side,bites!=0).unwrap();
                 let (seat,q) = fit.place(&p,side,&mut t).unwrap();
                 let local = con::origin(seat,q,t.centre);
-                let pose = |target| face_label(model,bites,false,t.hold,t.centre,local,target,p);
+                let pose = |target| face_label(model,bites,false,t.hold,t.centre,local,target,p,side);
                 for target in [None,Some(ZERO),Some([0.,0.,0.5]),Some([f64::NAN,0.,0.])] {
                     let (at,rot) = pose(target);
                     assert!(at.iter().chain(rot.iter()).all(|v| v.is_finite()),"{id}");
@@ -1005,7 +1005,7 @@ fn printed_faces_follow_the_grip_and_unwrapped_portions_keep_their_fit() {
                 let front = score([0.,-1.,0.]);
                 let top = score([0.,0.,1.]);
                 let left = score([-1.,0.,0.]);
-                assert_eq!(face_label(model,bites,true,t.hold,t.centre,local,Some(v),p),local);
+                assert_eq!(face_label(model,bites,true,t.hold,t.centre,local,Some(v),p,side),local);
                 if wrapped_bar(model) && bites>0 {
                     assert_eq!((at,rot),local);
                     continue;
@@ -1045,6 +1045,59 @@ fn facing_is_chosen_at_attachment_not_recomputed_while_held() {
         held_frame(&mut s,&(),0,0.,false,0.015,false);
         assert_eq!(s.held[0].as_ref().unwrap().local,Some(start),"{id}");
         assert_eq!(BITES.get(),0);
+    }
+    reset_rx();
+}
+
+#[test]
+fn both_hands_pick_a_supported_turn_and_keep_sip_openings_in_reach() {
+    for model in &data::MODELS {
+        let id=pose_number(model);
+        for side in [0,1] {
+            let mask=allowed_turns(id,side);
+            assert_eq!(mask&1,1);
+            assert_eq!(mask>>60,0);
+            let rim=accessory(model).is_some_and(|a|a.kind==AccessKind::Tab)
+                || matches!(id,75..=77|112|114|117);
+            if rim {assert_eq!(mask,(1u64<<60)-1,"{id} hand {side}");}
+            for k in -120..=120 {
+                let requested=k as f64*0.49;
+                let selected=nearest_turn(mask,requested);
+                assert_ne!(mask&(1<<selected),0);
+                let gap=|s:u32| ((requested-s as f64+30.).rem_euclid(60.)-30.).abs();
+                let error=gap(selected);
+                if rim {assert!(error<=0.50001);}
+                for bit in 0..60 {
+                    if mask & (1<<bit)!=0 {assert!(error<=gap(bit)+1e-7);}
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_film_changes_contacts_without_losing_the_held_item() {
+    for id in [61,86,87,128,129,130,133,134,140,141,142,143,144,147,150,174,177,178,184,185,189,190,222] {
+        for side in [0,1] {
+            reset_rx();
+            let model=data::MODELS.iter().find(|m|pose_number(m)==id).unwrap();
+            let mut s=new(model,42,FOOD);
+            if side==1 {s.held.swap(0,1);}
+            held_frame(&mut s,&(),side,0.,false,0.01,false);
+            let h=s.held[side].as_mut().unwrap();
+            let (_,rot)=h.local.unwrap();
+            let sealed=hand_fit(model,0,0,side,false).unwrap();
+            let open=hand_fit(model,0,0,side,true).unwrap();
+            assert_ne!(sealed.offset,open.offset,"{id} {side}");
+            expose(h,side,s.clock,&());
+            assert!(h.opened);
+            assert_eq!(h.local.unwrap().1,rot);
+            let mut t=h.take.unwrap();
+            let (seat,_)=open.place(&palm(side).unwrap(),side,&mut t).unwrap();
+            assert!(super::belt::dist(h.take.unwrap().p,seat)<1e-6,"{id} {side}");
+            assert_eq!(h.bites,0);
+            assert_eq!(COUNT.get(),2);
+        }
     }
     reset_rx();
 }
