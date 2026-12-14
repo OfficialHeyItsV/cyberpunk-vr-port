@@ -120,18 +120,18 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 172 | SynthSnack | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_synthsnack.mesh) | Eat in stages |
 | 173 | Jambalaya | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_jambalaya.mesh) | Eat from tray |
 | 174 | Mr. Whitey Mint | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_adam.mesh) | Tear wrapper, then eat |
-| 175 | Burrito XXL Rosado | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito_xxl_gold.mesh) | Eat in stages |
-| 176 | Burrito XXL Turquesa | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burritoxxxturquesa.mesh) | Eat in stages |
+| 175 | Burrito XXL Rosado | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito_xxl_gold.mesh) | Tear wrapper with right hand, extract and eat in three bites |
+| 176 | Burrito XXL Turquesa | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burritoxxxturquesa.mesh) | Tear wrapper with right hand, extract and eat in three bites |
 | 177 | Mr. Whitey Crystal | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_mrwhitey_mint.mesh) | Tear wrapper, then eat |
 | 178 | Mr. Whitey Spiced | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_mr_whitey_spice.mesh) | Tear wrapper, then eat |
 | 179 | Taco | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_taco.mesh) | Eat in stages |
-| 180 | Shwabshwab Grape | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_grape.mesh) | Eat in stages |
-| 181 | Shwabshwab Ketchup | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_ketchup.mesh) | Eat in stages |
-| 182 | Shwabshwab Blue | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_blue.mesh) | Eat in stages |
+| 180 | Shwabshwab Grape | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_grape.mesh) | Tear open, then take three termite gummies individually |
+| 181 | Shwabshwab Ketchup | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_ketchup.mesh) | Tear open, then take three termite gummies individually |
+| 182 | Shwabshwab Blue | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_shwabshwab_blue.mesh) | Tear open, then take three termite gummies individually |
 | 183 | RaMMMMen | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_rammmmen.mesh) | Eat from tray |
 | 184 | Slaughterhouse Veggie | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_slaughterhouse_vegetarian.mesh) | Remove seal, then eat or sip |
 | 185 | Slaughterhouse Jerky | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_slaughterhouse.mesh) | Remove seal, then eat or sip |
-| 186 | Burrito XXL | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito.mesh) | Eat in stages |
+| 186 | Burrito XXL | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_burrito.mesh) | Tear wrapper with right hand, extract and eat in three bites |
 | 187 | All Foods Meat Delight | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_meat_delight.mesh) | Remove cover, then eat or sip |
 | 188 | All Foods Veggie Delight | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_veggie_delight.mesh) | Remove cover, then eat or sip |
 | 189 | Slaughterhouse Prime | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_slaughterhouse_prime.mesh) | Remove seal, then eat or sip |

@@ -396,11 +396,11 @@ pub(super) static MODELS: [Model; 244] = [
     // 172: r123 pic_taco
     Model { mesh: "betapatch\\vr_cellar\\pic_taco.mesh", look: "default", hold: 3, keeps: false, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_taco_eaten1.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, 0.022406], min: [-0.065893, -0.027412, -0.011187], max: [0.022406, 0.027540, 0.047213] }, Stage { mesh: "betapatch\\vr_cellar\\pic_taco_eaten2.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, -0.021745], min: [-0.065893, -0.026961, -0.009759], max: [-0.021745, 0.026809, 0.045516] }, Stage { mesh: "", look: "", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [0.000000, 0.000000, 0.000000], max: [0.000000, 0.000000, 0.000000] }], fluid: 0x0, empty: "", min: [-0.065893, -0.027412, -0.011187], max: [0.066561, 0.027540, 0.047213], spout: None, grip: [0.0000, 0.0000] },
     // 173: r123 pic_shwabshwab_grape
-    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape.mesh", look: "default", hold: 3, keeps: false, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape_eaten1.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, 0.009400], min: [-0.036400, -0.027000, 0.000200], max: [0.009400, 0.030000, 0.014380] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape_eaten2.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, -0.017600], min: [-0.036400, -0.027000, 0.000200], max: [-0.017600, 0.030000, 0.014380] }, Stage { mesh: "", look: "", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [0.000000, 0.000000, 0.000000], max: [0.000000, 0.000000, 0.000000] }], fluid: 0x0, empty: "", min: [-0.036400, -0.027000, 0.000200], max: [0.036400, 0.030000, 0.014380], spout: None, grip: [0.0000, 0.0000] },
+    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape.mesh", look: "default", hold: 2, keeps: true, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape_eaten1.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape_eaten2.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_grape_eaten3.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }], fluid: 0x0, empty: "", min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015], spout: None, grip: [0.0000, 0.0000] },
     // 174: r123 pic_shwabshwab_ketchup
-    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup.mesh", look: "default", hold: 3, keeps: false, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup_eaten1.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, 0.009400], min: [-0.036400, -0.027000, 0.000200], max: [0.009400, 0.030000, 0.014380] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup_eaten2.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, -0.017600], min: [-0.036400, -0.027000, 0.000200], max: [-0.017600, 0.030000, 0.014380] }, Stage { mesh: "", look: "", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [0.000000, 0.000000, 0.000000], max: [0.000000, 0.000000, 0.000000] }], fluid: 0x0, empty: "", min: [-0.036400, -0.027000, 0.000200], max: [0.036400, 0.030000, 0.014380], spout: None, grip: [0.0000, 0.0000] },
+    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup.mesh", look: "default", hold: 2, keeps: true, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup_eaten1.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup_eaten2.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_ketchup_eaten3.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }], fluid: 0x0, empty: "", min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015], spout: None, grip: [0.0000, 0.0000] },
     // 175: r123 pic_shwabshwab_blue
-    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue.mesh", look: "default", hold: 3, keeps: false, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue_eaten1.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, 0.009400], min: [-0.036400, -0.027000, 0.000200], max: [0.009400, 0.030000, 0.014380] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue_eaten2.mesh", look: "default", scale: 1.00, bite: [1.000000, 0.000000, -0.017600], min: [-0.036400, -0.027000, 0.000200], max: [-0.017600, 0.030000, 0.014380] }, Stage { mesh: "", look: "", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [0.000000, 0.000000, 0.000000], max: [0.000000, 0.000000, 0.000000] }], fluid: 0x0, empty: "", min: [-0.036400, -0.027000, 0.000200], max: [0.036400, 0.030000, 0.014380], spout: None, grip: [0.0000, 0.0000] },
+    Model { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue.mesh", look: "default", hold: 2, keeps: true, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue_eaten1.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue_eaten2.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }, Stage { mesh: "betapatch\\vr_cellar\\pic_shwabshwab_blue_eaten3.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015] }], fluid: 0x0, empty: "", min: [-0.069, -0.020, -0.126], max: [0.069, 0.020, 0.015], spout: None, grip: [0.0000, 0.0000] },
     // 176: r123 pic_food_rammmmen
     Model { mesh: "betapatch\\vr_cellar\\pic_food_rammmmen.mesh", look: "default", hold: 3, keeps: true, sip: false, stages: [Stage { mesh: "betapatch\\vr_cellar\\pic_food_rammmmen_eaten1.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.076600, -0.053620, 0.000000], max: [0.076600, 0.053620, 0.021333] }, Stage { mesh: "betapatch\\vr_cellar\\pic_food_rammmmen_eaten2.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.076600, -0.053620, 0.000000], max: [0.076600, 0.053620, 0.019000] }, Stage { mesh: "betapatch\\vr_cellar\\pic_food_rammmmen_eaten3.mesh", look: "default", scale: 1.00, bite: [0.000000, 0.000000, 0.000000], min: [-0.076600, -0.053620, 0.000000], max: [0.076600, 0.053620, 0.019000] }], fluid: 0x0, empty: "", min: [-0.076600, -0.053620, 0.000000], max: [0.076600, 0.053620, 0.033100], spout: None, grip: [0.0000, 0.0000] },
     // 177: r123 pic_slaughterhouse_vegetarian
@@ -614,20 +614,20 @@ pub(super) static ITEMS: [(u64, u16); 165] = [
     (0x16F61BDE8C, 123), // Items.LowQualityFood13 "Holobites Mint Pie"
     (0x1710161FA0, 82), // Items.GoodQualityFood11 "Artichoke 'n' Avocado Pizza"
     (0x17121D8602, 110), // Items.LowQualityDrink13 "Latte"
-    (0x17336217EF, 76), // Items.GoodQualityDrink6 "Té Sencha"
+    (0x17336217EF, 76), // Items.GoodQualityDrink6 "TÃ© Sencha"
     (0x17340FD3F6, 72), // Items.GoodQualityDrink2 "ChroManticore Lime"
     (0x173C1FEE95, 0), // Items.TopQualityAlcohol ""
     (0x174308E360, 73), // Items.GoodQualityDrink3 "VITA-MINE"
-    (0x1744652779, 77), // Items.GoodQualityDrink7 "Té Oolong"
+    (0x1744652779, 77), // Items.GoodQualityDrink7 "TÃ© Oolong"
     (0x17565F376C, 0), // Items.LowQualityAlcohol ""
     (0x17651AB694, 109), // Items.LowQualityDrink12 "Coffee with Syn-Milk"
     (0x1767112F36, 81), // Items.GoodQualityFood10 "Locust Pepperoni Pizza"
     (0x17891F4E1A, 83), // Items.GoodQualityFood12 "Tofu'd Tuna and Pineapple Pizza"
     (0x178B14D7B8, 107), // Items.LowQualityDrink10 "NiCola"
-    (0x17A3DD0A7E, 79), // Items.GoodQualityDrink9 "Vatnajökull (Sparkling)"
-    (0x17AA6B4655, 75), // Items.GoodQualityDrink5 "Té Matcha"
+    (0x17A3DD0A7E, 79), // Items.GoodQualityDrink9 "VatnajÃ¶kull (Sparkling)"
+    (0x17AA6B4655, 75), // Items.GoodQualityDrink5 "TÃ© Matcha"
     (0x17AD06824C, 69), // Items.GoodQualityDrink1 "Sain Ruisseau"
-    (0x17D4DA3AE8, 78), // Items.GoodQualityDrink8 "Vatnajökull (Still)"
+    (0x17D4DA3AE8, 78), // Items.GoodQualityDrink8 "VatnajÃ¶kull (Still)"
     (0x17DD6C76C3, 74), // Items.GoodQualityDrink4 "ChroManticore Carnival"
     (0x17FC13E72E, 108), // Items.LowQualityDrink11 "Coffee"
     (0x17FE187E8C, 84), // Items.GoodQualityFood13 "Loaded Tamale"
@@ -695,7 +695,7 @@ pub(super) static ITEMS: [(u64, u16); 165] = [
     (0x1AA2C5DE8E, 152), // Items.MediumQualityDrink10 "Soulhiker"
     (0x1AA5A81A97, 156), // Items.MediumQualityDrink14 "Soop"
     (0x1AD5C2EE18, 153), // Items.MediumQualityDrink11 "Oolong Tea"
-    (0x1B081DD963, 144), // Items.MediumQualityAlcohol1 "Pingo Pálido"
+    (0x1B081DD963, 144), // Items.MediumQualityAlcohol1 "Pingo PÃ¡lido"
     (0x1B0F701D7A, 148), // Items.MediumQualityAlcohol5 "Joe Tiel's Okie Hooch"
     (0x1B78772DEC, 147), // Items.MediumQualityAlcohol4 "Conine"
     (0x1B911488D9, 145), // Items.MediumQualityAlcohol2 "O'Dickin Whiskey"

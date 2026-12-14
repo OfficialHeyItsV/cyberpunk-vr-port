@@ -37,10 +37,10 @@ def records():
             raise ValueError("Catalog mismatch for " + key)
         row["name"] = f"vrcons_{code:010x}"
     # Preserve reviewed vanilla world appearances without changing wheel interactions.
-    stock = {80, 90, 93, 94, 95, 96, 101, 175, 176, 179, 180, 181, 182, 186, 199, 200, 201, 202, 203, 206}
+    stock = {80, 90, 93, 94, 95, 96, 101, 179, 199, 200, 201, 202, 203, 206}
     keep = {record for entry in catalog if entry["id"] in stock for record in entry["records"]}
     selected = [r for r in rows if r["record"] not in keep]
-    if len(keep) != len(stock) or len(selected) != 149:
+    if len(keep) != len(stock) or len(selected) != 155:
         raise ValueError("Unexpected world appearance selection")
     return selected
 
