@@ -1230,6 +1230,7 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
             return;
         }
     }
+    let previous_bites=h.bites;
     h.served=served;
     h.bites=if tray {served.count_ones() as u8 / 2} else if single {con::BITES} else { h.bites+1 };
     if all_pills {
@@ -1264,18 +1265,13 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
         if h.syringe {
             syringe_grip(side,true);
             health_monitor(pl);
-        } else if hand_fit(h.model,0,h.bites).is_none() {if let Some(local)=h.local {set_digits(side,local,device_contacts(217,true));}}
+        } else if hand_fit(h.model,0,h.bites,side,h.opened).is_none() {if let Some(local)=h.local {set_digits(side,local,device_contacts(217,true));}}
     }
     // Re-seat a shortened bar, slice or fruit on the fitted contact patch.
     // Never rotate a fitted grip after the fingers have closed.
-    let fit=hand_fit(h.model,0,h.bites);
-    if !h.syringe && (!last || drug(h.model)==217) && fit.is_some_and(|f| {
-        hand_fit(h.model,0,h.bites.saturating_sub(1)).is_some_and(|prev|!std::ptr::eq(f,prev))
-    }) {
-        h.local=None;
-        h.take=None;
-        h.since=s.clock;
-        h.path=None;
+    let fit=hand_fit(h.model,0,h.bites,side,h.opened);
+    if !h.syringe && resting.is_none() && (!last || keeps) {
+        adjust_contact(h,pl,side,s.clock,previous_bites,h.opened,h.opened);
     }
     let turn = if resting.is_some() || fit.is_some() || tray || drug(h.model)!=0 || keg(h.model) {None} else {turn_to_mouth(h, pl, side)};
     say(s, &format!("{bites} of {} in the {} hand{}: a bite or a sip at the mouth (CON-02); its next stage and the liquid's level drawn (CON-03)", con::BITES, SIDE[side], if last { ", finished" } else { "" }));
@@ -1329,7 +1325,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
             palm(side).and_then(|p| con::take(h.model.hold, v3(h.model.min), v3(h.model.max), &p, false))
         };
         let device=if h.syringe {226} else if h.kind==HEAL {if std::ptr::eq(h.model,&INJECTOR){2}else{1}} else {drug(h.model)};
-        let fit=if h.syringe {None} else {hand_fit(h.model,if snack_bag(h.model) && !h.extracted {2}else{0},h.bites)};
+        let fit=if h.syringe {None} else {hand_fit(h.model,if snack_bag(h.model) && !h.extracted {2}else{0},h.bites,side,h.opened)};
         let seated = take.and_then(|mut t| {
             let at=if let Some(f)=fit {f.place(&palm(side)?,side,&mut t)}
                 else if matches!(device,1|2|217|226) {Some((t.p,t.q))} else {seat(side,&t)};
@@ -1353,7 +1349,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
                 let rel = sub(mouth, add(pos, qrot(rot, sp_)));
                 qrot([-rot[0], -rot[1], -rot[2], rot[3]], rel)
             });
-            (lp, lq) = face_label(h.model, h.bites, h.extracted, t.hold, t.centre, (lp,lq), target, pm);
+            (lp, lq) = face_label(h.model, h.bites, h.extracted, t.hold, t.centre, (lp,lq), target, pm, side);
         }
         let on = prop_attach(&mut h.glass, pl, side, lp, lq) & h.liquid.as_mut().is_none_or(|l| prop_attach(l, pl, side, lp, lq));
         if !on {
@@ -1643,7 +1639,7 @@ fn tap_frame(s:&mut State,pl:&Handle,trig:f64,block:bool)->bool{
     }
     if tap.local.is_none(){
         let t=palm(side).and_then(|p|con::take(con::UP,[0.097,-0.059,0.066],[0.117,-0.039,0.120],&p,true));
-        let fit=hand_fit(h.model,KEG_SPOUT,0);
+        let fit=hand_fit(h.model,KEG_SPOUT,0,side,true);
         let Some((t,(p,q)))=t.and_then(|mut t|{
             let at=if let Some(f)=fit {f.place(&palm(side)?,side,&mut t)}else{seat(side,&t)};
             at.map(|pose|(t,pose))
@@ -1882,15 +1878,52 @@ fn drink_facing(model: &Model, spout: f64, q: Q, target: Option<V3>, palm: Optio
 // A single presentation choice when the item enters a hand. Use the player's
 // actual viewing direction when available. Keep the resulting transform through
 // every frame of the grip, including the cap, later stages and the liquid.
+// Fit in the palm frame first. The envelope of a soft packet, a handle or
+// a flared vessel changes if the item is turned under already-curled fingers.
+// On round items pick the nearest tested yaw to the requested label/spout
+// direction. No scene queries, allocations or per-frame changes to the grip.
 fn face_label(
     model: &Model, bites: u8, extracted: bool, hold: u8, centre: V3,
-    local: (V3, Q), delta: Option<V3>, palm: con::Palm,
+    local: (V3, Q), delta: Option<V3>, palm: con::Palm, side: usize,
 ) -> (V3, Q) {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    use std::f64::consts::TAU;
     let id = pose_number(model);
     if extracted || (wrapped_bar(model) && bites != 0) {
         return local;
     }
+    let flat = wrapped_bar(model) || snack_bag(model) || matches!(id,131|132|148|226);
+    let (normal, distal, thumb) = if flat { (0.37,-0.12,0.13) } else { (0.22,-0.29,0.19) };
+    let ray = add(mul(palm.n,normal),add(mul(palm.d,distal),mul(palm.t,thumb)));
+    let seated = if id >= 400 {local} else {
+        presentation(model,hold,centre,local,Some(ray),palm)
+    };
+    let allowed = allowed_turns(id,side);
+    if allowed == 1 { return seated; }
+    let desired = presentation(model,hold,centre,local,delta,palm);
+    let q = seated.1;
+    let diff = con::qmul([-q[0],-q[1],-q[2],q[3]],desired.1);
+    let turns = 2.*diff[2].atan2(diff[3]) / TAU;
+    let step = nearest_turn(allowed,turns*60.);
+    if step == 0 {seated} else {con::turned(seated,centre,step as f64*(TAU/60.))}
+}
+fn nearest_turn(mask: u64, steps: f64) -> u32 {
+    let preferred=(steps.round() as i32).rem_euclid(60);
+    let sign=if steps < steps.round() {-1} else {1};
+    for distance in 0..=30 {
+        for candidate in [preferred+distance*sign,preferred-distance*sign] {
+            let bit=candidate.rem_euclid(60) as u32;
+            if mask & (1u64 << bit) != 0 {return bit;}
+        }
+    }
+    0
+}
+
+fn presentation(
+    model: &Model, hold: u8, centre: V3,
+    local: (V3, Q), delta: Option<V3>, palm: con::Palm,
+) -> (V3, Q) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let id = pose_number(model);
     if let Some(a) = model.spout.filter(|_| hold == con::UP) {
         if let Some(yaw) = drink_facing(model, f64::from(a), local.1, delta, Some(palm)) {
             cvr_host::vlog!("[Consume] the drinking hole turned {:.0} degrees toward the player in the fitted hand (CON-11) (from Rust)\n", yaw.to_degrees());
@@ -2198,8 +2231,40 @@ fn opening_clip(model:&Model)->Option<&'static str> {
         _=>return None,
     })
 }
-fn expose(h:&mut Held) {
+// Opening film or shrinking a pouch changes the surface even when the item
+// stays in the same hand. Move the seat by the difference between fitted
+// offsets. Preserve wrist rotation, the release latch and the throw history.
+fn adjust_contact(h:&mut Held, pl:&Handle, side:usize, clock:f64,
+                  was:u8, was_open:bool, opened:bool) {
+    let part=if snack_bag(h.model) && !h.extracted {2} else {0};
+    let Some(old)=hand_fit(h.model,part,was,side,was_open) else {return};
+    let Some(new)=hand_fit(h.model,part,h.bites,side,opened) else {return};
+    if std::ptr::eq(old,new) {return}
+    if old.centre==new.centre && old.axes==new.axes && old.mirror==new.mirror {
+        // A prop sitting on a surface will select the new fit on pickup.
+        if h.take.is_none() && !h.extracted {return}
+        if let (Some(pm),Some((lp,lq)))=(palm(side),h.local) {
+            let diff=sub(new.offset,old.offset);
+            let delta=add(mul(pm.n,diff[0]),add(mul(pm.d,diff[1]),mul(pm.t,diff[2])));
+            let at=add(lp,delta);
+            if prop_attach(&mut h.glass,pl,side,at,lq) &&
+                h.liquid.as_mut().is_none_or(|l|prop_attach(l,pl,side,at,lq)) {
+                h.local=Some((at,lq));
+                if let Some(t)=&mut h.take {t.p=add(t.p,delta);}
+                apply_fit(side,new);
+                return;
+            }
+        }
+    }
+    // A bite can change the contact centre or the long axis of the model.
+    h.local=None;
+    h.take=None;
+    h.since=clock;
+    h.path=None;
+}
+fn expose(h:&mut Held, side:usize, clock:f64, pl:&Handle) {
     if h.opened {return;}
+    adjust_contact(h,pl,side,clock,h.bites,false,true);
     h.opened=true;
     if let Some(clip)=opening_clip(h.model) {play_item_sound(clip);}
     h.mouth=con::Mouth::default();
@@ -2383,7 +2448,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
             if !pressed[side] {continue}
             if a.kind==AccessKind::Tab {
                 let h=s.held[1-side].as_mut().unwrap();
-                expose(h);
+                expose(h,1-side,s.clock,pl);
                 s.input.tab_down[side]=true;
                 pulse(side,1.0,70);pulse(1-side,0.64,66);
                 say(s,"opposite trigger opened tab before first sip");
@@ -2431,7 +2496,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
     if x.local.is_none() {
         let a=x.spec;
         let Some(mut t)=palm(side).and_then(|p|if needle {rx_grip(&p,226)} else {accessory_take(&p,a)}) else{s.second=Some(x);return used};
-        let fit=hand_fit(x.model,a.bits,x.stage);
+        let fit=hand_fit(x.model,a.bits,x.stage,side,true);
         let Some((p,q))=(if needle {Some((t.p,t.q))}
             else if let Some(f)=fit {palm(side).and_then(|pm|f.place(&pm,side,&mut t))}
             else {seat(side,&t)}) else{s.second=Some(x);return used};
@@ -2471,7 +2536,7 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
             } else { say(s,"right hand took one portion of beans"); }
         }else if !x.recovered {
             let h=s.held[parent].as_mut().unwrap();
-            expose(h);
+            expose(h,1-side,s.clock,pl);
             // Commit both mask changes in the same frame.
             if prop_frame(&mut h.glass){prop_show(&mut h.glass,true)}
             say(s,"removed the cover");

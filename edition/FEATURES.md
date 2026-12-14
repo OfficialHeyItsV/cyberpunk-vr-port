@@ -212,3 +212,4 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-49 | r134 | Face the opening toward the player when grasping a drink. Align the sleeve print with the can tab and add sip lids for Matapang and Coffee. |
 | CON-50 | r134 | Use translucent amber bottle glass and a dark brown wet surface for all three 21st Stout volumes. |
 | CON-51 | r135 | Present printed food and medication packaging in either hand. Keep tear ends accessible and the grip fixed to the hand after pickup. |
+| CON-52 | r136 | Use fitted contacts for each hand and stage. Preserve orientation and input state when removing a wrapper. Select the closest supported turn on pickup. |
