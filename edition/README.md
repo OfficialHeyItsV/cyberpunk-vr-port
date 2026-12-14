@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**r131** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**r132** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -21,7 +21,7 @@ py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cybe
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package already contains `r6/scripts/VRConsume/VRConsume.reds`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the three item archives (vr_cellar_r123, vr_pour_r126 and vr_world_items), the matching archive.xl and YAML files and the four VRConsume opening sounds together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [976 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r131 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [976 item resources](resources.json) and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r132 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
@@ -65,16 +65,20 @@ The [425 original fit records](poses.json) cover 244 catalog entries, two equipp
 
 The [liquid lookup](../rust/crates/cvr-ffi/src/mechanics/consume_pours.rs) covers [131 vessels](fluids.json). For 124 moving fills, each vessel has a measured inner contour with a clearance margin. For each of three nonempty levels the renderer selects one of 50 closed shapes cut at a constant volume. The seven lidded teas and coffees reuse one upright surface. This keeps the fill inside through rotation, at the cost of small steps in surface angle. The same selection runs while the item rests or falls. On 48 models the liquid and outer walls share a mesh component, with the lining and tinted outer glass surrounding the inset liquid. The other 83 use separate volumes. Coffee with Syn-Milk uses a dark brown fill and Latte uses a lighter milk coffee color.
 
-### Opening sounds
+### Opening and bite sounds
 
-One sound plays when the tab opens or a closure separates. Releasing the piece and picking up a previously opened drink are silent. The bindings follow the closure on the model.
+An opening plays once, when the tab hinges or the closure separates. Grabbing a portion, dropping the detached piece and picking up the open package are silent. The medical kit hinge is silent too.
 
-| Closure | Items | File |
+| Event | Designs | Audio |
 | --- | ---: | --- |
-| Hinged can tab | 24 | [Can crack](core/cyberpunkvrport/lua/VRConsume/can_open.wav) |
-| Metal crown | 5 | [Bottle pop](core/cyberpunkvrport/lua/VRConsume/bottle_open.wav) |
-| Cork or fitted stopper | 20 | [Stopper](core/cyberpunkvrport/lua/VRConsume/stopper_open.wav) |
-| Threaded bottle cap | 10 | [Seal snap](core/cyberpunkvrport/lua/VRConsume/twist_open.wav) |
+| Tear a bag, wrapper, strip or plastic tag | 40 | [Plastic tear](core/cyberpunkvrport/lua/VRConsume/plastic_tear.wav) |
+| Lift a metal crown cap | 5 | [Bottle opening](core/cyberpunkvrport/lua/VRConsume/bottle_open.wav) |
+| Remove a screw cap, jar lid, pouch cap, tube cap or medicine cap | 21 | [Cap pop](core/cyberpunkvrport/lua/VRConsume/twist_open.wav) |
+| Open a hinged can tab | 24 | [Can crack](core/cyberpunkvrport/lua/VRConsume/can_open.wav) |
+| Pull a cork or fitted stopper | 20 | [Stopper](core/cyberpunkvrport/lua/VRConsume/stopper_open.wav) |
+| Eat a Devildick Pepper Chip | 1 | [First crunch](core/cyberpunkvrport/lua/VRConsume/chip_crunch.wav) |
+
+The four new recordings are 48 kHz mono PCM. The crunch uses the first bite from 0.730 to 1.390 seconds of the supplied take. Each accepted chip replaces the default eating cue with one crunch. If playback is unavailable, the normal eating cue plays. Phish & Chips contains fish pieces and keeps its normal eating cue.
 
 The pickup and mouth cues use the current hand and model transforms. A press started outside an opening area does not count as a fresh press on entering it. The game can refuse consumption during restricted states.
 
@@ -130,7 +134,7 @@ cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p 
 
 Blender checked all 150 Trailerbrew grain and liquid combinations against the glass. The grain and beer components share one orientation decision at each of three fill levels. The [private surface builder](held_surfaces.py) prepares 53 held props from installed assets. It preserves original game paths and creates a separate archive for the hand renderer. The custom catalog uses cooked mesh backs for opaque films and printed surfaces. Transparent shells retain their original wall geometry.
 
-r131 passed 65 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The earlier r128 hand review used rendered geometry on a captured first-person rig for both hands. Blender checked 18,600 moving fill and orientation combinations against the vessel walls after a WolvenKit round trip. Automated interaction tests also checked 1,050 lidded cases for a stable surface. New grips still need a hands-on VR check. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
+r132 passed 67 interaction tests, 33 host tests, 47 input tests and 21 rig tests. The earlier r128 hand review used rendered geometry on a captured first-person rig for both hands. Blender checked 18,600 moving fill and orientation combinations against the vessel walls after a WolvenKit round trip. Automated interaction tests also checked 1,050 lidded cases for a stable surface. New grips still need a hands-on VR check. The Windows build retained 2,999 exports, 759 imports, 568 native names and 62 embedded shaders. The legacy checks use updated text for two anonymized settings and two changed drop messages and the vendor selection message. A live headset test remains necessary for controller reach, tracking, glass compositing, haptic strength and grip comfort.
 
 ### Headset smoke test
 

@@ -238,11 +238,9 @@ fn injector_feedback(pl: &Handle) {
     let fx = A::Name(CName::hashed("health_monitor").0);
     rt::static_call("GameObjectEffectHelper", "StartEffectEvent", &[A::H(pl),fx,A::B(false)]);
 }
-fn play_opening(clip: &'static str) {
+fn play_item_sound(clip: &'static str) -> bool {
     use cvr_rig::vrik::port_sound;
-    if port_sound::preload(clip) {
-        port_sound::play_loaded(clip, 0.90);
-    }
+    port_sound::preload(clip) && port_sound::play_loaded(clip, 0.90)
 }
 /// The record of an item (its TweakDBID's hash and length).
 fn record(id: &[u64; 2]) -> u64 {
@@ -642,7 +640,7 @@ fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model
         cvr_host::log!("[Consume] the spawn system made nothing to hold: the item could not be put in the hand (from Rust)\n");
         return false;
     };
-    if let Some(clip)=opening_clip(model) {
+    for clip in [opening_clip(model), bite_clip(model)].into_iter().flatten() {
         cvr_rig::vrik::port_sound::preload(clip);
     }
     let liquid = liquid_for(pl, model, bites);
@@ -1229,7 +1227,10 @@ fn bite_at(s: &mut State, pl: &Handle, side: usize, resting: Option<usize>) {
     if all_pills {
         cvr_host::vlog!("[Consume] whole pill dose taken together (CON-18) (from Rust)\n");
     }
-    script("VRConSound", &[A::H(pl), A::N(if h.model.sip { 2.0 } else { 1.0 })]);
+    // Only after the game accepts the bite. The normal cue is also the fallback if playback fails.
+    if !bite_clip(h.model).is_some_and(play_item_sound) {
+        script("VRConSound", &[A::H(pl), A::N(if h.model.sip { 2.0 } else { 1.0 })]);
+    }
     // a bite is short and hard, a sip longer and soft; the last one of either is felt twice
     let action_hand=if keg(h.model)||h.portion {1-side}else{side};
     if action_hand!=side {pulse(action_hand,0.90,88);}
@@ -1980,9 +1981,22 @@ fn locked(h:&Held)->bool {
     if h.syringe || h.extracted{return false}
     accessory(h.model).is_some_and(|a| if a.kind.portion() {!h.portion || (!h.opened && strip(h.model).is_some())} else {!h.opened})
 }
-// Match the actual closure geometry. Pull tabs and crown seals have
-// different transients. Pouch strips, pill lids and jars stay silent.
+fn bite_clip(model: &Model) -> Option<&'static str> {
+    // Phish & Chips contains individual fish. Only the pepper chips get a crunch.
+    (pose_number(model) == 60).then_some("VRConsume/chip_crunch.wav")
+}
+
 fn opening_clip(model:&Model)->Option<&'static str> {
+    // Several unrelated closures share the same grip type. Route by what actually detaches.
+    if wrapped_bar(model) || snack_bag(model) || matches!(pose_number(model),
+        60 | 62 | 128..=134 | 148 | 149 | 180..=182 | 184 | 185 | 189 | 193 | 198 | 218 | 221
+    ) {
+        return Some("VRConsume/plastic_tear.wav");
+    }
+    // Jar lids, pouch caps, tubes and the three medication bottles. The hinged kit is silent.
+    if matches!(pose_number(model), 71 | 97 | 118 | 187 | 188 | 194 | 197 | 222..=225) {
+        return Some("VRConsume/twist_open.wav");
+    }
     if accessory(model).is_some_and(|a|a.kind==AccessKind::Tab) {
         return Some("VRConsume/can_open.wav");
     }
@@ -2028,7 +2042,7 @@ fn opening_clip(model:&Model)->Option<&'static str> {
 fn expose(h:&mut Held) {
     if h.opened {return;}
     h.opened=true;
-    if let Some(clip)=opening_clip(h.model) {play_opening(clip);}
+    if let Some(clip)=opening_clip(h.model) {play_item_sound(clip);}
     h.mouth=con::Mouth::default();
     h.path=None;
     h.ready=false;
