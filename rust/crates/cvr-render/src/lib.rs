@@ -214,6 +214,7 @@ pub(crate) mod fsr3_shaders;
 #[cfg(feature = "rust-build")]
 pub mod dlssg_native;
 pub mod eye_gaze;
+pub mod foveated_lighting;
 pub mod foveated;
 #[cfg(feature = "stereo")]
 pub mod game_thread_queues;
@@ -329,6 +330,8 @@ pub mod foveated_dlss;
 pub mod foveated_gaze;
 #[cfg(feature = "rust-build")]
 pub mod foveated_fsr;
+#[cfg(feature = "rust-build")]
+pub mod foveated_rr;
 #[cfg(feature = "rust-build")]
 pub mod swapchain;
 // The Rust hooks' registrations (formerly their CVR_HOOK lines).

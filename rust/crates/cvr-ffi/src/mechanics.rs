@@ -505,6 +505,10 @@ pub unsafe extern "C" fn update(_app: *mut GameApplication) -> bool {
     // Nothing unwinds out of an extern "C" callback: a panic here aborted the game with no crash report (a blade's
     // RefCell borrowed twice did), and the guard round the call in the loader never saw it. False keeps the callback
     // for the next frame.
+    // 2.50 has no validated 2.51 ReflexSleep address. Pace once at the start of the
+    // main-thread Running callback, before sampling poses, outside every mod lock.
+    // The upstream presenter falls back to render-thread pacing when this stops ticking.
+    cvr_gpu::framegen_core::cvr_framegen_pace_game_thread();
     let span = cvr_host::hitch::start();
     crate::record_guard::start();
     let keep = cvr_host::guard::guard("the mechanics' update", false, update_frame);

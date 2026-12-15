@@ -330,7 +330,7 @@ fn tracking() -> bool {
     ENABLED.load(Ordering::Relaxed) || census_on()
 }
 fn edit(list: *mut c_void, f: impl FnOnce(&mut State)) {
-    if internal() || !tracking() {
+    if !tracking() || internal() {
         return;
     }
     if let Some(s) = find_state(list, false) {
@@ -473,9 +473,31 @@ fn create_map(g: &mut Global, map: &mut Map, queue: &ID3D12CommandQueue) -> bool
     }
 }
 
-/// The settings applied (the request a second after its last change).
+/// Pure tick transition: mode changes wait until both VRS's and foveated's debounce deadlines expire (and no UI
+/// slider drag is active), while Off (`requested_mode == 0`) applies immediately; region geometry always mirrors
+/// `fov_applied` from `cvr_foveated_get_applied_settings()`.
+fn resolve_tick_applied(
+    applied: Settings,
+    requested_mode: i32,
+    vrs_apply_after: u64,
+    fov_applied: crate::foveated::Settings,
+    fov_apply_after: u64,
+    editing: bool,
+    now: u64,
+) -> Settings {
+    let deadline = vrs_apply_after.max(fov_apply_after);
+    let next_mode = if applied.mode != requested_mode && (requested_mode == 0 || (!editing && now >= deadline)) {
+        requested_mode
+    } else {
+        applied.mode
+    };
+    crate::foveated::apply_region_to_vrs(Settings { mode: next_mode, ..applied }, fov_applied)
+}
+
+/// The settings applied (mode debounced with unified foveated region from `cvr_foveated_get_applied_settings`).
 pub fn applied_settings() -> Settings {
-    with_global(|g| g.applied)
+    let applied = with_global(|g| g.applied);
+    crate::foveated::apply_region_to_vrs(applied, crate::foveated::cvr_foveated_get_applied_settings())
 }
 /// FOV-02 on 0.2.6 (r72): engine stereo with the follow mode applied: its map replaces the engine's rate image on the
 /// draws it shades, so 0.2.6's rate foveation (rate_foveation.rs, the engine's image coarsened about the lens axis)
@@ -487,9 +509,9 @@ pub fn follow_owns_rate() -> bool {
 pub fn get_settings() -> Settings {
     with_global(|g| g.requested)
 }
-/// SetSettings: the request applies a second after its last change; off applies at once. The rate map is laid out for
-/// one eye per target; engine stereo has both in one, so the setting is kept but stays off while it is on.
-/// FOV-02: except with the follow mode (xr_vrs_follow), whose map covers both halves.
+/// SetSettings: mode changes apply a second after their last change (Off applies at once); region timing follows
+/// `crate::foveated::SettingsDelay`. The rate map is laid out for one eye per target; engine stereo has both in one,
+/// so the setting is kept but stays off while it is on.
 pub fn set_settings(s: Settings) {
     let s = normalize(s);
     let stereo = attach().is_some_and(|t| (t.engine_stereo_enabled)());
@@ -505,11 +527,41 @@ pub fn set_settings(s: Settings) {
         if s == g.requested {
             return;
         }
+        let mode_changed = s.mode != g.requested.mode;
         g.requested = s;
-        // SAFETY: a plain clock read.
-        g.apply_after = unsafe { GetTickCount64() } + 1000;
-        if s.mode == 0 {
+        if mode_changed {
+            // SAFETY: a plain clock read.
+            g.apply_after = unsafe { GetTickCount64() } + 1000;
+            if s.mode == 0 {
+                g.applied.mode = 0;
+                g.requests.clear();
+                REVISION.fetch_add(1, Ordering::Release);
+            }
+        }
+    });
+}
+/// Applies INI-loaded VRS settings immediately unless the user is actively dragging a UI region slider.
+pub fn set_settings_immediate(s: Settings) {
+    let s = normalize(s);
+    if crate::foveated::is_editing() {
+        set_settings(s);
+        return;
+    }
+    let stereo = attach().is_some_and(|t| (t.engine_stereo_enabled)());
+    with_global(|g| {
+        let on = s.mode != 0 && !stereo;
+        if ENABLED.load(Ordering::Relaxed) != on {
+            RECORDING_EPOCH.fetch_add(1, Ordering::Release);
+        }
+        ENABLED.store(on, Ordering::Relaxed);
+        if on {
+            EVER_ENABLED.store(true, Ordering::Relaxed);
+        }
+        g.requested = s;
+        g.apply_after = 0;
+        if g.applied != s {
             g.applied = s;
+            g.requests.clear();
             REVISION.fetch_add(1, Ordering::Release);
         }
     });
@@ -538,7 +590,7 @@ pub fn reset(list: *mut c_void, known: bool, pso: *mut c_void) {
     if census_on() {
         EVER_ENABLED.store(true, Ordering::Relaxed);
     }
-    if internal() || !EVER_ENABLED.load(Ordering::Relaxed) {
+    if !EVER_ENABLED.load(Ordering::Relaxed) || internal() {
         return;
     }
     // SAFETY: the engine's live list (or null).
@@ -557,7 +609,7 @@ pub fn reset(list: *mut c_void, known: bool, pso: *mut c_void) {
 }
 /// Invalidate: the list's state is unknown from here (a bundle ran).
 pub fn invalidate(list: *mut c_void) {
-    if internal() || !EVER_ENABLED.load(Ordering::Relaxed) {
+    if !EVER_ENABLED.load(Ordering::Relaxed) || internal() {
         return;
     }
     if let Some(s) = find_state(list, false) {
@@ -625,7 +677,7 @@ pub fn shading_image(list: *mut c_void, image: *mut c_void) {
 /// # Safety
 /// `list` is the engine's live list being recorded on this thread; the setters are its own.
 pub unsafe fn prepare_draw(list: *mut c_void, node: u32, eye: i32, set_rate: Option<RateFn>, set_image: Option<ImageFn>) {
-    if internal() || !EVER_ENABLED.load(Ordering::Relaxed) {
+    if !EVER_ENABLED.load(Ordering::Relaxed) || internal() {
         return;
     }
     let Some(s) = find_state(list, false) else { return };
@@ -730,7 +782,7 @@ pub unsafe fn prepare_draw(list: *mut c_void, node: u32, eye: i32, set_rate: Opt
 /// # Safety
 /// `list` is the engine's live list being recorded on this thread.
 pub unsafe fn restore(list: *mut c_void) {
-    if internal() || !EVER_ENABLED.load(Ordering::Relaxed) {
+    if !EVER_ENABLED.load(Ordering::Relaxed) || internal() {
         return;
     }
     if let Some(s) = find_state(list, false) {
@@ -1001,19 +1053,22 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
     }
     let stereo = attach().is_some_and(|t| (t.engine_stereo_enabled)());
     STEREO_FOLLOW.store(stereo && follow, Ordering::Relaxed);
+    // SAFETY: a plain clock read.
+    let now = unsafe { GetTickCount64() };
+    // Advance and snapshot unified foveated region outside `GLOBAL` lock to avoid nested mutex ordering.
+    let (fov_applied, fov_apply_after, editing) = crate::foveated::update_and_delay_state(now);
     with_global(|g| {
-        // SAFETY: a plain clock read.
-        let now = unsafe { GetTickCount64() };
         if now.wrapping_sub(g.last_report) >= 250 {
             g.last_report = now;
             if let Some(t) = attach() {
                 publish_report(t, g);
             }
         }
-        // Engine stereo foveates the engine's own rate image instead (rate_foveation.rs); it applies the settings too.
-        // SAFETY: a plain clock read.
-        if g.applied != g.requested && unsafe { GetTickCount64() } >= g.apply_after {
-            g.applied = g.requested;
+        // Both engine-stereo VRS (rate_foveation.rs) and AER VRS (here) follow the unified applied region and
+        // synchronized debounce deadline from `crate::foveated`.
+        let next = resolve_tick_applied(g.applied, g.requested.mode, g.apply_after, fov_applied, fov_apply_after, editing, now);
+        if next != g.applied {
+            g.applied = next;
             g.requests.clear();
             REVISION.fetch_add(1, Ordering::Release);
         }
@@ -1067,13 +1122,6 @@ pub fn tick(current: &ID3D12Device, queue: &ID3D12CommandQueue) {
         if !g.status.supported || g.status.failed {
             return;
         }
-        // SAFETY: a plain clock read.
-        if unsafe { GetTickCount64() } >= g.apply_after && g.applied != g.requested {
-            g.applied = g.requested;
-            g.requests.clear();
-            REVISION.fetch_add(1, Ordering::Release);
-        }
-        // FOV-02: the follow mode's keys applied, and where each slot's circles go now.
         follow_tick(g, now, stereo);
         // SAFETY: the port's live fence.
         let done = g.fence.as_ref().map_or(0, |f| unsafe { f.GetCompletedValue() });
@@ -1246,4 +1294,45 @@ pub unsafe extern "C" fn cvr_vrs_prepare_draw(list: *mut c_void, node: u32, eye:
 pub unsafe extern "C" fn cvr_vrs_restore(list: *mut c_void) {
     // SAFETY: the engine's list.
     unsafe { restore(list) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_syncs_mode_and_region_with_foveated_delay() {
+        let mut applied = Settings::default();
+        let mut fov = crate::foveated::SettingsDelay::NEW;
+        // Enable VRS at t=0 (vrs_apply_after=1000) and drag width 70 -> 45, holding until t=1500.
+        let mut req_fov = crate::foveated::Settings::default();
+        req_fov.width_percent = 45.0;
+        fov.set_editing(true, 0);
+        fov.request(req_fov, 0);
+        // Release at t=1500 -> fov.apply_after becomes 2500.
+        fov.set_editing(false, 1500);
+        fov.update(1516);
+        // Must NOT fire early at t=1516 even though vrs_apply_after (1000) already expired.
+        let at_1516 = resolve_tick_applied(applied, 2, 1000, fov.applied, fov.apply_after, fov.editing, 1516);
+        assert_eq!((at_1516.mode, at_1516.width), (0, 70.0));
+        // Still held at t=2499.
+        fov.update(2499);
+        let at_2499 = resolve_tick_applied(applied, 2, 1000, fov.applied, fov.apply_after, fov.editing, 2499);
+        assert_eq!((at_2499.mode, at_2499.width), (0, 70.0));
+        // At t=2500 both mode=2 and width=45 commit atomically on the same tick.
+        fov.update(2500);
+        applied = resolve_tick_applied(applied, 2, 1000, fov.applied, fov.apply_after, fov.editing, 2500);
+        assert_eq!((applied.mode, applied.width), (2, 45.0));
+
+        // Offset-only move applies immediately (0 ms lag) via fov.applied.
+        req_fov.offset_x_percent = 8.0;
+        fov.request(req_fov, 2600);
+        applied = resolve_tick_applied(applied, 2, 1000, fov.applied, fov.apply_after, fov.editing, 2600);
+        assert_eq!((applied.mode, applied.width, applied.offset_x), (2, 45.0, 8.0));
+
+        // Turning VRS Off applies immediately even while dragging a dimension slider.
+        fov.set_editing(true, 2700);
+        applied = resolve_tick_applied(applied, 0, 3700, fov.applied, fov.apply_after, fov.editing, 2700);
+        assert_eq!(applied.mode, 0);
+    }
 }

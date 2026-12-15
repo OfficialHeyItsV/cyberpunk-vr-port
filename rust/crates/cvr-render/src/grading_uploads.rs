@@ -113,6 +113,9 @@ extern "C" {
 }
 
 /// The node-specific blocks: DrawConeAO, HistogramUpdate, SSR, planar SSR, PrepareSceneRendering, the shadow cascade.
+// 2.50 RenderLightBuffers and VolumetricFog, upstream rva_db-6ad55daf.
+const RENDER_LIGHT_BUFFERS_NODE_RVA: usize = 0x41_1B94;
+const VOLUMETRIC_FOG_NODE_RVA: usize = 0xDD_B6B8;
 const CONE_AO_NODE_RVA: usize = 0x77_7514;
 const HISTOGRAM_UPDATE_NODE_RVA: usize = 0x77_6B04;
 const SSR_NODE_RVA: usize = 0x77_A100;
@@ -472,7 +475,43 @@ pub unsafe extern "C" fn cvr_grading_buf_upload(idx: u32, size: u32, src: *mut c
         let mut centred = Aligned([0u8; AO_BLOCK_MAX]);
         if cvr_ao_centre_write(size, src.cast(), centred.0.as_mut_ptr(), t.side) {
             cvr_ssr_merge_prepare_cone_ao(t.side, centred.0.as_mut_ptr(), size); // the eyes' AO as one wide display
-            return forward(idx, size, centred.0.as_mut_ptr().cast());
+            let ship = if crate::block_rewrites::ao_foveation_active()
+                && crate::upload_registry::registered_cbv_fits(
+                    idx,
+                    crate::block_rewrites::AO_FOVEATED_BYTES,
+                ) {
+                crate::block_rewrites::ao_foveation_extend(centred.0.as_mut_ptr(), size, t.side)
+            } else {
+                size
+            };
+            return forward(idx, ship, centred.0.as_mut_ptr().cast());
+        }
+    }
+    if t.at(RENDER_LIGHT_BUFFERS_NODE_RVA)
+        && size == crate::block_rewrites::LIGHT_BUF_BLOCK_BYTES
+        && crate::block_rewrites::light_buffers_foveation_active()
+        && crate::upload_registry::registered_cbv_fits(
+            idx,
+            crate::block_rewrites::LIGHT_BUF_FOVEATED_BYTES,
+        )
+    {
+        let mut extended = Aligned([0u8; 256]);
+        if let Some(ship) = crate::block_rewrites::light_buffers_foveation_write(
+            size,
+            src.cast(),
+            extended.0.as_mut_ptr(),
+            t.side,
+        ) {
+            return forward(idx, ship, extended.0.as_mut_ptr().cast());
+        }
+    }
+    if t.at(VOLUMETRIC_FOG_NODE_RVA)
+        && size == crate::block_rewrites::FOG_BLOCK_BYTES
+        && crate::block_rewrites::fog_foveation_active()
+        && crate::shader_patches::asym_fog_active()
+    {
+        if let Some(res) = try_fog_foveation_buf(idx, size, src, t.side, forward) {
+            return res;
         }
     }
     if t.at(HISTOGRAM_UPDATE_NODE_RVA) {
@@ -944,7 +983,39 @@ pub unsafe extern "C" fn cvr_grading_cb_upload(size: u32, src: *mut c_void) -> i
         let mut centred = Aligned([0u8; AO_BLOCK_MAX]);
         if cvr_ao_centre_write(size, src.cast(), centred.0.as_mut_ptr(), t.side) {
             cvr_ssr_merge_prepare_cone_ao(t.side, centred.0.as_mut_ptr(), size);
-            return forward(size, centred.0.as_mut_ptr().cast());
+            let ship = if crate::block_rewrites::ao_foveation_active() {
+                crate::block_rewrites::ao_foveation_extend(
+                    centred.0.as_mut_ptr(),
+                    size,
+                    t.side,
+                )
+            } else {
+                size
+            };
+            return forward(ship, centred.0.as_mut_ptr().cast());
+        }
+    }
+    if t.at(RENDER_LIGHT_BUFFERS_NODE_RVA)
+        && size == crate::block_rewrites::LIGHT_BUF_BLOCK_BYTES
+        && crate::block_rewrites::light_buffers_foveation_active()
+    {
+        let mut extended = Aligned([0u8; 256]);
+        if let Some(ship) = crate::block_rewrites::light_buffers_foveation_write(
+            size,
+            src.cast(),
+            extended.0.as_mut_ptr(),
+            t.side,
+        ) {
+            return forward(ship, extended.0.as_mut_ptr().cast());
+        }
+    }
+    if t.at(VOLUMETRIC_FOG_NODE_RVA)
+        && size == crate::block_rewrites::FOG_BLOCK_BYTES
+        && crate::block_rewrites::fog_foveation_active()
+        && crate::shader_patches::asym_fog_active()
+    {
+        if let Some(res) = try_fog_foveation_cb(size, src, t.side, forward) {
+            return res;
         }
     }
     if t.at(HISTOGRAM_UPDATE_NODE_RVA) {
@@ -1131,4 +1202,28 @@ pub unsafe extern "C" fn cvr_grading_cb_upload(size: u32, src: *mut c_void) -> i
         return forward(size, src);
     }
     grade_up_mirror_call(forward, size, src)
+}
+
+#[inline(never)]
+unsafe fn try_fog_foveation_buf(
+    idx: u32,
+    size: u32,
+    src: *mut c_void,
+    side: i32,
+    forward: extern "C" fn(u32, u32, *mut c_void) -> i64,
+) -> Option<i64> {
+    let mut patched = Aligned([0u8; crate::block_rewrites::FOG_BLOCK_BYTES as usize]);
+    let ship = crate::block_rewrites::fog_foveation_write(size, src.cast(), patched.0.as_mut_ptr(), side)?;
+    Some(forward(idx, ship, patched.0.as_mut_ptr().cast()))
+}
+#[inline(never)]
+unsafe fn try_fog_foveation_cb(
+    size: u32,
+    src: *mut c_void,
+    side: i32,
+    forward: extern "C" fn(u32, *mut c_void) -> i64,
+) -> Option<i64> {
+    let mut patched = Aligned([0u8; crate::block_rewrites::FOG_BLOCK_BYTES as usize]);
+    let ship = crate::block_rewrites::fog_foveation_write(size, src.cast(), patched.0.as_mut_ptr(), side)?;
+    Some(forward(ship, patched.0.as_mut_ptr().cast()))
 }

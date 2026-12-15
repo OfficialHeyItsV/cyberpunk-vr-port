@@ -20,8 +20,9 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 const SHADER: &str = r#"
 Texture2D<float> sourceDepth:register(t0);
+Texture2D<float2> sourceMotion:register(t1);
 RWTexture2D<float> outputDepth:register(u0);
-cbuffer Parameters:register(b0) {uint2 size;float2 jitter;float nearPlane;float farPlane;uint inverted;uint unused;};
+cbuffer Parameters:register(b0) {uint2 size;float2 jitter;float nearPlane;float farPlane;uint inverted;uint warp;float2 motionToPixels;uint2 motionSize;};
 float clean(float d){return isfinite(d) && d>=0 && d<=1 ? d : (inverted?0:1);}
 float distanceAt(float d){
     if(inverted)d=1-d;
@@ -33,7 +34,15 @@ float distanceAt(float d){
     // Native 0xC28EC0 adds +2*jitterX/W,+2*jitterY/H to NDC. CameraData
     // already flips Y for texture coordinates. Sample the rasterized depth
     // at that offset to describe the unjittered color/projection sent to XR.
-    float2 p=float2(id.xy)+jitter;int2 b=int2(floor(p));float2 w=frac(p);
+    float2 p=float2(id.xy)+jitter;
+    // A generated frame lies between the previous real frame and this one.
+    // The CPU already supplies the motion share, scale and both image sizes.
+    if(warp!=0){
+        uint2 m=min(uint2((float2(id.xy)+0.5)*motionSize/size),motionSize-1);
+        float2 delta=sourceMotion.Load(int3(m,0))*motionToPixels;
+        if(all(isfinite(delta)))p=clamp(p-delta,0.0,float2(size)-1.0);
+    }
+    int2 b=int2(floor(p));float2 w=frac(p);
     float4 d=float4(clean(sourceDepth.Load(int3(clamp(b,int2(0,0),int2(size)-1),0))),
         clean(sourceDepth.Load(int3(clamp(b+int2(1,0),int2(0,0),int2(size)-1),0))),
         clean(sourceDepth.Load(int3(clamp(b+int2(0,1),int2(0,0),int2(size)-1),0))),
@@ -250,13 +259,18 @@ impl Renderer {
     }
 }
 
+#[cfg(test)]
 unsafe fn barrier(
     list: &ID3D12GraphicsCommandList,
     resource: &ID3D12Resource,
     a: D3D12_RESOURCE_STATES,
     b: D3D12_RESOURCE_STATES,
 ) {
-    let v = D3D12_RESOURCE_BARRIER {
+    list.ResourceBarrier(&[transition(resource, a, b)]);
+}
+/// A whole-resource transition (no reference taken).
+unsafe fn transition(resource: &ID3D12Resource, a: D3D12_RESOURCE_STATES, b: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
@@ -267,8 +281,7 @@ unsafe fn barrier(
                 StateAfter: b,
             }),
         },
-    };
-    list.ResourceBarrier(&[v]);
+    }
 }
 
 #[no_mangle]
@@ -520,6 +533,12 @@ pub unsafe extern "C" fn cvr_gpu_stereo_depth_record(
     list.SetDescriptorHeaps(&[Some(heap.clone())]);
     list.SetComputeRootSignature(&root);
     list.SetPipelineState(&pso);
+    let outputs: [ID3D12Resource; 2] = core::array::from_fn(|e| r.p.slots[slot].output[e].clone().expect("made above"));
+    let targets: [&ID3D12Resource; 2] = core::array::from_fn(|e| destinations[e].expect("checked"));
+    // One destination for both eyes is transitioned once (a doubled transition in one call is invalid).
+    let shared = targets[0].as_raw() == targets[1].as_raw();
+    let targets = &targets[..if shared { 1 } else { 2 }];
+    list.ResourceBarrier(&[transition(&outputs[0], COPY, UAV), transition(&outputs[1], COPY, UAV)]);
     for (e, eye) in eyes.iter().enumerate() {
         #[repr(C)]
         struct Constants {
@@ -558,21 +577,17 @@ pub unsafe extern "C" fn cvr_gpu_stereo_depth_record(
         };
         let mut gpu = heap.GetGPUDescriptorHandleForHeapStart();
         gpu.ptr += (3 * e * step) as u64;
-        let output = r.p.slots[slot].output[e].clone().expect("made above");
-        let destination = destinations[e].expect("checked");
-        barrier(list, &output, COPY, UAV);
         list.SetComputeRootDescriptorTable(0, gpu);
         list.SetComputeRoot32BitConstants(1, 12, (&constants as *const Constants).cast(), 0);
         list.Dispatch(eye.width.div_ceil(8), eye.height.div_ceil(8), 1);
-        barrier(list, &output, UAV, COPY);
-        barrier(
-            list,
-            destination,
-            D3D12_RESOURCE_STATE_DEPTH_WRITE,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-        );
+    }
+    let mut to_copy = vec![transition(&outputs[0], UAV, COPY), transition(&outputs[1], UAV, COPY)];
+    to_copy.extend(targets.iter().map(|t| transition(t, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_DEST)));
+    list.ResourceBarrier(&to_copy);
+    for e in 0..2 {
+        let (output, destination) = (&outputs[e], destinations[e].expect("checked"));
         let from = D3D12_TEXTURE_COPY_LOCATION {
-            pResource: core::mem::transmute_copy(&output),
+            pResource: core::mem::transmute_copy(output),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                 SubresourceIndex: 0,
@@ -586,13 +601,9 @@ pub unsafe extern "C" fn cvr_gpu_stereo_depth_record(
             },
         };
         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-        barrier(
-            list,
-            destination,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            D3D12_RESOURCE_STATE_DEPTH_WRITE,
-        );
     }
+    let back: Vec<_> = targets.iter().map(|t| transition(t, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE)).collect();
+    list.ResourceBarrier(&back);
     true
 }
 

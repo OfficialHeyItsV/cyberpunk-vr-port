@@ -547,6 +547,14 @@ pub unsafe extern "system" fn draw_instanced(list: List, vertices: u32, instance
         let action = cost_action(list, &ctx);
         let single = [vertices, instances, start_vertex, start_instance, 0];
         if action != CostAction::Skip && !cvr_lh_single_pass(2, list, node as u64, 1, single.as_ptr().cast()) {
+            let _lights_vrs = crate::rate_foveation::begin_lights_draw(
+                list,
+                node,
+                vertices,
+                instances,
+                e.head[head::SHADING_RATE],
+                e.head[head::SHADING_IMAGE],
+            );
             let _cost = CostScissor::new(list, e, action);
             cvr_scene_profile_draw_begin(list);
             original(list, vertices, instances, start_vertex, start_instance);

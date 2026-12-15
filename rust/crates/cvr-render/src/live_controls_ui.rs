@@ -86,7 +86,13 @@ mod table {
                 }
                 1 => cvr_gpu::framegen_core::cvr_framegen_get_settings(s.framegen.as_mut_ptr().cast()),
                 2 => put(s.foveated.as_mut_ptr(), crate::foveated::cvr_foveated_get_settings()),
-                3 => put(s.vrs.as_mut_ptr(), crate::fixed_vrs::cvr_vrs_get_settings()),
+                3 => {
+                    let v = crate::foveated::apply_region_to_vrs(
+                        crate::fixed_vrs::cvr_vrs_get_settings(),
+                        crate::foveated::cvr_foveated_get_settings(),
+                    );
+                    put(s.vrs.as_mut_ptr(), v);
+                }
                 4 => put(s.hiddenArea.as_mut_ptr(), hidden_area()),
                 5 => cvr_body::vr_overlay::cvr_vrui_get_settings(s.overlay.as_mut_ptr().cast()),
                 _ => {}
@@ -109,7 +115,13 @@ mod table {
                 0 => cvr_settings::hud_layout::cvr_hud_layout_set_settings(s.hudElements.as_ptr().cast()),
                 1 => cvr_gpu::framegen_core::cvr_framegen_set_settings(s.framegen.as_ptr().cast()),
                 2 => crate::foveated::cvr_foveated_set_settings(at(s.foveated.as_ptr())),
-                3 => crate::fixed_vrs::cvr_vrs_set_settings(at(s.vrs.as_ptr())),
+                3 => {
+                    let v = crate::foveated::apply_region_to_vrs(
+                        at(s.vrs.as_ptr()),
+                        at(s.foveated.as_ptr()),
+                    );
+                    crate::fixed_vrs::cvr_vrs_set_settings(v);
+                }
                 4 => {
                     let v = crate::hidden_area::normalize(at(s.hiddenArea.as_ptr()));
                     CyberpunkVR_HiddenAreaRadius.store(v.radius.to_bits(), Relaxed);
@@ -148,6 +160,7 @@ mod table {
                     crate::foveated::cvr_foveated_write_settings(file, at(s.foveated.as_ptr()));
                     crate::eye_gaze::write_current_settings(file);
                     crate::foveated_fsr::write_current_settings(file);
+                    crate::foveated_lighting::write_current_settings(file);
                 }
                 3 => crate::vrs::cvr_vrs_write_settings(file, at(s.vrs.as_ptr())),
                 4 => crate::hidden_area::cvr_hidden_area_write_settings(file, at(s.hiddenArea.as_ptr())),
@@ -214,7 +227,7 @@ extern "C" {
     static mut CyberpunkVR_FingerBones: i32;
     static mut CyberpunkVR_FingerSpreadOn: i32;
     static mut CyberpunkVR_FingerSpread: f32;
-    static mut CyberpunkVR_HudClearance: i32;
+    static CyberpunkVR_HudClearance: core::sync::atomic::AtomicI32;
     static mut CyberpunkVR_HudClearanceGrow: f32;
     static mut CyberpunkVR_HudClearanceHands: i32;
     static mut CyberpunkVR_HudClearanceHandsScale: f32;
@@ -429,7 +442,8 @@ pub unsafe extern "C" fn cvr_make_live_controls_ui_state(state: *mut LiveControl
     st.xrFingerBones = g!(CyberpunkVR_FingerBones);
     st.xrFingerSpreadOn = g!(CyberpunkVR_FingerSpreadOn);
     st.xrFingerSpread = g!(CyberpunkVR_FingerSpread);
-    st.xrHudClearance = g!(CyberpunkVR_HudClearance);
+    // SAFETY: atomic export defined in used_moved_exports_rest.rs.
+    st.xrHudClearance = unsafe { CyberpunkVR_HudClearance.load(core::sync::atomic::Ordering::Relaxed) };
     st.xrHudClearanceGrow = g!(CyberpunkVR_HudClearanceGrow);
     st.xrHudClearanceHands = g!(CyberpunkVR_HudClearanceHands);
     st.xrHudClearanceHandsScale = g!(CyberpunkVR_HudClearanceHandsScale);
@@ -1324,7 +1338,8 @@ pub unsafe extern "C" fn SetLiveControlsUiState(
         cpp_clamp(st.xrFingerSpread, 0.0, 2.0)
     );
     s!(CyberpunkVR_FingerSpreadOn, b(st.xrFingerSpreadOn != 0));
-    s!(CyberpunkVR_HudClearance, b(st.xrHudClearance != 0));
+    // SAFETY: atomic export defined in used_moved_exports_rest.rs.
+    unsafe { CyberpunkVR_HudClearance.store(b(st.xrHudClearance != 0), core::sync::atomic::Ordering::Relaxed) };
     s!(
         CyberpunkVR_HudClearanceGrow,
         cpp_clamp(st.xrHudClearanceGrow, 0.0, 1.0)

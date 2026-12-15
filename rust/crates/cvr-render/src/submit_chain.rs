@@ -11,7 +11,7 @@ use crate::stereo_profiler::cvr_stereo_prof_now as prof_now;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::cell::Cell;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 
 #[allow(non_upper_case_globals)]
 extern "C" {
@@ -29,7 +29,6 @@ extern "C" {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
-    fn SwitchToThread() -> i32;
 }
 #[link(name = "user32")]
 extern "system" {
@@ -48,7 +47,6 @@ const COUNTER_RELEASE_RVA: usize = 0x2744CC;
 const JOB_SCHEDULE_RVA: usize = 0x272B40;
 const DISPATCHER_RVA: usize = 0x3BCDBF8;
 /// (unused, tag): a counter with one reference
-const COUNTER_NEW_RVA: usize = 0x273008;
 /// the render device the Present node calls
 const RENDER_DEVICE_RVA: usize = 0x3BBCAE8;
 /// (device+18048): XeSS frame generation present id
@@ -85,6 +83,8 @@ struct Tail(usize);
 static LOCK: Mutex<Tail> = Mutex::new(Tail(0));
 static ISSUED: AtomicU64 = AtomicU64::new(0);
 static SUBMITTED: AtomicU64 = AtomicU64::new(0);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_LOGGED: AtomicBool = AtomicBool::new(false);
 static TIMEOUT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
@@ -96,11 +96,49 @@ struct DeferredPresent {
     handle: u64,
     seq: u64,
 }
-static mut DEFERRED: [DeferredPresent; 4] = [DeferredPresent {
-    output: core::ptr::null_mut(),
-    handle: 0,
-    seq: 0,
-}; 4];
+// SAFETY: engine output/handle values are handed to the dedicated deferred-present worker sequentially.
+unsafe impl Send for DeferredPresent {}
+
+/// Dedicated OS worker thread for deferred Presents: NEVER runs on Cyberpunk's `redDispatcher` pool, so
+/// even if all `redDispatcher` workers enter `wait_presented()` simultaneously (e.g. `render_packets_probe`
+/// + `cvr_view_builder`), Present still completes immediately with zero thread-pool starvation deadlock.
+struct PresentWorker {
+    queue: Mutex<Option<DeferredPresent>>,
+    wake: Condvar,
+}
+static PRESENT_WORKER: LazyLock<Option<&'static PresentWorker>> = LazyLock::new(|| {
+    let worker: &'static PresentWorker = Box::leak(Box::new(PresentWorker {
+        queue: Mutex::new(None),
+        wake: Condvar::new(),
+    }));
+    let thread = std::thread::Builder::new()
+        .name("cvr-deferred-present".into())
+        .spawn(move || {
+            loop {
+                let item = {
+                    let mut g = worker.queue.lock().unwrap_or_else(|p| p.into_inner());
+                    loop {
+                        if let Some(d) = g.take() {
+                            break d;
+                        }
+                        if SHUTTING_DOWN.load(Acquire) { return; }
+                        g = worker.wake.wait(g).unwrap_or_else(|p| p.into_inner());
+                    }
+                };
+                // SAFETY: handed off after Frame N's submission chain finished on `redDispatcher`.
+                unsafe {
+                    IN_DEFERRED_PRESENT.set(true);
+                    run_present(item.output, item.handle);
+                    IN_DEFERRED_PRESENT.set(false);
+                }
+                PRESENT_DONE.store(item.seq, Release);
+                wake(&PRESENT_DONE);
+                // SAFETY: plain counter export.
+                unsafe { CyberpunkVR_DeferredPresentStats[1].fetch_add(1, Relaxed) };
+            }
+        });
+    thread.ok().map(|_| worker)
+});
 static PRESENT_ISSUED: AtomicU64 = AtomicU64::new(0);
 static PRESENT_DONE: AtomicU64 = AtomicU64::new(0);
 /// The view object of the presenting view's graph.
@@ -136,6 +174,20 @@ fn give_up() -> i64 {
     })
 }
 
+/// Spins before a waiter parks.
+const SPINS: u32 = 64;
+/// One park's bound: the give-up check runs between parks.
+const PARK_MS: u32 = 2;
+/// Parks until `counter` moves from `seen` (or PARK_MS).
+fn park(counter: &AtomicU64, seen: u64) {
+    use windows_sys::Win32::System::Threading::WaitOnAddress;
+    // SAFETY: a live atomic and a local of its size.
+    unsafe { WaitOnAddress(counter.as_ptr().cast(), (&raw const seen).cast(), 8, PARK_MS) };
+}
+fn wake(counter: &AtomicU64) {
+    // SAFETY: a live atomic's address.
+    unsafe { windows_sys::Win32::System::Threading::WakeByAddressAll(counter.as_ptr().cast()) };
+}
 unsafe fn pending(counter: usize) -> bool {
     counter != 0 && core::ptr::read_volatile((counter + COUNTER_PENDING) as *const i32) != 0
 }
@@ -152,6 +204,7 @@ unsafe extern "C" fn mark_submitted(data: *mut c_void, _unused: *mut c_void) {
             Err(now) => seen = now,
         }
     }
+    wake(&SUBMITTED);
     CyberpunkVR_SubmitChainStats[1].fetch_add(1, Relaxed);
 }
 /// Until every issued point has submitted (or half a second); the ticks waited.
@@ -162,24 +215,28 @@ unsafe fn wait_submitted() -> i64 {
     }
     let t0 = prof_now();
     let mut i = 0u32;
-    while SUBMITTED.load(Acquire) < target {
-        if i < 64 {
+    loop {
+        let seen = SUBMITTED.load(Acquire);
+        if seen >= target {
+            break;
+        }
+        if i < SPINS {
             core::hint::spin_loop();
         } else {
-            SwitchToThread();
+            park(&SUBMITTED, seen);
         }
-        if i & 255 == 255 && prof_now() - t0 > give_up() {
+        if i >= SPINS && prof_now() - t0 > give_up() {
             CyberpunkVR_SubmitChainStats[6].fetch_add(1, Relaxed);
             if !TIMEOUT_LOGGED.swap(true, SeqCst) {
                 log(format!(
-                    "[submit-chain] chain stalled: {} of {} submission points submitted after 500 ms",
+                    "[submit-chain] chain stalled: {} of {} submission points submitted after 3000 ms",
                     SUBMITTED.load(SeqCst),
                     target
                 ));
             }
             break;
         }
-        i = i.wrapping_add(1);
+        i = i.saturating_add(1);
     }
     prof_now() - t0
 }
@@ -193,18 +250,22 @@ unsafe fn wait_presented() -> i64 {
     }
     let t0 = prof_now();
     let mut i = 0u32;
-    while present_pending() {
-        if i < 64 {
-            core::hint::spin_loop();
-        } else {
-            SwitchToThread();
-        }
-        if i & 255 == 255 && prof_now() - t0 > give_up() {
-            CyberpunkVR_DeferredPresentStats[7].fetch_add(1, Relaxed);
-            log(format!("[submit-chain] deferred present {} not done after 500 ms", PRESENT_ISSUED.load(SeqCst)));
+    loop {
+        let done = PRESENT_DONE.load(Acquire);
+        if done >= PRESENT_ISSUED.load(Acquire) {
             break;
         }
-        i = i.wrapping_add(1);
+        if i < SPINS {
+            core::hint::spin_loop();
+        } else {
+            park(&PRESENT_DONE, done);
+        }
+        if i >= SPINS && prof_now() - t0 > give_up() {
+            CyberpunkVR_DeferredPresentStats[7].fetch_add(1, Relaxed);
+            log(format!("[submit-chain] deferred present {} not done after 3000 ms", PRESENT_ISSUED.load(SeqCst)));
+            break;
+        }
+        i = i.saturating_add(1);
     }
     prof_now() - t0
 }
@@ -225,6 +286,11 @@ pub unsafe extern "C" fn cvr_submit_point(name: usize, range: *mut c_void, build
         wait_presented();
         original(name, range, builder, fences);
         return;
+    }
+    // Deferred Present runs on its own OS thread (outside `redDispatcher`), so waiting for it here never
+    // starves the pool and guarantees Frame N's Present completes before Frame N+1 submits command lists.
+    if present_pending() {
+        wait_presented();
     }
     #[repr(C, align(16))]
     struct Own([u8; 64]);
@@ -310,8 +376,11 @@ unsafe fn presents(context: *mut u8) -> bool {
 /// What the engine's Present node does for the output: the device's frame end, the XeFG present id, the swapchain's
 /// present and the window repainted.
 unsafe fn run_present(output: *mut u8, handle: u64) {
+    if output.is_null() || SHUTTING_DOWN.load(Acquire) { return; }
     let device = core::ptr::read_volatile((base() + RENDER_DEVICE_RVA) as *const usize);
+    if device == 0 { return; }
     let table = *(device as *const *const usize);
+    if table.is_null() { return; }
     type DeviceOutput = unsafe extern "C" fn(usize, u64);
     for slot in [56 / 8, 0x80 / 8, 0xA8 / 8] {
         let f: DeviceOutput = core::mem::transmute(*table.add(slot));
@@ -325,15 +394,6 @@ unsafe fn run_present(output: *mut u8, handle: u64) {
         let window = *((*(output.add(48) as *const usize) + 8) as *const *mut c_void);
         InvalidateRect(window, core::ptr::null(), 1);
     }
-}
-/// The deferred Present's job.
-unsafe extern "C" fn deferred_present_job(data: *mut c_void, _unused: *mut c_void) {
-    let d = &*(data as *const DeferredPresent);
-    IN_DEFERRED_PRESENT.set(true);
-    run_present(d.output, d.handle);
-    IN_DEFERRED_PRESENT.set(false);
-    PRESENT_DONE.store(d.seq, Release);
-    CyberpunkVR_DeferredPresentStats[1].fetch_add(1, Relaxed);
 }
 /// The presenting view's output and handle (under SEH; a fault says no).
 unsafe extern "C" fn present_target_raw(context: *mut u8, output: *mut *mut u8, handle: *mut u64) -> bool {
@@ -358,37 +418,50 @@ unsafe fn present_target(context: *mut u8, output: &mut *mut u8, handle: &mut u6
     )
     .unwrap_or(false)
 }
-unsafe fn defer_present(output: *mut u8, handle: u64) {
+/// Hands the deferred Present to the dedicated `cvr-deferred-present` OS worker thread once all prior
+/// submission points (`tail.0`) have already completed on `redDispatcher`, returning `false` if shutdown
+/// began or engine state is tearing down.
+unsafe fn defer_present(output: *mut u8, handle: u64) -> bool {
     if present_pending() {
         let ticks = wait_presented();
         CyberpunkVR_DeferredPresentStats[2].fetch_add(1, Relaxed);
         CyberpunkVR_DeferredPresentStats[3].fetch_add(ticks as u64, Relaxed);
     }
-    // The node's own clearing of the output's busy byte, done here as it would have been before the Present.
-    let device = core::ptr::read_volatile((base() + RENDER_DEVICE_RVA) as *const usize);
-    *((*((device + 18008) as *const usize) + 498) as *mut u8) = 0;
-    let seq = PRESENT_ISSUED.load(Relaxed) + 1;
-    let slot = &mut (*(&raw mut DEFERRED))[(seq & 3) as usize];
-    *slot = DeferredPresent { output, handle, seq };
-    let mut tail = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let counter_new: unsafe extern "C" fn(*mut c_void, usize) -> usize = engine(COUNTER_NEW_RVA);
-    let counter = counter_new(core::ptr::null_mut(), 0);
-    let job = EngineJob {
-        f: deferred_present_job,
-        data: slot as *mut DeferredPresent as *mut c_void,
-        name: core::ptr::null(),
-        misc: 0,
-    };
-    PRESENT_ISSUED.store(seq, Release);
-    let schedule: unsafe extern "C" fn(usize, *const EngineJob, u8, usize, usize) -> i32 = engine(JOB_SCHEDULE_RVA);
-    schedule(core::ptr::read_volatile((base() + DISPATCHER_RVA) as *const usize), &job, 3, tail.0, counter);
-    if tail.0 != 0 {
-        let release: unsafe extern "C" fn(*mut usize) = engine(COUNTER_RELEASE_RVA);
-        release(&mut tail.0);
+    // Drain Frame N's submission chain BEFORE returning from the Present node: only this single thread
+    // waits while all other `redDispatcher` workers are free (Frame N+1 has not fanned out packets yet),
+    // so the dedicated Present thread depends on ZERO `redDispatcher` work and can never deadlock.
+    if chain_pending() {
+        let ticks = wait_submitted();
+        CyberpunkVR_SubmitChainStats[2].fetch_add(1, Relaxed);
+        CyberpunkVR_SubmitChainStats[3].fetch_add(ticks as u64, Relaxed);
     }
-    tail.0 = counter;
+    let tail = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if SHUTTING_DOWN.load(Acquire) {
+        return false;
+    }
+    let device = core::ptr::read_volatile((base() + RENDER_DEVICE_RVA) as *const usize);
+    if device == 0 {
+        return false;
+    }
+    let busy_host = *((device + 18008) as *const usize);
+    if busy_host == 0 {
+        return false;
+    }
+    // Fall back to synchronous presentation on startup failure or a drain timeout.
+    if present_pending() || chain_pending() { return false; }
+    let Some(worker) = *PRESENT_WORKER else { return false; };
+    // The node's own clearing of the output's busy byte, done here as it would have been before the Present.
+    *((busy_host + 498) as *mut u8) = 0;
+    let seq = PRESENT_ISSUED.load(Relaxed) + 1;
+    {
+        let mut q = worker.queue.lock().unwrap_or_else(|p| p.into_inner());
+        *q = Some(DeferredPresent { output, handle, seq });
+        PRESENT_ISSUED.store(seq, Release);
+        worker.wake.notify_one();
+    }
     drop(tail);
     CyberpunkVR_DeferredPresentStats[0].fetch_add(1, Relaxed);
+    true
 }
 
 /// The presenting view's node only, one frame at a time.
@@ -413,7 +486,12 @@ static SECONDARY: AtomicU64 = AtomicU64::new(0);
 #[no_mangle]
 pub unsafe extern "C" fn cvr_present_node(node: *mut c_void, context: *mut u8, job: *mut c_void) {
     let presenting_node = !context.is_null() && *context.add(48) & 2 != 0;
-    if presenting_node && CyberpunkVR_SubmitChain.load(Relaxed) != 0 && CyberpunkVR_SubmitChainDeferPresent.load(Relaxed) != 0 {
+    if presenting_node
+        && CyberpunkVR_SubmitChain.load(Relaxed) != 0
+        && CyberpunkVR_SubmitChainDeferPresent.load(Relaxed) != 0
+        && !cvr_gpu::framegen_core::cvr_framegen_pacing_active()
+        && !SHUTTING_DOWN.load(Acquire)
+    {
         let (mut output, mut handle) = (core::ptr::null_mut(), 0u64);
         if present_target(context, &mut output, &mut handle) {
             let gate = &*(&raw const CyberpunkVR_DeferredPresentGate);
@@ -433,8 +511,9 @@ pub unsafe extern "C" fn cvr_present_node(node: *mut c_void, context: *mut u8, j
             let steady = s.steady;
             drop(s);
             if steady >= STEADY_FRAMES && frame.wrapping_sub(SECONDARY.load(Relaxed)) <= 2 {
-                defer_present(output, handle);
-                return;
+                if defer_present(output, handle) {
+                    return;
+                }
             }
             CyberpunkVR_DeferredPresentStats[6].fetch_add(1, Relaxed);
         } else {
@@ -499,4 +578,32 @@ pub extern "C" fn CyberpunkVR_WaitDeferredPresentForPackets() {
 pub extern "C" fn CyberpunkVR_SubmitChainConfigure(mode: i32) {
     // SAFETY: the C++ switch.
     unsafe { CyberpunkVR_SubmitChain.store(mode.clamp(0, 2) as u32, Relaxed) };
+}
+
+/// The game is exiting: Present nodes stop deferring, a queued Present is skipped, and the queued work is drained.
+/// Safe to call more than once.
+#[no_mangle]
+pub extern "C" fn CyberpunkVR_SubmitChainShutdown() {
+    SHUTTING_DOWN.store(true, SeqCst);
+    // Serialize with any in-flight `defer_present` so no new job can publish `PRESENT_ISSUED` after drain starts.
+    {
+        let _barrier = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    }
+    // SAFETY: the module's own waits.
+    let (presented, submitted) = unsafe { (wait_presented(), wait_submitted()) };
+    if let Some(Some(worker)) = LazyLock::get(&PRESENT_WORKER) {
+        let _guard = worker.queue.lock().unwrap_or_else(|p| p.into_inner());
+        worker.wake.notify_one();
+    }
+    if !SHUTDOWN_LOGGED.swap(true, SeqCst) {
+        log(format!(
+            "[submit-chain] shutdown drain: presents issued {} done {}, points issued {} submitted {} (waited {} + {} ticks)",
+            PRESENT_ISSUED.load(SeqCst),
+            PRESENT_DONE.load(SeqCst),
+            ISSUED.load(SeqCst),
+            SUBMITTED.load(SeqCst),
+            presented,
+            submitted
+        ));
+    }
 }

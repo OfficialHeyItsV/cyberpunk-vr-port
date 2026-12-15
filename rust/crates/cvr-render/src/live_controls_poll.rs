@@ -227,7 +227,7 @@ extern "C" {
     static mut CyberpunkVR_FixLodEnable: i32;
     static mut CyberpunkVR_HudToSecondEye: i32;
     static mut CyberpunkVR_InteractionAnchor: i32;
-    static mut CyberpunkVR_HudClearance: i32;
+    static CyberpunkVR_HudClearance: core::sync::atomic::AtomicI32;
     static mut CyberpunkVR_HudClearanceGrow: f32;
     static mut CyberpunkVR_HudClearanceHands: i32;
     static mut CyberpunkVR_HudClearanceHandsScale: f32;
@@ -439,7 +439,7 @@ fn seed(v: &mut LiveControlsValues) {
     v.osr = b(g!(CyberpunkVR_Afw) == 2);
     // SAFETY: Rust's own functions under their C names.
     v.scopeStabilize = unsafe { cvr_optics_source_get_stabilize() };
-    v.nvidiaReflex = 0;
+    v.nvidiaReflex = 1;
     v.fpsCap = 1;
     v.lobby = 1;
     v.lobbyAmbient = 1;
@@ -538,7 +538,8 @@ fn seed(v: &mut LiveControlsValues) {
     v.xrFixLod = g!(CyberpunkVR_FixLodEnable);
     v.xrHudTo2 = g!(CyberpunkVR_HudToSecondEye);
     v.xrInteractionAnchor = g!(CyberpunkVR_InteractionAnchor);
-    v.xrHudClearance = g!(CyberpunkVR_HudClearance);
+    // SAFETY: atomic export defined in used_moved_exports_rest.rs.
+    v.xrHudClearance = unsafe { CyberpunkVR_HudClearance.load(core::sync::atomic::Ordering::Relaxed) };
     v.xrHudClearanceGrow = g!(CyberpunkVR_HudClearanceGrow);
     v.xrHudClearanceHands = g!(CyberpunkVR_HudClearanceHands);
     v.xrHudClearanceHandsScale = g!(CyberpunkVR_HudClearanceHandsScale);
@@ -730,6 +731,7 @@ fn hidden_area_set_settings(s: crate::hidden_area::Settings) {
 extern "C" fn subsystems_seed(p: *mut c_void) {
     crate::eye_gaze::seed_pending();
     crate::foveated_fsr::seed_pending();
+    crate::foveated_lighting::seed_pending();
     let mut framegen = cvr_gpu::framegen_core::Settings::default();
     cvr_gpu::framegen_core::cvr_framegen_get_settings(&mut framegen);
     let mut overlay = cvr_body::vr_overlay::Settings::default();
@@ -758,11 +760,24 @@ extern "C" fn subsystems_apply(which: i32, p: *const c_void) {
             0 => cvr_settings::hud_layout::cvr_hud_layout_set_settings(s.hud_elements.as_ptr()),
             1 => cvr_gpu::framegen_core::cvr_framegen_set_settings(&s.framegen),
             2 => {
-                crate::foveated::cvr_foveated_set_settings(s.foveated);
+                // Reconcile and apply FOVEATED and VRS together against one consistent FSR mode snapshot, applying
+                // INI-loaded settings immediately (no 1 s UI drag-debounce on startup or external config reloads) so
+                // FSR/DLSS/VRS do not allocate resources for the default 70x65 region on Frame 1 before switching.
                 crate::eye_gaze::apply_pending();
                 crate::foveated_fsr::apply_pending();
+                crate::foveated_lighting::apply_pending();
+                let fsr_mode = crate::foveated_fsr::mode();
+                let (foveated, vrs) = crate::foveated::reconcile_vrs_region(
+                    s.foveated,
+                    s.vrs,
+                    fsr_mode,
+                );
+                crate::foveated::set_settings_immediate(foveated);
+                crate::fixed_vrs::set_settings_immediate(vrs);
             }
-            3 => crate::fixed_vrs::cvr_vrs_set_settings(s.vrs),
+            3 => {
+                // Reconciled and applied atomically with FOVEATED in arm 2.
+            }
             4 => hidden_area_set_settings(s.hidden_area),
             5 => cvr_body::vr_overlay::cvr_vrui_set_settings(&s.overlay),
             _ => {}
@@ -774,6 +789,7 @@ extern "C" fn subsystems_apply(which: i32, p: *const c_void) {
 extern "C" fn subsystems_drop(_: *mut c_void) {
     crate::eye_gaze::clear_pending();
     crate::foveated_fsr::clear_pending();
+    crate::foveated_lighting::clear_pending();
 }
 
 /// One settings line parsed into one subsystem's settings (indices as subsystems_apply's); false when it is not that
@@ -792,8 +808,17 @@ pub unsafe extern "C" fn cvr_cpp_settings_parse_subsystem(which: i32, line: *con
         match which {
             0 => cvr_settings::hud_layout::cvr_hud_layout_parse(line, s.hud_elements.as_mut_ptr()),
             1 => cvr_gpu::framegen_core::cvr_framegen_parse_setting(line, &mut s.framegen),
-            2 => crate::foveated::cvr_foveated_parse_setting(line, &mut s.foveated) || crate::eye_gaze::parse_setting(line) || crate::foveated_fsr::parse_setting(line),
-            3 => crate::vrs::cvr_vrs_parse_setting(line, &mut s.vrs),
+            2 => {
+                crate::foveated::cvr_foveated_parse_setting(line, &mut s.foveated)
+                    || crate::eye_gaze::parse_setting(line)
+                    || crate::foveated_fsr::parse_setting(line)
+                    || crate::foveated_lighting::parse_setting(line)
+            }
+            3 => {
+                let (matched, vrs_mask) = crate::vrs::parse_setting_with_mask(line, &mut s.vrs);
+                s.foveated.parsed_dimensions |= vrs_mask;
+                matched
+            }
             4 => crate::hidden_area::cvr_hidden_area_parse_setting(line, &mut s.hidden_area),
             5 => cvr_body::vr_overlay::cvr_vrui_parse_setting(line, &mut s.overlay),
             _ => false,
@@ -841,7 +866,7 @@ const HIDDEN_AREA: i32 = 4;
 const OVERLAY: i32 = 5;
 
 /// The revision of the submit chain's defaults an ini has (see the C++ half's note at kSubmitChainRev).
-const SUBMIT_CHAIN_REV: i32 = 1;
+const SUBMIT_CHAIN_REV: i32 = cvr_settings::live_controls::SUBMIT_CHAIN_REV;
 static SUBMIT_CHAIN_REV_WRITE: AtomicBool = AtomicBool::new(false);
 static APPLIED_STAGE_REPLAY: AtomicI32 = AtomicI32::new(-1);
 static APPLIED_GBUFFER_PARTITIONS: AtomicI32 = AtomicI32::new(-1);
@@ -892,6 +917,15 @@ pub extern "C" fn cvr_poll_live_controls() {
 
 fn apply(v: &mut LiveControlsValues, sub: &Subsystems) {
     let r = rt();
+    if cvr_settings::live_controls::migrate_defaults(v) {
+        SUBMIT_CHAIN_REV_WRITE.store(true, Relaxed);
+        log(&format!(
+            "Live controls: xr_submit_chain_rev {} -> {SUBMIT_CHAIN_REV}: xr_submit_chain=1, xr_defer_present=0, xr_nvidia_reflex={}, xr_physical_crouch_depth={:.3}.\n",
+            v.xrSubmitChainRev, v.nvidiaReflex, v.xrPhysicalCrouchDepth
+        ));
+    }
+    // SAFETY: the C++ half's int.
+    unsafe { *r.submit_chain_rev = SUBMIT_CHAIN_REV };
     // The globals the loop writes directly.
     // SAFETY: the C++ half's int.
     unsafe { *r.vive_trackers_setting = v.g_viveTrackersSetting };
@@ -1445,17 +1479,6 @@ fn apply(v: &mut LiveControlsValues, sub: &Subsystems) {
     };
     s!(CyberpunkVR_ScopeGraphDag, (v.xrScopeGraphDag != 0) as u32);
     crate::scope_resolution::FULL_RESOLUTION.store(v.xrScopeRrFullResolution != 0, Relaxed);
-    if v.xrSubmitChainRev < SUBMIT_CHAIN_REV {
-        v.xrSubmitChain = 1;
-        v.xrDeferPresent = 1;
-        SUBMIT_CHAIN_REV_WRITE.store(true, Relaxed);
-        log(&format!(
-            "Live controls: xr_submit_chain_rev {} -> {SUBMIT_CHAIN_REV}: xr_submit_chain=1, xr_defer_present=1.\n",
-            v.xrSubmitChainRev
-        ));
-    }
-    // SAFETY: the C++ half's int.
-    unsafe { *r.submit_chain_rev = SUBMIT_CHAIN_REV };
     s!(CyberpunkVR_DeferPresentSetting, v.xrDeferPresent);
     if APPLIED_DEFER_PRESENT.load(Relaxed) != g!(CyberpunkVR_DeferPresentSetting) {
         // SAFETY: the C++ half's atomic.
@@ -1553,7 +1576,8 @@ fn apply(v: &mut LiveControlsValues, sub: &Subsystems) {
     s!(CyberpunkVR_FixLodEnable, v.xrFixLod);
     s!(CyberpunkVR_HudToSecondEye, v.xrHudTo2);
     s!(CyberpunkVR_InteractionAnchor, v.xrInteractionAnchor);
-    s!(CyberpunkVR_HudClearance, v.xrHudClearance);
+    // SAFETY: atomic export defined in used_moved_exports_rest.rs.
+    unsafe { CyberpunkVR_HudClearance.store(v.xrHudClearance, core::sync::atomic::Ordering::Relaxed) };
     s!(CyberpunkVR_HudClearanceGrow, v.xrHudClearanceGrow);
     s!(CyberpunkVR_HudClearanceHands, v.xrHudClearanceHands);
     s!(

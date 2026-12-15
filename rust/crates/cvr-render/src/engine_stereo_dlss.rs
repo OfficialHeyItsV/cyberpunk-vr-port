@@ -354,6 +354,8 @@ struct State {
     fallback_backoff_ms: [u64; 2],
     last_vram_warn_ms: u64,
     copies: [[EyeCopy; MAX_TAGS]; 2],
+    copies_live: [bool; 2],
+    zero_copy_streak: [u32; 2],
 }
 
 /// The C++ file's recursive mutex: a critical section (Streamline may call back into the hooked lifecycle functions
@@ -426,6 +428,8 @@ fn lock() -> (Guard, &'static mut State) {
             fallback_backoff_ms: [5_000; 2],
             last_vram_warn_ms: 0,
             copies: [[NO_COPY; MAX_TAGS]; 2],
+            copies_live: [false; 2],
+            zero_copy_streak: [0; 2],
         })
     });
     (Guard, state)
@@ -443,6 +447,7 @@ thread_local! {
     static EVALUATING_EYE: Cell<i32> = const { Cell::new(-1) };
     /// EvaluatingAreas (main's 2e123a4a3): the eye's output, depth and motion areas and its motion scale.
     static EVALUATING_AREAS: Cell<crate::neural_render::EyeAreas> = Cell::new(crate::neural_render::EyeAreas {
+        color: crate::neural_render::EyeArea { left: 0, top: 0, width: 0, height: 0 },
         output: crate::neural_render::EyeArea { left: 0, top: 0, width: 0, height: 0 },
         depth: crate::neural_render::EyeArea { left: 0, top: 0, width: 0, height: 0 },
         motion: crate::neural_render::EyeArea { left: 0, top: 0, width: 0, height: 0 },
@@ -646,6 +651,12 @@ unsafe extern "C" fn hooked_set_rr_options(
     let v = viewport_value(viewport as *const c_void);
     if !own_viewport(v) && v != crate::scope_dlss::VIEWPORT {
         copy_rr_options(s, options, v);
+        if !options.is_null() {
+            // SAFETY: non-null DlssdOptions passed by the engine.
+            if unsafe { (*options).mode } != 0 {
+                crate::foveated_rr::note_rr_active();
+            }
+        }
         debug_rr()[3] += 1;
     }
     let f: SetRrOptionsFn = fn_at(&SET_RR_OPTIONS).expect("hooked");
@@ -665,6 +676,9 @@ const DLSS_MAX_OUTPUT_WIDTH: u32 = 8192;
 /// 1: above 8192 pixels the engine's question is asked per eye (the default); 0: passed through as asked. Live.
 #[no_mangle]
 pub static CyberpunkVR_EngineStereoDlssWideQuery: AtomicU32 = AtomicU32::new(1);
+/// 1: skip right-eye input/output copies when Foveated DLSS SR handles the eye directly (the default); 0: always copy. Live.
+#[no_mangle]
+pub static CyberpunkVR_EngineStereoDlssZeroCopy: AtomicU32 = AtomicU32::new(1);
 /// [0] queries asked per eye, [1] of them answered eOk, [2] passed through, [3] the per-eye answer failed.
 #[no_mangle]
 pub static CyberpunkVR_DebugEngineStereoDlssWide: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
@@ -949,6 +963,19 @@ fn release(p: Option<*mut c_void>) {
         // SAFETY: our own reference, taken at creation.
         drop(unsafe { ID3D12Resource::from_raw(p) });
     }
+}
+
+fn release_eye_copies(s: &mut State, eye: usize) -> u64 {
+    let mut freed = 0u64;
+    for c in &mut s.copies[eye] {
+        if c.resource.is_some() || c.staging.is_some() {
+            freed = freed.saturating_add(c.cache_bytes);
+            release(c.resource.take());
+            release(c.staging.take());
+            *c = NO_COPY;
+        }
+    }
+    freed
 }
 
 /// The eye's copy for a tag of this type: the source's format at the eye's size, made or remade as needed.
@@ -1346,6 +1373,41 @@ fn log_rr_once(c: &Constants, o: &DlssdOptions) {
     row("viewToWorld", &o.camera_view_to_world);
 }
 
+/// How a copied eye tag shares an `own_copy` slot with earlier copied tags in the same eye pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyPlan {
+    Allocate,
+    Reuse(usize),
+    Skip,
+}
+
+fn plan_tag_copy(
+    copied: &[(*mut c_void, bool, Extent, usize)],
+    native: *mut c_void,
+    is_output: bool,
+    half: Extent,
+) -> CopyPlan {
+    if native.is_null() {
+        return CopyPlan::Skip;
+    }
+    for &(prev_native, prev_output, prev_half, slot) in copied {
+        if prev_native == native && prev_output == is_output {
+            return if prev_half.top == half.top
+                && prev_half.left == half.left
+                && prev_half.width == half.width
+                && prev_half.height == half.height
+            {
+                CopyPlan::Reuse(slot)
+            } else {
+                // Same engine resource in the same barrier batch with a different sub-region:
+                // skip the second copy rather than emitting duplicate D3D12 transitions.
+                CopyPlan::Skip
+            };
+        }
+    }
+    CopyPlan::Allocate
+}
+
 fn same(a: &DlssOptions, b: &DlssOptions) -> bool {
     a.mode == b.mode
         && a.output_width == b.output_width
@@ -1575,6 +1637,9 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
 ) -> bool {
     // SAFETY: exports of the C++ half.
     let rr = feature == FEATURE_DLSS_RR;
+    if rr {
+        crate::foveated_rr::note_rr_active();
+    }
     let per_eye = unsafe {
         if rr {
             &CyberpunkVR_EngineStereoRrPerEye
@@ -1715,9 +1780,19 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
     }
     // SAFETY: exports of the C++ half.
     let mode = unsafe { CyberpunkVR_EngineStereoDlssMode.load(Ordering::Relaxed) };
+    let zero_copy_allowed =
+        mode & (2 | 16 | 32) == 0 && CyberpunkVR_EngineStereoDlssZeroCopy.load(Ordering::Relaxed) != 0;
+    let zero_copy_sr_eye1 = !rr && zero_copy_allowed && crate::foveated_dlss::zero_copy_ready();
+    let zero_copy_rr = [
+        rr && zero_copy_allowed && crate::foveated_rr::zero_copy_ready(0),
+        rr && zero_copy_allowed && crate::foveated_rr::zero_copy_ready(1),
+    ];
+    let eye1_zero_copy = if rr { zero_copy_rr[1] } else { zero_copy_sr_eye1 };
+    let mut ran_right_output_ready = false;
     // THE RIGHT EYE'S OUTPUT TARGET BEFORE ANY EYE IS EVALUATED: without one the frame goes to the engine's one
-    // evaluate over both eyes, and the target is tried again 10 s later.
-    if mode & (2 | 4 | 16) == 0 {
+    // evaluate over both eyes, and the target is tried again 10 s later. Skipped once Eye 1 runs zero-copy so the
+    // idle 25 MiB output copy is not pinned every frame.
+    if mode & (2 | 4 | 16) == 0 && !eye1_zero_copy {
         let t = now();
         if t < s.output_retry_at {
             debug()[1] += 1;
@@ -1734,6 +1809,7 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
             debug()[1] += 1;
             return false;
         }
+        ran_right_output_ready = true;
     }
     let recorded = s.engine_options.is_some_and(|(_, v)| v == viewport);
     let base = match s.engine_options {
@@ -1914,181 +1990,286 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
         }
         // SAFETY: Streamline's slSetConstants.
         res[2] = unsafe { set_constants(&values, frame, &handle) };
-        let mut eye_tags = s.tags.tag;
-        // Only the scaling output is the evaluate's to write (DLSS-G's HUD-less colour is output-sized but an input).
-        let mut before: Vec<CopyJob> = Vec::with_capacity(MAX_TAGS);
-        let mut after: Vec<CopyJob> = Vec::with_capacity(MAX_TAGS);
-        // The eye copies' tags must stay where the tag list points while Streamline reads it.
-        let mut own_tags: [Option<usize>; MAX_TAGS] = [None; MAX_TAGS];
-        // SAFETY: an export of the C++ half.
-        let copy_left =
-            rr && unsafe { CyberpunkVR_EngineStereoRrCopyLeft.load(Ordering::Relaxed) } != 0;
-        for i in 0..s.tags.count {
-            let tag = s.tags.tag[i];
-            let Some(a) = area(&tag) else { continue };
-            // The scaling output is told by its type first (under DLAA it is the input's size).
-            let is_output = tag.ty == BUFFER_SCALING_OUTPUT_COLOR
-                && a.width == out.width
-                && a.height == out.height;
-            let is_input = !is_output && a.width == input.width && a.height == input.height;
-            if is_input {
-                eye_tags[i].extent = half(&a, eye);
-            } else if is_output {
-                eye_tags[i].extent = half(&a, if mode & 2 != 0 { 0 } else { eye });
-            }
-            // The left eye reads in place (DLSS), or copies of its inputs (RR); its output is written in place.
-            if (eye != 1 && !(copy_left && is_input))
-                || (!is_input && !is_output)
-                || (is_output && mode & 18 != 0)
-                || (is_input && mode & 32 != 0)
-            {
-                continue;
-            }
-            let native = native_of(&tag);
-            let h = eye_tags[i].extent;
-            // One resource under two tags: copied once, offset kept.
-            let shared = (0..s.tags.count).any(|j| {
-                j != i && !s.tags.tag[j].resource.is_null() && native_of(&s.tags.tag[j]) == native
-            });
-            let own = if !native.is_null() && !shared && !(is_output && fail_test(1)) {
-                own_copy(s, eye, tag.ty, native, h.width as u64, h.height, is_output)
-            } else {
-                None
-            };
-            let Some(slot) = own else { continue };
-            if !keep_copy(list, &s.copies[eye][slot]) {
-                // Do not record references whose lifetime we cannot protect.
-                static WARNED: AtomicBool = AtomicBool::new(false);
-                if !WARNED.load(Ordering::Relaxed) {
-                    log!("[engine-stereo-dlss-memory] lifetime registration failed; right-eye copy skipped\n");
+        let mut r = RESULT_OK;
+        let mut eye_copies_used = eye == 1 && ran_right_output_ready;
+        let mut eye_zero_copy = false;
+        for attempt in 0..2u32 {
+            let use_zero_copy = attempt == 0 && if rr { zero_copy_rr[eye] } else { eye == 1 && zero_copy_sr_eye1 };
+            eye_zero_copy = use_zero_copy;
+            let mut eye_tags = s.tags.tag;
+            // SAFETY: an export of the C++ half.
+            let copy_left =
+                rr && unsafe { CyberpunkVR_EngineStereoRrCopyLeft.load(Ordering::Relaxed) } != 0;
+            // Only the scaling output is the evaluate's to write (DLSS-G's HUD-less colour is output-sized but an input).
+            let cap = if !use_zero_copy && (eye == 1 || copy_left) { MAX_TAGS } else { 0 };
+            let mut before: Vec<CopyJob> = Vec::with_capacity(cap);
+            let mut after: Vec<CopyJob> = Vec::with_capacity(cap);
+            // The eye copies' tags must stay where the tag list points while Streamline reads it.
+            let mut own_tags: [Option<usize>; MAX_TAGS] = [None; MAX_TAGS];
+            // Tracks (native, is_output, half_extent, slot) for tags copied in this pass so aliasing
+            // tags reuse the same own_copy slot and emit only one CopyJob / barrier per direction,
+            // while uncopied aliases (e.g. HUDLESS_COLOR sharing SCALING_OUTPUT_COLOR) never block copying.
+            let mut copied_tags: Vec<(*mut c_void, bool, Extent, usize)> = Vec::with_capacity(cap);
+            let mut output_copy_failed = false;
+            for i in 0..s.tags.count {
+                let tag = s.tags.tag[i];
+                let Some(a) = area(&tag) else { continue };
+                // The scaling output is told by its type first (under DLAA it is the input's size).
+                let is_output = tag.ty == BUFFER_SCALING_OUTPUT_COLOR
+                    && a.width == out.width
+                    && a.height == out.height;
+                let is_input = !is_output && a.width == input.width && a.height == input.height;
+                if is_input {
+                    eye_tags[i].extent = half(&a, eye);
+                } else if is_output {
+                    eye_tags[i].extent = half(&a, if mode & 2 != 0 { 0 } else { eye });
                 }
-                WARNED.store(true, Ordering::Relaxed);
-                continue;
+                // The left eye reads in place (DLSS), or copies of its inputs (RR); its output is written in place.
+                // Under Foveated DLSS SR/RR zero-copy, Prepare/Composite read & write the raw SBS textures in place.
+                if (eye != 1 && !(copy_left && is_input))
+                    || use_zero_copy
+                    || (!is_input && !is_output)
+                    || (is_output && mode & 18 != 0)
+                    || (is_input && mode & 32 != 0)
+                {
+                    continue;
+                }
+                let native = native_of(&tag);
+                let h = eye_tags[i].extent;
+                let need_eye1_output = is_output && eye == 1 && !use_zero_copy && mode & 18 == 0;
+                match plan_tag_copy(&copied_tags, native, is_output, h) {
+                    CopyPlan::Skip => {
+                        if need_eye1_output {
+                            output_copy_failed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    CopyPlan::Reuse(slot) => {
+                        own_tags[i] = Some(slot);
+                        if memory {
+                            s.copies[eye][slot].used = true;
+                        }
+                        eye_tags[i].extent = Extent {
+                            top: 0,
+                            left: 0,
+                            width: h.width,
+                            height: h.height,
+                        };
+                        continue;
+                    }
+                    CopyPlan::Allocate => {}
+                }
+                let own = if !(is_output && fail_test(1)) {
+                    own_copy(s, eye, tag.ty, native, h.width as u64, h.height, is_output)
+                } else {
+                    None
+                };
+                let Some(slot) = own else {
+                    if need_eye1_output {
+                        output_copy_failed = true;
+                        break;
+                    }
+                    continue;
+                };
+                if !keep_copy(list, &s.copies[eye][slot]) {
+                    // Do not record references whose lifetime we cannot protect.
+                    static WARNED: AtomicBool = AtomicBool::new(false);
+                    if !WARNED.load(Ordering::Relaxed) {
+                        log!("[engine-stereo-dlss-memory] lifetime registration failed; right-eye copy skipped\n");
+                    }
+                    WARNED.store(true, Ordering::Relaxed);
+                    if need_eye1_output {
+                        output_copy_failed = true;
+                        break;
+                    }
+                    continue;
+                }
+                // SAFETY: the set's own resource copy.
+                let state = unsafe { (*tag.resource).state };
+                let job = CopyJob {
+                    engine: native,
+                    engine_state: D3D12_RESOURCE_STATES(state as i32),
+                    own: s.copies[eye][slot],
+                    half: h,
+                };
+                if is_output {
+                    after.push(job);
+                } else {
+                    before.push(job);
+                }
+                copied_tags.push((native, is_output, h, slot));
+                own_tags[i] = Some(slot);
+                if memory {
+                    s.copies[eye][slot].used = true;
+                }
+                eye_tags[i].extent = Extent {
+                    top: 0,
+                    left: 0,
+                    width: h.width,
+                    height: h.height,
+                };
             }
-            // SAFETY: the set's own resource copy.
-            let state = unsafe { (*tag.resource).state };
-            let job = CopyJob {
-                engine: native,
-                engine_state: D3D12_RESOURCE_STATES(state as i32),
-                own: s.copies[eye][slot],
-                half: h,
-            };
-            if is_output {
-                after.push(job);
-            } else {
-                before.push(job);
+            if output_copy_failed {
+                // Never evaluate Eye 1 against an uncopied raw SBS output target after a zero-copy retry:
+                // doing so would corrupt Eye 0 or blank Eye 1. Trigger backoff/fallback instead.
+                if !ran_right_output_ready {
+                    s.output_retry_at = now() + 10_000;
+                }
+                r = RESULT_ERROR_INVALID_PARAMETER;
+                res[3] = r;
+                break;
             }
-            own_tags[i] = Some(slot);
-            if memory {
-                s.copies[eye][slot].used = true;
+            for i in 0..s.tags.count {
+                if let Some(slot) = own_tags[i] {
+                    eye_tags[i].resource = &mut s.copies[eye][slot].tag;
+                }
             }
-            eye_tags[i].extent = Extent {
-                top: 0,
-                left: 0,
-                width: h.width,
-                height: h.height,
-            };
-        }
-        for i in 0..s.tags.count {
-            if let Some(slot) = own_tags[i] {
-                eye_tags[i].resource = &mut s.copies[eye][slot].tag;
+            // The scene GPU profile sees the per-eye DLSS stages as pseudo-nodes 0xD15A00xx.
+            let profile_holder = list_of(list);
+            let profile_list = profile_holder.as_deref();
+            if !before.is_empty() {
+                if let Some(l) = profile_list {
+                    cvr_gpu::scene_profile::mark(l, 0xD15A0010 + eye as u32, 0, 0, 0);
+                }
+                run_copies(list, &before, false);
             }
-        }
-        // The scene GPU profile sees the per-eye DLSS stages as pseudo-nodes 0xD15A00xx.
-        let profile_holder = list_of(list);
-        let profile_list = profile_holder.as_deref();
-        if !before.is_empty() {
             if let Some(l) = profile_list {
-                cvr_gpu::scene_profile::mark(l, 0xD15A0010 + eye as u32, 0, 0, 0);
+                cvr_gpu::scene_profile::mark(l, 0xD15A0020 + eye as u32, 0, 0, 0);
             }
-            run_copies(list, &before, false);
-        }
-        if let Some(l) = profile_list {
-            cvr_gpu::scene_profile::mark(l, 0xD15A0020 + eye as u32, 0, 0, 0);
-        }
-        // SAFETY: exports of the C++ half.
-        let drop_tags = unsafe {
-            CyberpunkVR_EngineStereoDlssDropTags.load(Ordering::Relaxed) as u64
-                | (CyberpunkVR_EngineStereoDlssDropTagsHigh.load(Ordering::Relaxed) as u64) << 32
-        };
-        for i in 0..s.tags.count {
-            if s.tags.tag[i].ty < 64 && (drop_tags >> s.tags.tag[i].ty) & 1 != 0 {
-                eye_tags[i].resource = core::ptr::null_mut();
-            }
-        }
-        // SAFETY: Streamline's slSetTag (the original).
-        res[1] = unsafe {
-            set_tag(
-                &handle as *const ViewportHandle as *const c_void,
-                eye_tags.as_ptr() as *const c_void,
-                s.tags.count as u32,
-                list,
-            )
-        } as i32;
-        // A failed call may have taken some tags, and an older viewport may still own a Present-lifetime tag: neither
-        // is revoked by a later evaluate-lifetime tag (sl::eOnlyValidNow 0, eValidUntilEvaluate 2).
-        for i in 0..s.tags.count {
-            if let (Some(slot), false) = (own_tags[i], eye_tags[i].resource.is_null()) {
-                let lifecycle = eye_tags[i].lifecycle;
-                let c = &mut s.copies[eye][slot];
-                c.release_after_evaluate = c.release_after_evaluate && res[1] == RESULT_OK && (lifecycle == 0 || lifecycle == 2);
-            }
-        }
-        let mut eye_inputs: Vec<*const BaseStructure> = Vec::with_capacity(16 + MAX_TAGS);
-        for i in 0..count as usize {
-            // SAFETY: the evaluate's inputs, read above.
-            let p = unsafe { *inputs.add(i) };
-            eye_inputs.push(if i == at {
-                &handle as *const ViewportHandle as *const BaseStructure
-            } else {
-                p
-            });
-        }
-        if mode & 8 != 0 {
-            for t in eye_tags.iter().take(s.tags.count) {
-                eye_inputs.push(t as *const ResourceTag as *const BaseStructure);
-            }
-        }
-        // where this eye is in the resources its evaluate hands NGX (neural_render.rs works on the eye's areas)
-        let mut areas = crate::neural_render::EyeAreas::default();
-        for (tag, eye_tag) in s.tags.tag.iter().zip(eye_tags.iter()).take(s.tags.count) {
-            let slot = match tag.ty {
-                BUFFER_SCALING_OUTPUT_COLOR => &mut areas.output,
-                BUFFER_DEPTH => &mut areas.depth,
-                BUFFER_MOTION_VECTORS => &mut areas.motion,
-                _ => continue,
+            // SAFETY: exports of the C++ half.
+            let drop_tags = unsafe {
+                CyberpunkVR_EngineStereoDlssDropTags.load(Ordering::Relaxed) as u64
+                    | (CyberpunkVR_EngineStereoDlssDropTagsHigh.load(Ordering::Relaxed) as u64) << 32
             };
-            if let (false, Some(a)) = (eye_tag.resource.is_null(), area(eye_tag)) {
-                *slot = crate::neural_render::EyeArea { left: a.left, top: a.top, width: a.width, height: a.height };
+            for i in 0..s.tags.count {
+                if s.tags.tag[i].ty < 64 && (drop_tags >> s.tags.tag[i].ty) & 1 != 0 {
+                    eye_tags[i].resource = core::ptr::null_mut();
+                }
             }
-        }
-        areas.motion_scale = [values.mvec_scale.x, values.mvec_scale.y];
-        EVALUATING_AREAS.with(|e| e.set(areas));
-        EVALUATING_EYE.with(|e| e.set(eye as i32));
-        // SAFETY: Streamline's evaluate (the original).
-        let mut r = unsafe {
-            evaluate(
-                feature,
-                frame,
-                eye_inputs.as_ptr(),
-                eye_inputs.len() as u32,
-                list,
-            )
-        };
-        EVALUATING_EYE.with(|e| e.set(-1));
-        if eye == 1 && fail_test(2) {
-            r = RESULT_ERROR_INVALID_PARAMETER;
-        }
-        res[3] = r;
-        let ok = crate::streamline::is_ok(r);
-        if ok && !after.is_empty() {
+            // SAFETY: Streamline's slSetTag (the original).
+            res[1] = unsafe {
+                set_tag(
+                    &handle as *const ViewportHandle as *const c_void,
+                    eye_tags.as_ptr() as *const c_void,
+                    s.tags.count as u32,
+                    list,
+                )
+            } as i32;
+            // A failed call may have taken some tags, and an older viewport may still own a Present-lifetime tag: neither
+            // is revoked by a later evaluate-lifetime tag (sl::eOnlyValidNow 0, eValidUntilEvaluate 2).
+            for i in 0..s.tags.count {
+                if let (Some(slot), false) = (own_tags[i], eye_tags[i].resource.is_null()) {
+                    let lifecycle = eye_tags[i].lifecycle;
+                    let c = &mut s.copies[eye][slot];
+                    c.release_after_evaluate = c.release_after_evaluate && res[1] == RESULT_OK && (lifecycle == 0 || lifecycle == 2);
+                }
+            }
+            let mut eye_inputs: Vec<*const BaseStructure> = Vec::with_capacity(16 + MAX_TAGS);
+            for i in 0..count as usize {
+                // SAFETY: the evaluate's inputs, read above.
+                let p = unsafe { *inputs.add(i) };
+                eye_inputs.push(if i == at {
+                    &handle as *const ViewportHandle as *const BaseStructure
+                } else {
+                    p
+                });
+            }
+            if mode & 8 != 0 {
+                for t in eye_tags.iter().take(s.tags.count) {
+                    eye_inputs.push(t as *const ResourceTag as *const BaseStructure);
+                }
+            }
+            // where this eye is in the resources its evaluate hands NGX (neural_render.rs works on the eye's areas)
+            let mut areas = crate::neural_render::EyeAreas::default();
+            for (tag, eye_tag) in s.tags.tag.iter().zip(eye_tags.iter()).take(s.tags.count) {
+                let slot = match tag.ty {
+                    BUFFER_SCALING_INPUT_COLOR => &mut areas.color,
+                    BUFFER_SCALING_OUTPUT_COLOR => &mut areas.output,
+                    BUFFER_DEPTH => &mut areas.depth,
+                    BUFFER_MOTION_VECTORS => &mut areas.motion,
+                    _ => continue,
+                };
+                if let (false, Some(a)) = (eye_tag.resource.is_null(), area(eye_tag)) {
+                    *slot = crate::neural_render::EyeArea { left: a.left, top: a.top, width: a.width, height: a.height };
+                }
+            }
+            areas.motion_scale = [values.mvec_scale.x, values.mvec_scale.y];
+            EVALUATING_AREAS.with(|e| e.set(areas));
+            EVALUATING_EYE.with(|e| e.set(eye as i32));
+            if use_zero_copy {
+                if rr {
+                    crate::foveated_rr::begin_zero_copy_eval();
+                } else {
+                    crate::foveated_dlss::begin_zero_copy_eval();
+                }
+            }
+            // SAFETY: Streamline's evaluate (the original).
+            r = unsafe {
+                evaluate(
+                    feature,
+                    frame,
+                    eye_inputs.as_ptr(),
+                    eye_inputs.len() as u32,
+                    list,
+                )
+            };
+            EVALUATING_EYE.with(|e| e.set(-1));
+            if use_zero_copy {
+                let (handled, retry) = if rr {
+                    crate::foveated_rr::end_zero_copy_eval()
+                } else {
+                    crate::foveated_dlss::end_zero_copy_eval()
+                };
+                if retry || !crate::streamline::is_ok(r) || !handled {
+                    if !retry {
+                        if rr {
+                            crate::foveated_rr::fault_zero_copy(eye);
+                        } else {
+                            crate::foveated_dlss::fault_zero_copy();
+                        }
+                    }
+                    if let Some(l) = profile_list {
+                        cvr_gpu::scene_profile::end_range(l);
+                    }
+                    continue;
+                }
+            }
+            if eye == 1 && fail_test(2) {
+                r = RESULT_ERROR_INVALID_PARAMETER;
+            }
+            res[3] = r;
+            let ok = crate::streamline::is_ok(r);
+            if !before.is_empty() || !after.is_empty() {
+                eye_copies_used = true;
+                s.copies_live[eye] = true;
+            }
+            if ok && !after.is_empty() {
+                if let Some(l) = profile_list {
+                    cvr_gpu::scene_profile::mark(l, 0xD15A0030 + eye as u32, 0, 0, 0);
+                }
+                run_copies(list, &after, true);
+            }
             if let Some(l) = profile_list {
-                cvr_gpu::scene_profile::mark(l, 0xD15A0030 + eye as u32, 0, 0, 0);
+                cvr_gpu::scene_profile::end_range(l);
             }
-            run_copies(list, &after, true);
+            break;
         }
-        if let Some(l) = profile_list {
-            cvr_gpu::scene_profile::end_range(l);
+        if crate::streamline::is_ok(r) && eye_zero_copy && !eye_copies_used {
+            s.zero_copy_streak[eye] = s.zero_copy_streak[eye].saturating_add(1);
+            if s.zero_copy_streak[eye] >= 8 && s.copies_live[eye] {
+                let freed = release_eye_copies(s, eye);
+                s.copies_live[eye] = false;
+                if freed != 0 {
+                    log!(
+                        "[engine-stereo-dlss] eye {} steady zero-copy: released {:.1} MiB of idle staging copies\n",
+                        eye,
+                        freed as f64 / (1024.0 * 1024.0)
+                    );
+                }
+            }
+        } else {
+            s.zero_copy_streak[eye] = 0;
         }
         if log_now {
             let hi = half(&input, eye);
@@ -2116,7 +2297,7 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
                 s.last_vram_warn_ms = t;
                 log!("[engine-stereo-dlss] eye {} evaluate returned eWarnOutOfVRAM (39) — continuing per-eye evaluation (Issue #358)\n", eye);
             }
-        } else if !ok {
+        } else if !crate::streamline::is_ok(r) {
             worst = r;
             let d = debug();
             if d[6] < 4 {
@@ -2145,7 +2326,9 @@ pub unsafe extern "C" fn cvr_engine_stereo_dlss_evaluate(
                     let _ = unsafe { free(feature, &h) };
                 }
             }
-            s.copies = [[NO_COPY; MAX_TAGS]; 2];
+            release_eye_copies(s, 0);
+            release_eye_copies(s, 1);
+            s.zero_copy_streak = [0; 2];
             s.eye_options = [None; 2];
             s.eye_rr_options = [None; 2];
             let backoff = s.fallback_backoff_ms[idx].clamp(5_000, 30_000);
@@ -2239,4 +2422,33 @@ pub extern "C" fn cvr_streamline_sizes(out: *mut usize, count: usize) -> usize {
         }
     }
     SIZES.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliasing_eye_tags_reuse_one_copy_instead_of_skipping_right_eye() {
+        let res_a = 0x1000usize as *mut c_void;
+        let res_b = 0x2000usize as *mut c_void;
+        let half_r = Extent { top: 0, left: 1765, width: 1765, height: 1909 };
+        let half_other = Extent { top: 0, left: 2648, width: 2648, height: 2864 };
+
+        let mut copied: Vec<(*mut c_void, bool, Extent, usize)> = Vec::new();
+        // Null native is skipped.
+        assert_eq!(plan_tag_copy(&copied, core::ptr::null_mut(), false, half_r), CopyPlan::Skip);
+        // First input tag allocates a copy slot.
+        assert_eq!(plan_tag_copy(&copied, res_a, false, half_r), CopyPlan::Allocate);
+        copied.push((res_a, false, half_r, 3));
+        // Second input tag aliasing the exact same resource and extent reuses slot 3 (no duplicate CopyJob).
+        assert_eq!(plan_tag_copy(&copied, res_a, false, half_r), CopyPlan::Reuse(3));
+        // Same resource in the opposite direction (output vs input) allocates its own copy (runs in `after`).
+        assert_eq!(plan_tag_copy(&copied, res_a, true, half_r), CopyPlan::Allocate);
+        // Different resource allocates even if an uncopied tag aliases it.
+        assert_eq!(plan_tag_copy(&copied, res_b, true, half_other), CopyPlan::Allocate);
+        copied.push((res_b, true, half_other, 5));
+        // Same resource, same direction, different extent skips rather than colliding in one barrier batch.
+        assert_eq!(plan_tag_copy(&copied, res_b, true, half_r), CopyPlan::Skip);
+    }
 }

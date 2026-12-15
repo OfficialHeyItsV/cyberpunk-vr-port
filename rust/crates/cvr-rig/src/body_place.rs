@@ -545,6 +545,12 @@ mod tests {
 }
 
 
+/// Accept a fresh strict on-foot pair, including long frames. Preserve tracker
+/// and intentional dead-zone ownership, and reject discontinuous XR resets.
+pub(crate) fn paired_tick_valid(travel: f32, full_body: bool, dead_zones: bool) -> bool {
+    !full_body && !dead_zones && (0.0..=1.5).contains(&travel)
+}
+
 /// Horizontal lock in the current model frame. A tracked eye and the current
 /// head bone are an absolute pair. Never integrate the previous solve's error
 /// into either the camera or the capsule's roomscale displacement ledger.
@@ -614,5 +620,49 @@ mod paired_alignment_tests {
         assert_eq!(aligned_root_xy([0.;3], [0.;3], [0.2,0.], 1.),None);
         assert_eq!(aligned_root_xy([0.;3], [0.;3], [0.2,0.], 0.5),Some([0.1,0.,0.]));
         assert_eq!(aligned_root_xy([0.;3], [f32::NAN;3], [0.2,0.], 0.),None);
+    }
+
+    #[test]
+    fn fresh_pair_crosses_old_cutoff_and_preserves_mode_ownership() {
+        for distance in [0., 0.249, 0.25, 0.251, 0.85, 1.5] {
+            assert!(paired_tick_valid(distance, false, false));
+            assert!(!paired_tick_valid(distance, true, false));
+            assert!(!paired_tick_valid(distance, false, true));
+        }
+        for jump in [1.5001, 80., f32::NAN, f32::INFINITY] {
+            assert!(!paired_tick_valid(jump, false, false));
+        }
+    }
+
+    #[test]
+    fn camera_recipe_and_calibrated_rig_stay_together_through_turns_and_rebases() {
+        use cvr_camera::anchor::{av, AnchorRecipe, neck_camera_eye_offset, rotate_anchor_yaw};
+        use cvr_camera::frames::build_hand_view_frame;
+        use cvr_body::xr::Quat;
+        let id = Quat { x: 0., y: 0., z: 0., w: 1. };
+        for female in [true, false] {
+            let eye = av(0.002, 0.075, 1.66);
+            let mount = neck_camera_eye_offset(av(0., -0.03, 1.53), eye, female);
+            let base = av(eye.x + mount.x, eye.y + mount.y, eye.z + mount.z);
+            for scale in [0.75, 1., 1.25] {
+                let recipe = AnchorRecipe { scale, body_orbit: true, ..Default::default() };
+                let mut hips = [0., 0., 0.95];
+                for n in 0..1440 {
+                    let yaw = (n as f32).to_radians();
+                    let heading = (n / 30) as f32 * 0.7853982;
+                    let stride = match n % 4 { 0 => -0.28, 1 => 0.31, 2 => 0.05, _ => 0. };
+                    let residual = av(stride, -0.24, -0.7 * stride);
+                    let frame = build_hand_view_frame(base, &recipe, residual, id, yaw, heading, id);
+                    let view = [frame.position.x, frame.position.y, frame.position.z];
+                    let wanted = paired_eye_xy(view, [mount.x, mount.y]).unwrap();
+                    let measured = [hips[0] + eye.x, hips[1] + eye.y, eye.z];
+                    hips = aligned_root_xy(hips, measured, wanted, 0.).unwrap_or(hips);
+                    let world = rotate_anchor_yaw(av(hips[0], hips[1], 0.), yaw);
+                    let expected = rotate_anchor_yaw(av(stride * scale, 0.7 * stride * scale, 0.), heading);
+                    assert!((world.x - expected.x).abs() < 0.0001 && (world.y - expected.y).abs() < 0.0001);
+                    assert_eq!(hips[2], 0.95);
+                }
+            }
+        }
     }
 }

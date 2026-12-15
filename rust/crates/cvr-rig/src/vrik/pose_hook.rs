@@ -987,10 +987,12 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
         super::state::s_bodyTickOffset = [0.0; 2];
         if orbit.x == orbit.x {
             if let Some(tick_eye) = super::roomscale_move::strict_tick_eye() {
-                lock_body_xy = !cvr_cpp_vrik_fbt_body_active() && super::roomscale_move::body_dead_zone_offset().is_none();
                 let since = [hmd_pos_base[0] - tick_eye.x, -hmd_pos_base[2] - tick_eye.y];
                 let len = (since[0] * since[0] + since[1] * since[1]).sqrt();
-                if len.is_finite() && (len < 0.25 || (lock_body_xy && len <= 1.5)) {
+                lock_body_xy = crate::body_place::paired_tick_valid(
+                    len, cvr_cpp_vrik_fbt_body_active(), super::roomscale_move::body_dead_zone_offset().is_some(),
+                );
+                if len.is_finite() && (len < 0.25 || lock_body_xy) {
                     let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
                     let d = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: since[0] * s, y: since[1] * s, z: 0.0 },
                         native_tracking_yaw - body_yaw);
