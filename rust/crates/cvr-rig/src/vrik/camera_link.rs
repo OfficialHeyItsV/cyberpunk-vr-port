@@ -607,9 +607,9 @@ pub struct LaserFound {
     pub off_deg: f32,
 }
 const LASER_KEPT: usize = 16;
-const LASER_FRESH_MS: u64 = 300;
+const LASER_FRESH_MS: u64 = 80;
 /// A frame is shown at most this many ticks after its tick was said.
-const LASER_BACK: u32 = 5;
+const LASER_BACK: u32 = 2;
 /// Cameras this near (in 1 - |dot|) are one camera: the head stood still.
 const LASER_SAME: f64 = 2e-7;
 /// Within this, the camera asked for (0.16 degrees).
@@ -619,10 +619,8 @@ const LASER_NEAR: f64 = 1.5e-4;
 struct LaserFrames {
     kept: [LaserSample; LASER_KEPT],
     said: u32,
-    /// How many ticks behind the newest the frame shown was, at the last clear answer.
-    depth: u32,
 }
-static LASER_FRAMES: Mutex<LaserFrames> = Mutex::new(LaserFrames { kept: [LASER_NONE; LASER_KEPT], said: 0, depth: 1 });
+static LASER_FRAMES: Mutex<LaserFrames> = Mutex::new(LaserFrames { kept: [LASER_NONE; LASER_KEPT], said: 0 });
 
 fn laser_fresh(s: &LaserSample, now_ms: u64) -> bool {
     s.seq != 0 && now_ms >= s.ms && now_ms - s.ms <= LASER_FRESH_MS
@@ -649,11 +647,9 @@ impl LaserFrames {
         s.seq = self.said;
         self.kept[s.seq as usize % LASER_KEPT] = s;
     }
-    /// The sample of the tick this camera belongs to, among the last few ticks: a head that comes back to where it was a
-    /// moment ago (a nod, a shake) has the same camera as an old tick, and that tick's gun is not this frame's. With the head
-    /// still several ticks have the same camera: then the one as far behind the newest as the last clear answer was (frames
-    /// are shown about that many ticks after they are said). A camera none of them is near (a scene's, a sight's) gets the
-    /// newest, `exact` false. None when nothing fresh is kept.
+    /// Keep stereo head compensation, but never learn a delay from an earlier head turn.
+    /// For a still head, prefer the newest pose. When the hand sweeps independently,
+    /// do not pair a new view with an old controller just because the head nodded back.
     fn find(&mut self, cam: &[f32; 4], now_ms: u64) -> Option<LaserFound> {
         let mut newest: Option<usize> = None;
         for (i, s) in self.kept.iter().enumerate() {
@@ -676,32 +672,27 @@ impl LaserFrames {
         let miss = 1.0 - best;
         let mut pick = newest;
         if miss <= LASER_NEAR {
-            let wanted = last.wrapping_sub(self.depth);
-            let (mut alike, mut latest, mut at_depth) = (0u32, None::<usize>, None::<usize>);
-            for (i, s) in self.kept.iter().enumerate() {
-                if !recent(s) || laser_agree(&s.cam, cam) < best - LASER_SAME {
-                    continue;
-                }
-                alike += 1;
-                if latest.is_none_or(|l| laser_newer(s.seq, self.kept[l].seq)) {
-                    latest = Some(i);
-                }
-                if s.seq == wanted {
-                    at_depth = Some(i);
-                }
-            }
-            pick = match at_depth {
-                Some(d) if alike > 1 => d,
-                _ => latest.unwrap_or(newest),
-            };
-            if alike == 1 && miss <= LASER_EXACT {
-                self.depth = last.wrapping_sub(self.kept[pick].seq).min(4);
+            // Smallest wrapping distance is the newest of equally good candidates.
+            pick = self.kept.iter().enumerate()
+                .filter(|(_, s)| recent(s) && laser_agree(&s.cam, cam) >= best - LASER_SAME)
+                .min_by_key(|(_, s)| last.wrapping_sub(s.seq)).map_or(newest, |(i, _)| i);
+            let latest = self.kept[newest];
+            let matched = self.kept[pick];
+            let delta2 = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>();
+            // Compare in world axes so pure head turns keep the stereo match.
+            use cvr_camera::overlay_projection::rotate;
+            if 1.0 - laser_agree(&latest.cam, cam) <= LASER_EXACT
+                || latest.ms.saturating_sub(matched.ms) > 25
+                || delta2(rotate(latest.along, latest.cam), rotate(matched.along, matched.cam)) > 0.0003
+                || delta2(rotate(latest.at, latest.cam), rotate(matched.at, matched.cam)) > 0.0004
+            {
+                pick = newest;
             }
         }
         let sample = self.kept[pick];
         Some(LaserFound {
             sample,
-            exact: miss <= LASER_EXACT,
+            exact: 1.0 - laser_agree(&sample.cam, cam) <= LASER_EXACT,
             behind: last.wrapping_sub(sample.seq) as i32,
             off_deg: (2.0 * laser_agree(&sample.cam, cam).min(1.0).acos() * 57.29577951308232) as f32,
         })

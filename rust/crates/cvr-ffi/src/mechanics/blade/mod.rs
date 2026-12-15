@@ -448,6 +448,9 @@ struct Store {
     /// the address: a new copy made where an old one had been was matched to the old one's attack, and its hit lost its
     /// stroke -- no sound, no pulse, no force).
     copies: HashMap<usize, (Handle, usize)>,
+    /// Once a callback has identified an effect copy, another callback for
+    /// that same object must never consume a different pending stroke.
+    bound_copies: std::collections::HashSet<usize>,
     next_joint_serial: u32,
 }
 /// THE BLADE'S LOCK. The damage pipeline runs on the engine's job threads, the mechanics on the game's: everything of
@@ -530,12 +533,13 @@ fn next_joint_serial() -> u32 {
 /// a light stroke of the combo chain. Kept while its ticket can be matched (and a while after).
 pub(super) fn note_attack(attack: &Handle, target: u64, impact: Option<Sh<Impact>>, light_chain: bool) {
     let _g = lock();
-    let now = sim_time();
+    let now = super::gesture_time::now();
     let record = record_of(attack);
     store(|s| {
         s.attacks.retain(|_, a| (now - a.at).abs() <= 20.0);
         let live: std::collections::HashSet<usize> = s.attacks.keys().copied().collect();
         s.copies.retain(|_, (_, k)| live.contains(k));
+        s.bound_copies.retain(|k| s.copies.contains_key(k));
         s.seated.retain(|_, t| (now - *t).abs() <= 5.0);
         s.attacks.insert(attack.instance as usize, AttackInfo { _attack: attack.clone(), record, contact_target: target, contact_claimed: false, impact, light_chain, at: now });
     });
@@ -576,7 +580,7 @@ fn key_of(attack: &Handle) -> Option<usize> {
     if record == 0 {
         return None;
     }
-    let now = sim_time();
+    let now = super::gesture_time::now();
     store(|s| {
         let k = s.attacks.iter().filter(|(_, a)| a.record == record && (0.0..=2.0).contains(&(now - a.at))).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k)?;
         s.copies.insert(ptr, (attack.clone(), k));
@@ -588,42 +592,50 @@ pub(super) fn stroke_key(attack: &Handle) -> Option<usize> {
     let _g = lock();
     key_of(attack)
 }
-/// SLO-01 (r103): IN SLOW MOTION, THE EFFECT'S COPY GOES TO THE STROKE ON THE HIT'S OWN PERSON. The world's slowed clock
-/// lets the game take a stroke's hit after the next stroke with the same record was made, and key_of takes a copy for
-/// the newest such stroke -- one made for another person (the hit dropped as not the stroke's person), or one whose
-/// hit was taken already (dropped as claimed). Here, for an attack that is not itself one noted, without a blade
-/// impact: the newest stroke with its record made within 2 s, for `target` and not claimed, when there is one and the
-/// copy's stroke is not such a one already. What it did, for the log ("" nothing).
+/// Copies share the animation record across fast successive gestures. Bind a
+/// real, shaped callback once, in contact order, to its own target. Original
+/// objects and lodged follow-throughs retain their exact engine identity.
 pub(super) fn retarget_copy(attack: &Handle, target: u64) -> &'static str {
     let _g = lock();
     if attack.is_null() || target == 0 {
         return "";
     }
     let ptr = attack.instance as usize;
-    if store(|s| s.attacks.contains_key(&ptr)) {
+    if store(|s| s.attacks.contains_key(&ptr) || s.bound_copies.contains(&ptr)) {
         return "";
     }
     let record = record_of(attack);
     if record == 0 {
         return "";
     }
-    let now = sim_time();
+    let now = super::gesture_time::now();
     store(|s| {
-        let fits = |a: &AttackInfo| a.record == record && a.impact.is_none() && a.contact_target == target && !a.contact_claimed && (0.0..=2.0).contains(&(now - a.at));
-        let Some(best) = s.attacks.iter().filter(|(_, a)| fits(a)).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k) else { return "" };
         let was = s.copies.get(&ptr).map(|(_, k)| *k);
-        if was.is_some_and(|k| s.attacks.get(&k).is_some_and(fits)) {
+        if was.and_then(|k| s.attacks.get(&k)).and_then(|a| a.impact.as_ref())
+            .is_some_and(|i| i.borrow().parent_serial != 0) {
             return "";
         }
-        let newest = s.attacks.iter().filter(|(_, a)| a.record == record && (0.0..=2.0).contains(&(now - a.at))).max_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k);
+        let fits = |a: &AttackInfo| {
+            if a.record != record || a.contact_target != target {
+                return false;
+            }
+            let mut taken = a.contact_claimed;
+            let mut follow = false;
+            if let Some(i) = &a.impact {
+                let i = i.borrow();
+                taken |= i.cancelled || i.claimed || i.entry.as_ref().is_none_or(|e| {
+                    let e = e.borrow();
+                    e.claimed || e.expired
+                });
+                follow = i.parent_serial != 0;
+            }
+            super::gesture_time::pending_copy(now - a.at, a.contact_target == target, taken, follow)
+        };
+        let Some(best) = s.attacks.iter().filter(|(_, a)| fits(a))
+            .min_by(|x, y| x.1.at.total_cmp(&y.1.at)).map(|(k, _)| *k) else { return "" };
         s.copies.insert(ptr, (attack.clone(), best));
-        if was.is_some() {
-            "; the effect's copy moved to the unclaimed stroke on this person"
-        } else if newest != Some(best) {
-            "; the effect's copy taken for the unclaimed stroke on this person, not the newer one"
-        } else {
-            ""
-        }
+        s.bound_copies.insert(ptr);
+        if was.is_some_and(|old| old != best) { "; matched to an earlier pending contact" } else { "" }
     })
 }
 /// The two attacks are the same one made (main's `definition == ticket.attack`, across the effect's copy).
@@ -677,7 +689,7 @@ pub(super) fn attack_is_follow(attack: &Handle) -> bool {
     attack_impact(attack).is_some_and(|i| i.borrow().parent_serial != 0)
 }
 fn set_seated(hit: &Handle, on: bool) {
-    let now = sim_time();
+    let now = super::gesture_time::now();
     store(|s| {
         if on {
             s.seated.insert(hit.instance as usize, now);
@@ -897,7 +909,7 @@ pub(super) fn entry_blocked(w: &Handle) -> bool {
     }
     r.pending.as_ref().is_some_and(|p| {
         let p = p.borrow();
-        !p.cancelled && sim_time() - p.created < 0.20
+        !p.cancelled && super::gesture_time::in_window(super::gesture_time::now() - p.created, 0.20)
     })
 }
 /// WeaponObject.VRBladeCanClaimEntry: the impact's crossing may enter the damage pipeline -- the one in flight, or a
@@ -916,8 +928,8 @@ pub(super) fn can_claim_entry(w: &Handle, impact: &Impact, pl: &Handle) -> bool 
     if !e.ended_clear || current_entry.borrow().claimed || e.prior_serial != confirmed_serial(w) || pl.is_null() || !allowed(pl, w) {
         return false;
     }
-    let age = sim_time() - impact.created;
-    (0.0..=0.12).contains(&age)
+    let age = super::gesture_time::now() - impact.created;
+    super::gesture_time::in_window(age, 0.20)
 }
 /// PlayerPuppet.VRBladeSweep: the blade swept from (oldA, oldB) to (a, b): a new contact with an eligible person's
 /// hit shape sends one native effect along the crossing (1); a held contact, a pending probe or no crossing, 0.
@@ -937,7 +949,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     let state = weapon(w);
     let mut last = state.borrow().touch.lock();
     let mut previous = state.borrow().attempt.clone();
-    let now = sim_time();
+    let now = super::gesture_time::now();
     let cur_start = lerp(a, b_, 0.10);
     if !passive {
         state.borrow_mut().sweep_sample = ZERO;
@@ -960,7 +972,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             // a delayed effect must not eat the frames between; the probes of one crossing share one claim
             last = Handle::null();
             let created = p.borrow().created;
-            if now < created || now - created > 0.12 {
+            if !super::gesture_time::in_window(now - created, 0.20) {
                 e.borrow_mut().expired = true;
                 let mut s = state.borrow_mut();
                 s.attempt = None;

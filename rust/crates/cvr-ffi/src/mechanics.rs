@@ -135,6 +135,7 @@ mod melee_sound;
 // SLO-01 (r103): the VR stroke in slow motion (the Sandevistan): real-time strike effects, hits matched to their own
 // person's stroke, the view held through every melee hit, and the slow-motion melee lines.
 mod melee_slow;
+mod gesture_time;
 // MEL-36 (r110): while blocking with Bullet Deflect, a faint white dot where deflected bullets go.
 mod deflect_aim;
 // SHOT-01 (r112): the shots at V counted and told (to hit or to miss, hurt, deflected, blocked, no damage).

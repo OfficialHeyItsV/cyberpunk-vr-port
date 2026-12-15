@@ -9,8 +9,8 @@
 //!   a stagger, a knockdown -- asked of the game's own selector (HitReactionComponent.GetReactionType with the
 //!   attack's severity min and max set for the call), so the game's immunities, cooldowns, bosses, big enemies, blocks
 //!   and parries stay as the game has them;
-//! - a body the stroke kills or knocks out is pushed along the stroke once it falls into ragdoll (a knockdown-force
-//!   killing blow puts it there), and a stroke through a ragdoll (a corpse, a body knocked over) pushes it at the touch;
+//! - queued pushes wait for the game to hand its reaction to physics. VRFall coordinates
+//!   combat deaths. Knockouts keep their own animation and physics rules;
 //! - the hit's pulse in the hand grows with the force.
 //! Each VR attack is noted when melee.rs starts it (note_attack); the hit finds its note by the attack (across the
 //! effect's copy, blade::same_attack) and its person -- or, MEL-08 (r73), when the attack the game hands back is not
@@ -737,21 +737,9 @@ pub(super) fn confirmed(pl: &Handle, attack: &Handle, npc: &Handle, damage: f64)
                 s.blown.push((target, t0));
             });
             if impulse > 0.0 {
-                if heavy && !b(npc, "IsRagdolling") && b(npc, "CanRagdoll") {
-                    // a knockdown's force kills into the ragdoll, as the game's own Gorilla Arms kill does
-                    // (CreateForceRagdollEvent; the port's ragdoll request, forced, if that is not there)
-                    let mut ev = rt::global_obj("CreateForceRagdollEvent", &[A::Name(CName::hashed("VRMeleeForce").0)]);
-                    if ev.is_null() {
-                        ev = rt::global_obj(
-                            "CreateRagdollActivationRequestEvent",
-                            &[A::N(r::ev("entragdollActivationRequestType", "Forced")), A::Name(CName::hashed("None").0), A::B(false), A::B(false), A::Name(CName::hashed("VRMeleeForce").0)],
-                        );
-                    }
-                    if !ev.is_null() {
-                        rt::call(npc, "QueueEvent", &[A::H(&ev)]);
-                    }
-                }
-                // a little lift: a body knocked off its feet rather than slid
+                // Health can reach zero before the death task has sampled the
+                // standing pose. Never queue a competing forced activation here.
+                // The pending push below already waits for IsRagdolling().
                 let dir = norm([seen.motion[0], seen.motion[1], seen.motion[2] + 0.2]);
                 let at = now();
                 with(|s| {

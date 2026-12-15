@@ -387,6 +387,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
     }
     s.previous_stamp = Some(origin4[3]);
     let now = s.real_clock;
+    let slowed = super::melee_slow::slowed().is_some();
     if kind == 3 {
         super::cyberware::wire_effect(player, weapon, left_n + right_n > 0);
     }
@@ -564,7 +565,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         } else {
             h.quiet_since = None;
         }
-        if h.armed && speed >= threshold && now >= h.mute && now - h.last_begin >= 0.12 {
+        if h.armed && speed >= threshold && now >= h.mute && super::gesture_time::rearmed(now - h.last_begin, slowed) {
             h.strong = shared(if side == 0 { 154 } else { 160 }) > 0.5 || super::melee::post_leap_strong(player);
             (h.episode, h.began_on_hit, h.peak) = (true, false, speed);
             h.last_begin = now;
@@ -862,6 +863,20 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             }
         }
     }
+    // A fast reversal can occur entirely inside the 50 ms velocity history.
+    // Use the newest validated excursion for direction during time dilation.
+    let slowed = super::melee_slow::slowed().is_some();
+    if slowed && !repeated && span >= 0.004 {
+        let travel = grip_travel(&sample, &previous, lever);
+        if travel >= 0.05 && travel / span >= SWING_SPEED {
+            velocity = sub(v3(sample.control), v3(previous.control));
+            if sample.line.is_some() && len(velocity) < 0.005 {
+                velocity = solved_motion(&sample, &previous);
+            }
+            speed = speed.max(travel / span);
+        }
+    }
+    let can_rearm = super::gesture_time::rearmed(clock - o.last_begin, slowed);
     if speed < REARM_SPEED {
         let q = *o.quiet.get_or_insert(clock);
         if clock - q >= 0.06 {
@@ -870,12 +885,12 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     } else {
         o.quiet = None;
         if let Some(dir) = o.direction {
-            if dot(velocity, dir) < -0.2 * len(velocity) * len(dir) && clock - o.last_begin >= 0.12 {
+            if dot(velocity, dir) < -0.2 * len(velocity) * len(dir) && can_rearm {
                 (o.armed, o.sound_armed) = (true, true);
             }
         }
     }
-    if clock >= o.mute && speed >= SWING_SPEED && o.armed && clock - o.last_begin >= 0.12 {
+    if clock >= o.mute && speed >= SWING_SPEED && o.armed && can_rearm {
         o.strong = weapon_trigger() || super::melee::post_leap_strong(player);
         (o.episode, o.began_on_hit, o.peak) = (true, false, speed);
         (o.armed, o.last_begin, o.direction) = (false, clock, Some(velocity));

@@ -492,7 +492,7 @@ pub(super) const WIDE_HALF: f64 = 0.30;
 fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radius: f64, impact: Option<super::blade::Sh<super::blade::Impact>>) -> bool {
     let _g = super::blade::lock();
     let Some(swing) = with(pl, |c| c.swings.get(side as usize).and_then(|s| s.clone())) else { return false };
-    let now = sim_time();
+    let now = super::gesture_time::now();
     // SLO-01 (r103): the world's scale while its time is slowed (the Sandevistan), else None
     let slow = super::melee_slow::slowed();
     with(pl, |c| c.tickets.retain(|t| now - t.time <= 2.0));
@@ -769,13 +769,15 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
         }
         let id = entity_id(&npc);
         let shapes = super::blade::hit_representation(&npc);
-        let overlap = crate::blade_natives::swept_contact(shapes.instance.cast(), &[super::blade::p3(&old_a), super::blade::p3(&old_b), super::blade::p3(&a), super::blade::p3(&b)], None);
+        let overlap = crate::blade_natives::swept_contact(shapes.instance.cast(), &[super::blade::p3(&old_a), super::blade::p3(&old_b), super::blade::p3(&a), super::blade::p3(&b)], Some(&super::blade::p3(&a)));
         if trace_on {
             cvr_host::log!("[melee-trace] contacts: segment {i} traced a person (hit shapes {}): overlap {overlap:?}\n", !shapes.is_null());
         }
-        if overlap[3] > 0.5 {
+        // Keep the per-frame claim through all segments. Only carry it to the
+        // next frame if the solved hand is still in contact at the end.
+        if super::gesture_time::still_touching(overlap[3]) {
             touching.push(id);
-        } else if dead && moving && !passive {
+        } else if overlap[3] <= 0.5 && dead && moving && !passive {
             super::melee_force::corpse_missed("its trace crossed none of the body's hit shapes");
         }
         let already = with(pl, |c| c.swings[side as usize].as_ref().filter(|s| s.weapon.instance as usize == w).is_some_and(|s| s.targets.contains(&id)));
@@ -1149,7 +1151,7 @@ fn confirm_hit(pl: &Handle, data: &Handle, receiver: &Handle, damage: f64) {
         }
         return;
     }
-    let (now, rid, wid, tid) = (sim_time(), record_id(&definition), item_id(&weapon)[0], entity_id(receiver));
+    let (now, rid, wid, tid) = (super::gesture_time::now(), record_id(&definition), item_id(&weapon)[0], entity_id(receiver));
     // the weapon's open tickets, newest first, whether each is for this person
     let open_tickets: Vec<(usize, Handle, bool)> = with(pl, |c| {
         c.tickets
@@ -1644,7 +1646,7 @@ fn deflected_hurt(pl: &Handle, npc: &Handle, data: &Handle, total: f64) {
     let rid = if definition.is_null() { 0 } else { record_id(&definition) };
     let record = crate::tdb_names::name_of(rid).unwrap_or_else(|| format!("{rid:#x}"));
     let kind = rt::call(data, "GetAttackType", &[]).and_then(|o| Val::of(&o).num()).unwrap_or(-1.0);
-    let now = sim_time();
+    let now = super::gesture_time::now();
     let strokes = with(pl, |c| c.tickets.iter().filter(|t| t.intended == id && now >= t.time && now - t.time < 0.5).count());
     let weapon_state = psm_text(pl, "MeleeWeapon");
     cvr_host::log!(

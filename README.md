@@ -4,7 +4,7 @@
 
 The public ZIP uses the 0.2.8.5 port and reads its drink textures from Classic Drinks 1.3 and Improved Bottles and Tableware 0.2. Keep those mods enabled.
 
-[**r139 development build for game 2.50**](edition/BACKPORT-030.md) adds selected 0.3.0 changes and corrects the avatar’s position during fast room-scale movement. The download above remains r138 until headset testing.
+[**r140 development build for game 2.50**](edition/INTERACTION-140.md) revises the wheel pointer, aiming overlays and slow-motion interactions. It includes the [r139 backports](edition/BACKPORT-030.md). The published download remains r138 pending headset testing.
 
 **r138** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
 
