@@ -193,7 +193,7 @@ extern "C" {
 // The solve's own exports this file calls (rust/crates/cvr-rig/src/vrik).
 use super::arm::{VRIK_ApplyHandStop, VRIK_BuildHandTarget, VRIK_RestoreArmRestTrans, VRIK_ScaleArmBonesFromRest,
                  VRIK_SolveArm};
-use super::body::{VRIK_ApplyLadderFingers, VRIK_BeginBodySolve, VRIK_NoteShake, VRIK_PlaceBodyUnderHMD,
+use super::body::{VRIK_ApplyLadderFingers, VRIK_BeginBodySolve, VRIK_NoteShake, place_paired_body,
                   VRIK_PlaceLadderUpper, VRIK_PlaceSeatedUpper, VRIK_PlaceSwimmingBody, VRIK_PlaceVehicleCombatUpper, VRIK_TwistAbout};
 use super::cache::{VRIK_AlignViewToHands, VRIK_BodyAxesFromRig, VRIK_BuildViewHandTarget, VRIK_CaptureLocalArmCache,
                    VRIK_CaptureModelCache, VRIK_DampenTorsoWeaponPose, VRIK_PinGirdleTranslations,
@@ -852,6 +852,9 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
     // Hand recoil advances ONCE per fresh solve.
     RecoilTick();
     g_solveCacheSnapCtr = snap_ctr_now;
+    // OpenXR metres to the game's: the head's world scale on the hands, the arms and the shoulders too.
+    let ws = super::camera_math::cvr_camera_world_scale();
+    let (scale_r, scale_l) = (g_VRScaleR * ws, g_VRScaleL * ws);
     let vrik_in_vehicle = pose_mounted;
     let vrik_window_combat = pose_window_combat;
     let mut vehicle_upper_solved = false;
@@ -898,23 +901,24 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
         VRIK_PinGirdleTranslations(bone_buf);
     } else if vrik_window_combat || pose_ladder {
         VRIK_PinGirdleTranslations(bone_buf);
-        VRIK_ComputeFK(bone_buf, VRIK_FKCount());
     }
     // IK-style arm-length calibration; an arm handed to the animation keeps the rig's own lengths.
     {
-        if arm_to_anim_r {
+        let arm_r = super::arm::scaled_arm_len(g_VRUserArmLenR, ws);
+        if arm_to_anim_r || (arm_r == 0.0 && g_VRUserArmLenR > 0.0) {
             VRIK_RestoreArmRestTrans(bone_buf, track_buf, g_VRBoneCount, g_VRRightUpperArmIdx, g_VRRightForeArmIdx,
                                      g_VRRightBoneIdx, false);
         } else {
             VRIK_ScaleArmBonesFromRest(bone_buf, track_buf, g_VRBoneCount, g_VRRightForeArmIdx, g_VRRightBoneIdx,
-                                       g_VRUserArmLenR);
+                                       arm_r);
         }
-        if arm_to_anim_l {
+        let arm_l = super::arm::scaled_arm_len(g_VRUserArmLenL, ws);
+        if arm_to_anim_l || (arm_l == 0.0 && g_VRUserArmLenL > 0.0) {
             VRIK_RestoreArmRestTrans(bone_buf, track_buf, g_VRBoneCount, g_VRLeftUpperArmIdx, g_VRLeftForeArmIdx,
                                      g_VRLeftBoneIdx, true);
         } else {
             VRIK_ScaleArmBonesFromRest(bone_buf, track_buf, g_VRBoneCount, g_VRLeftForeArmIdx, g_VRLeftBoneIdx,
-                                       g_VRUserArmLenL);
+                                       arm_l);
         }
         VRIK_ComputeFK(bone_buf, VRIK_FKCount());
     }
@@ -937,6 +941,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
     let mut hmd_pos_base: V3 = [0.0; 3];
     VRIK_HeadResidual(consumed[0], consumed[1], hmd_pos_base.as_mut_ptr());
     let mut native_hand_frame = false;
+    let mut lock_body_xy = false;
     super::physhands::pose::begin_pose_frame(&super::physhands::types::PoseFrame::default());
     let mut native_view_pos: V3 = [0.0; 3];
     let mut native_view_rot: Q = ID;
@@ -979,16 +984,19 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
         // walking the capsule moved 0, 0, then 30 mm a tick while the camera -- this frame's head -- moved evenly. The body
         // now stands under this frame's head: the capsule's place plus the head's motion since the sample it was placed
         // from (this frame's residual less the eye's then), as BONELAB's body is pulled under the head every tick.
+        super::state::s_bodyTickOffset = [0.0; 2];
         if orbit.x == orbit.x {
             if let Some(tick_eye) = super::roomscale_move::strict_tick_eye() {
+                lock_body_xy = !cvr_cpp_vrik_fbt_body_active() && super::roomscale_move::body_dead_zone_offset().is_none();
                 let since = [hmd_pos_base[0] - tick_eye.x, -hmd_pos_base[2] - tick_eye.y];
                 let len = (since[0] * since[0] + since[1] * since[1]).sqrt();
-                if len.is_finite() && len < 0.25 {
+                if len.is_finite() && (len < 0.25 || (lock_body_xy && len <= 1.5)) {
                     let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
                     let d = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: since[0] * s, y: since[1] * s, z: 0.0 },
                         native_tracking_yaw - body_yaw);
                     body_orbit_model_v[0] += d.x;
                     body_orbit_model_v[1] += d.y;
+                    super::state::s_bodyTickOffset = [d.x, d.y];
                 }
             }
         }
@@ -1152,7 +1160,6 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
         }
         // BODY ANCHOR: no smoothing, glued to the camera.
         if cam_model_valid && g_VRBodyUnderHMD != 0 && !vrik_in_vehicle {
-            let fwd_signed = body_fwd;
             let mut body_cam_model_pos = cam_model_pos;
             if CyberpunkVR_HeadTranslationInPatch != 0 {
                 body_cam_model_pos = paired_body_base;
@@ -1163,19 +1170,20 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             } else if cvr_cpp_swimming_active() {
                 VRIK_PlaceSwimmingBody(bone_buf, view_target, cam_model_rot.as_ptr(), h_idx);
             } else {
-                VRIK_PlaceBodyUnderHMD(bone_buf, body_cam_model_pos.as_ptr(), cam_model_rot.as_ptr(), h_idx,
-                    fwd_signed.as_ptr(),
+                place_paired_body(bone_buf, body_cam_model_pos.as_ptr(), cam_model_rot.as_ptr(), h_idx,
                     if native_hand_frame { native_head_delta_model.as_ptr() } else { core::ptr::null() },
-                    if native_hand_frame { body_orbit_model_v.as_ptr() } else { core::ptr::null() });
+                    if native_hand_frame { body_orbit_model_v.as_ptr() } else { core::ptr::null() },
+                    (native_hand_frame && lock_body_xy).then_some(native_view_pos));
             }
             if !pose_ladder && !cvr_cpp_swimming_active() {
                 cvr_cpp_fbt_solve_lower_body(bone_buf,
                     if native_hand_frame { native_view_pos.as_ptr() } else { cam_model_pos.as_ptr() },
                     cam_model_rot.as_ptr());
             }
-            // Re-taken AFTER the placement.
+            // Re-taken AFTER the placement: use the upper torso (chest) so native running/crouch pelvis twist
+            // never whips the shoulder anchors or elbow poles sideways.
             if !(CyberpunkVR_VrikArmAnchorFromBody != 0
-                && VRIK_BodyAxesFromRig(body_right.as_mut_ptr(), body_up.as_mut_ptr(), body_fwd.as_mut_ptr(), false))
+                && VRIK_BodyAxesFromRig(body_right.as_mut_ptr(), body_up.as_mut_ptr(), body_fwd.as_mut_ptr(), true))
             {
                 VRIK_BodyAxesFromCamYaw(cam_model_hand_rot.as_ptr(), body_right.as_mut_ptr(), body_up.as_mut_ptr(),
                                         body_fwd.as_mut_ptr());
@@ -1238,10 +1246,10 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             }
         }
         let calibrated_shoulder_model = |shoulder_body: &V3| -> V3 {
+            let sb = [shoulder_body[0] * ws, shoulder_body[1] * ws, shoulder_body[2] * ws];
             let mut o = [0.0f32; 3];
             for k in 0..3 {
-                o[k] = head_ref[k] + body_right[k] * shoulder_body[0] + body_up[k] * shoulder_body[1]
-                    - body_fwd[k] * shoulder_body[2];
+                o[k] = head_ref[k] + body_right[k] * sb[0] + body_up[k] * sb[1] - body_fwd[k] * sb[2];
             }
             o
         };
@@ -1321,13 +1329,13 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 shoulder_model_r = g_fkPos[g_VRRightUpperArmIdx as usize];
             } else if cam_model_valid {
                 VRIK_AnchorShoulder(bone_buf, g_VRRightUpperArmIdx, stable_anchor, false, body_right.as_ptr(), body_up.as_ptr(),
-                    g_VRShoulderRX, shoulder_model_r.as_mut_ptr(), neck_anchor);
+                    g_VRShoulderRX * ws, shoulder_model_r.as_mut_ptr(), neck_anchor);
             } else {
                 shoulder_model_r = calibrated_shoulder_model(&shoulder_body_r);
                 apply_shoulder_anchor(bone_buf, g_VRRightUpperArmIdx, &shoulder_model_r);
             }
             VRIK_BuildHandTarget(shoulder_model_r.as_ptr(), shoulder_body_r.as_ptr(), hmd_rel.as_ptr(), vr_pos.as_ptr(),
-                vr_quat.as_ptr(), wrist_r.as_ptr(), g_VRScaleR, off_r.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
+                vr_quat.as_ptr(), wrist_r.as_ptr(), scale_r, off_r.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
             // MNT-05 (r79): the real hand's distance from this shoulder, for the Mantis Blades' reach (cyberware.rs)
             super::cyberware::note_real_hand(1, &shoulder_body_r, &hmd_rel, &vr_pos);
             // our r44: ...and the wrist's target moved so that the gun's grip stays where the unturned hand had it. Where
@@ -1361,7 +1369,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     vr_view_rot_m = rv_m;
                     vr_view_frame_ok = true;
                     let mut hm: Q = [0.0; 4];
-                    VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), g_VRScaleR,
+                    VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), scale_r,
                         off_r.as_ptr(), target.as_mut_ptr(), hm.as_mut_ptr());
                     // our r44: the gun's grip kept where the unturned hand had it (weapon_grip::align_shift). BEFORE the
                     // kick, the carry's return and the two-hand hold, which all go by the wrist and the gun on it.
@@ -1378,7 +1386,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     }
                     {
                         let lp = [sp(1), sp(2), sp(3)];
-                        let lmp = [lp[0] * g_VRScaleL, -lp[2] * g_VRScaleL, lp[1] * g_VRScaleL];
+                        let lmp = [lp[0] * scale_l, -lp[2] * scale_l, lp[1] * scale_l];
                         let lrp = qrot(&rv_m, &lmp);
                         let l_ctrl = [vp_m[0] + lrp[0] + g_VROffLX, vp_m[1] + lrp[1] + g_VROffLY, vp_m[2] + lrp[2] + g_VROffLZ];
                         // the weapon coming back into this hand first, then the hold measured, the kick, the support placed
@@ -1392,7 +1400,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     dbg_target_pre_stop = target;
                     dbg_hand_diag = true;
                 } else {
-                    base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, g_VRScaleR, &cam_model_hand_rot,
+                    base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, scale_r, &cam_model_hand_rot,
                         &hand_anchor, &off_r, &wrist_r, &mut target, &mut hand_rot);
                     super::weapon_grip::align_shift(1, &hand_rot, &mut target); // our r44: the gun's grip kept where it was
                 }
@@ -1578,13 +1586,13 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 shoulder_model_l = g_fkPos[g_VRLeftUpperArmIdx as usize];
             } else if cam_model_valid {
                 VRIK_AnchorShoulder(bone_buf, g_VRLeftUpperArmIdx, stable_anchor, true, body_right.as_ptr(), body_up.as_ptr(),
-                    g_VRShoulderRX, shoulder_model_l.as_mut_ptr(), neck_anchor);
+                    g_VRShoulderRX * ws, shoulder_model_l.as_mut_ptr(), neck_anchor);
             } else {
                 shoulder_model_l = calibrated_shoulder_model(&shoulder_body_l);
                 apply_shoulder_anchor(bone_buf, g_VRLeftUpperArmIdx, &shoulder_model_l);
             }
             VRIK_BuildHandTarget(shoulder_model_l.as_ptr(), shoulder_body_l.as_ptr(), hmd_rel.as_ptr(), vr_pos.as_ptr(),
-                vr_quat.as_ptr(), wrist_l.as_ptr(), g_VRScaleL, off_l.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
+                vr_quat.as_ptr(), wrist_l.as_ptr(), scale_l, off_l.as_ptr(), target.as_mut_ptr(), hand_rot.as_mut_ptr());
             // MNT-05 (r79): the real hand's distance from this shoulder, for the Mantis Blades' reach (cyberware.rs)
             super::cyberware::note_real_hand(0, &shoulder_body_l, &hmd_rel, &vr_pos);
             // our r44: ...and the wrist's target moved so that the gun's grip stays where the unturned hand had it. Where
@@ -1595,9 +1603,9 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 if resolve_view_world(&mut vp_view) {
                     let (_vq, vp_m, rv_m, m2w) = view_hand_basis(&vp_view, native_hand_frame, &native_entity_rot, &native_view_rot,
                         &native_view_pos, &hmd_rel, vrik_in_vehicle, &cam_model_entity_quat, &raw_cam_model_pos);
-                    super::reach_dev::note_left_view(&vp_m, &rv_m, g_VRScaleL, &off_l, &wrist_l);
+                    super::reach_dev::note_left_view(&vp_m, &rv_m, scale_l, &off_l, &wrist_l);
                     let mut hm: Q = [0.0; 4];
-                    VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), g_VRScaleL,
+                    VRIK_BuildViewHandTarget(vp_m.as_ptr(), rv_m.as_ptr(), vr_pos.as_ptr(), vr_quat.as_ptr(), scale_l,
                         off_l.as_ptr(), target.as_mut_ptr(), hm.as_mut_ptr());
                     // our r44: the gun's grip kept where the unturned hand had it (weapon_grip::align_shift). BEFORE the
                     // kick, the carry's return and the two-hand hold, which all go by the wrist and the gun on it.
@@ -1617,7 +1625,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                     }
                     if weapon_hand_l {
                         let rp = [sp(9), sp(10), sp(11)];
-                        let rmp = [rp[0] * g_VRScaleR, -rp[2] * g_VRScaleR, rp[1] * g_VRScaleR];
+                        let rmp = [rp[0] * scale_r, -rp[2] * scale_r, rp[1] * scale_r];
                         let rrp = qrot(&rv_m, &rmp);
                         let r_ctrl = [vp_m[0] + rrp[0] + g_VROffRX, vp_m[1] + rrp[1] + g_VROffRY, vp_m[2] + rrp[2] + g_VROffRZ];
                         solve_weapon_hand_pose(target.as_mut_ptr(), hm.as_mut_ptr(), wrist_l.as_ptr(), r_ctrl.as_ptr(), vp_m.as_ptr(), rv_m.as_ptr());
@@ -1651,7 +1659,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                         }
                     }
                 } else {
-                    base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, g_VRScaleL, &cam_model_hand_rot,
+                    base_frame_hand(&hmd_rel, &vr_pos, &vr_quat, &hmd_pos_base, scale_l, &cam_model_hand_rot,
                         &hand_anchor, &off_l, &wrist_l, &mut target, &mut hand_rot);
                     super::weapon_grip::align_shift(0, &hand_rot, &mut target); // our r44: the gun's grip kept where it was
                 }
