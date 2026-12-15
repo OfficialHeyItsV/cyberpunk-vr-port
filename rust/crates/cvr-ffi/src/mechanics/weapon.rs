@@ -189,14 +189,6 @@ struct State {
     /// record yet).
     smart_key: Option<u64>,
     smart_is: bool,
-    /// r46: the item type the recoil profile read on the last draw (the mod's VRP_lastItemType), and the laser's answer
-    /// (laser_for): the weapon entity and the item type it was given for, when it is asked again, and whether the gun has
-    /// a sight to aim through.
-    last_item_type: Option<String>,
-    laser_key: Option<u64>,
-    laser_type: Option<String>,
-    laser_clock: f64,
-    laser_sighted: bool,
     /// The camera zoom last sent (SetVRZoomLevel), None after the player went.
     zoom_sent: Option<f32>,
     /// GRD-02 (r112): the sweep's clock; the checks in a row each stat (IsBlocking, IsDeflecting) was above its
@@ -777,7 +769,6 @@ fn kill_camera_recoil(s: &mut State, p: &Handle, wpn: &Handle, wid: Option<u64>)
     native::<()>("SetVRWeaponKick", &[Value::Float(kick as f32)]);
     native::<()>("SetVRWeaponClass", &[Value::Int32(cls)]);
     s.last_class = cls;
-    s.last_item_type = it_name.clone();
     let (key_s, it_s) = (key.as_deref().unwrap_or("nil").to_string(), it_name.as_deref().unwrap_or("nil").to_string());
     log_probe(&format!("class={cls} type={it_s} key={key_s} ref={} mass={:.2} J={:.2} stock={}", ballistics.recoil_ref, ballistics.mass_kg, ballistics.impulse_ns, ballistics.has_stock));
     cvr_host::vlog!("[CyberpunkVRPort_Weapon] recoil: itemType={it_s} class={cls} fam={name} ref='{}' mass={:.2}kg J={:.2}Ns stock={} (from Rust)\n", ballistics.recoil_ref, ballistics.mass_kg, ballistics.impulse_ns, ballistics.has_stock);
@@ -1274,35 +1265,6 @@ fn handedness_frame(s: &mut State, p: &Handle, dt: f64) {
         log!("[CyberpunkVRPort_Weapon] handedness: the hands did not empty, no redraw\n");
     }
 }
-/// THE LASER GOES OUT WHILE A SIGHT IS AIMED THROUGH (r46, 2026-11-25; the mod's laserFor). A gun with an optic fitted,
-/// and every sniper rifle, has a sight that shows where the bullet goes: its laser is on from the hip and goes out the
-/// moment the sight is aimed through. This says which guns those are (cvr-render overlay_crosshair.rs LASER_SIGHTED); the
-/// overlay knows when one is aimed through -- the eye on the sight's line, or the game's own aim held -- and takes the
-/// laser out for as long. Every other gun has it always. The item type is the one the recoil profile reads on each draw
-/// (last_item_type); the scope is asked of the weapon itself, again every second, since one can be fitted or taken off in
-/// the inventory with the gun still in hand.
-fn laser_for(s: &mut State, wpn: &Handle, key: Option<u64>) {
-    let changed = key != s.laser_key;
-    s.laser_key = key;
-    if !changed && s.laser_type == s.last_item_type && s.clock < s.laser_clock {
-        return;
-    }
-    (s.laser_clock, s.laser_type) = (s.clock + 1.0, s.last_item_type.clone());
-    let sniper = s.last_item_type.as_deref().unwrap_or("").to_lowercase().contains("sniperrifle");
-    let scoped = m::<bool>(wpn, "HasScope", &[]) == Ok(true);
-    let sighted = sniper || scoped;
-    // OPT-01b (r63): said for each gun drawn too, not only when the answer changes, so the log tells which guns the game
-    // counts as scoped (the morning of 2026-11-28 had no line for three guns, one of them with a sight).
-    if sighted != s.laser_sighted || changed {
-        cvr_host::vlog!(
-            "[CyberpunkVRPort_Weapon] laser: {} for {} (sniper={sniper} scope={scoped})\n",
-            if sighted { "goes out while its sight is aimed through" } else { "always on" },
-            s.last_item_type.as_deref().unwrap_or("nil")
-        );
-    }
-    s.laser_sighted = sighted;
-    cvr_render::overlay_crosshair::LASER_SIGHTED.store(sighted, Ordering::Relaxed);
-}
 /// The mod's weaponFrame.
 fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
     let wpn = active_weapon(p);
@@ -1340,7 +1302,6 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
             refresh_camera_kick(s, p, &wpn, cur);
         }
         kick_heading_watch(s, &wpn);
-        laser_for(s, &wpn, cur);
         if s.active_supported.is_some() {
             update_support_accent(s, dt);
         }

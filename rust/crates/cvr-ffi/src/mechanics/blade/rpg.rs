@@ -222,7 +222,7 @@ pub(super) fn follow_matches(hit: &Handle, impact_rc: &Sh<Impact>, shape: Shape)
         return false;
     }
     let age = confirmed_age(&w);
-    if age < 0.0 || sim_time() - impact.created > 0.20 || impact.contact_metrics[0] <= 0.0 || impact.contact_metrics[2] < 0.96 {
+    if age < 0.0 || !super::super::gesture_time::in_window(super::super::gesture_time::now() - impact.created, 0.20) || impact.contact_metrics[0] <= 0.0 || impact.contact_metrics[2] < 0.96 {
         return false;
     }
     let r = rc.borrow();
@@ -657,7 +657,7 @@ pub(super) fn try_follow_through(pl: &Handle, w: &Handle, serial: u32, a: &V4, b
     if !special_target(pl, &target) {
         return follow_result(w, if b(&target, "IsRagdolling") { "TargetRagdoll" } else { "TargetRules" });
     }
-    if rc.borrow().pending.as_ref().is_some_and(|p| sim_time() - p.borrow().created < 0.085) {
+    if rc.borrow().pending.as_ref().is_some_and(|p| super::super::gesture_time::in_window(super::super::gesture_time::now() - p.borrow().created, 0.085)) {
         return follow_result(w, "Pending");
     }
     let l = dist(a, b_);
@@ -691,7 +691,7 @@ pub(super) fn try_follow_through(pl: &Handle, w: &Handle, serial: u32, a: &V4, b
     }
     {
         let mut i = impact.borrow_mut();
-        i.created = sim_time();
+        i.created = super::super::gesture_time::now();
         i.no_dismember = no_dismember(w);
     }
     if let Some(p) = rc.borrow_mut().pending.replace(impact.clone()) {

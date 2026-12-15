@@ -582,7 +582,7 @@ pub unsafe extern "C" fn VRMenuPointer(
         return;
     };
     out.clear();
-    for v in pointer(center, right, up, size) {
+    for v in pointer(center, right, up, size, None, None) {
         out.push(v);
     }
 }
@@ -591,16 +591,21 @@ pub unsafe extern "C" fn VRMenuPointer(
 /// # Safety
 /// The frame's skeleton and the controllers' reads.
 pub unsafe fn menu_pointer(center: [f32; 4], right: [f32; 4], up: [f32; 4], size: [f32; 4]) -> Vec<[f32; 4]> {
-    let v = |a: [f32; 4]| v4(a[0], a[1], a[2], a[3]);
-    pointer(v(center), v(right), v(up), v(size)).into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect()
+    menu_pointer_at(center, right, up, size, None, None)
 }
-/// The game's active camera (world position, rotation) the menu hands over while the body's pose is not being written
-/// (VRIK suspended for a scene -- a bar's stool): the rig's hands and their aim stay where the scene began, so the
-/// pointers come from the controllers' own poses about the headset, put on that camera (it turns with the headset).
-static SCENE_CAMERA: Mutex<Option<([f32; 3], [f32; 4])>> = Mutex::new(None);
-/// The menu's camera for the pointers while the body's pose is not written, None while it is.
-pub fn set_scene_camera(camera: Option<([f32; 3], [f32; 4])>) {
-    *SCENE_CAMERA.lock().unwrap_or_else(|p| p.into_inner()) = camera;
+type PointerCamera = ([f32; 3], [f32; 4]);
+
+/// Use the cutscene camera only for this one menu query. After leaving a chair the
+/// wheel must never inherit that transform. Its live fallback covers a rebuilding rig.
+///
+/// # Safety
+/// Called on the game thread with this frame's controller and skeleton data.
+pub unsafe fn menu_pointer_at(
+    center: [f32; 4], right: [f32; 4], up: [f32; 4], size: [f32; 4],
+    scene: Option<PointerCamera>, fallback: Option<PointerCamera>,
+) -> Vec<[f32; 4]> {
+    let v = |a: [f32; 4]| v4(a[0], a[1], a[2], a[3]);
+    pointer(v(center), v(right), v(up), v(size), scene, fallback).into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect()
 }
 fn qmul(a: &[f32; 4], b: &[f32; 4]) -> [f32; 4] {
     [
@@ -689,9 +694,8 @@ pub unsafe fn scene_pointer_ray(camera: &([f32; 3], [f32; 4]), side: usize) -> O
     }
     Some((origin, [d[0] / l, d[1] / l, d[2] / l]))
 }
-unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4) -> Vec<Vector4> {
+unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4, scene_camera: Option<PointerCamera>, fallback: Option<PointerCamera>) -> Vec<Vector4> {
     let mut out = Vec::with_capacity(8);
-    let scene_camera = *SCENE_CAMERA.lock().unwrap_or_else(|p| p.into_inner());
     let (c, rx, uy) = (
         [center.x, center.y, center.z],
         [right.x, right.y, right.z],
@@ -707,7 +711,11 @@ unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4) -
     let mut input = VrController::default();
     // Raw: the native overlay's capture must not take the menu's own trigger away.
     let have_input = cvr_cpp_xr_raw_controller_state(&mut input);
-    let m2w = model_to_world_frame().filter(|_| g_VRFKSnapCount > INDEX3[1]);
+    // A suspended skeleton can retain valid-looking transforms from the chair.
+    // The wheel has a live controller fallback. In that case trust only a fresh rig.
+    let fresh = fallback.is_none() || HANDS_FRAME.lock().unwrap_or_else(|p| p.into_inner())
+        .as_ref().is_some_and(|(_, at)| GetTickCount64().wrapping_sub(*at) < 100);
+    let m2w = if fresh { model_to_world_frame().filter(|_| g_VRFKSnapCount > INDEX3[1]) } else { None };
     for side in 0..2usize {
         let (mut tip, mut ray, mut origin, mut hit) = (
             v4(-1.0, -1.0, 0.0, 0.0),
@@ -750,7 +758,9 @@ unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4) -
         }
         let aim = match scene_camera.as_ref() {
             Some(camera) => scene_ray(camera, side, &along),
-            None => m2w.and_then(|m2w| aim_world(m2w, side, &along)),
+            None => m2w.and_then(|m2w| aim_world(m2w, side, &along))
+                .filter(|(origin, dir)| origin.iter().all(|v| v.is_finite()) && (0.8..1.2).contains(&dot(dir, dir)))
+                .or_else(|| fallback.as_ref().and_then(|camera| scene_pointer_ray(camera, side))),
         };
         {
             if let Some((o, d)) = aim {

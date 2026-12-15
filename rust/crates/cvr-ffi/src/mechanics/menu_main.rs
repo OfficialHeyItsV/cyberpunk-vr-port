@@ -1447,9 +1447,10 @@ fn busy_with(p: &HandP, by: &str) -> bool {
 fn pointers(m: &mut Menu, cam: &Cam, c: V3, r: V3, u: V3) {
     // the body's pose not written (VRIK suspended for a scene): the pointers from the controllers about the game's camera
     let scene = if sp::view_world().is_none() { super::menu_bits::active_camera() } else { None };
-    cvr_rig::vrik::vr_menu::set_scene_camera(scene.map(|(p, q)| ([p[0] as f32, p[1] as f32, p[2] as f32], q.map(|v| v as f32))));
+    let scene = scene.map(|(p, q)| (p.map(|v| v as f32), q.map(|v| v as f32)));
     let vs = [[c[0] as f32, c[1] as f32, c[2] as f32, 1.0], [r[0] as f32, r[1] as f32, r[2] as f32, 0.0], [u[0] as f32, u[1] as f32, u[2] as f32, 0.0], [W as f32, H as f32, 0.0, 0.0]];
-    let out = sp::native_v4s("VRMenuPointer", &[Value::Ptr(vs[0].as_ptr().cast()), Value::Ptr(vs[1].as_ptr().cast()), Value::Ptr(vs[2].as_ptr().cast()), Value::Ptr(vs[3].as_ptr().cast())]);
+    // SAFETY: game-thread menu update with the current scene only.
+    let out = unsafe { cvr_rig::vrik::vr_menu::menu_pointer_at(vs[0], vs[1], vs[2], vs[3], scene, None) };
     if out.len() < 8 {
         for hand in 1..=2 {
             m.hands[hand - 1].stick.cancel();

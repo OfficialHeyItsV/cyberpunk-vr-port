@@ -1417,25 +1417,31 @@ struct Point {
     at: V3,
     length: f64,
 }
-fn point(c: V3, r: V3, u: V3) -> Option<Point> {
+fn point(c: V3, r: V3, u: V3, camera: Option<(V3, [f64; 4])>) -> Option<Point> {
     let vs = [[c[0] as f32, c[1] as f32, c[2] as f32, 1.0], [r[0] as f32, r[1] as f32, r[2] as f32, 0.0], [u[0] as f32, u[1] as f32, u[2] as f32, 0.0], [W as f32, H as f32, 0.0, 0.0]];
-    let out = sp::native_v4s("VRMenuPointer", &[Value::Ptr(vs[0].as_ptr().cast()), Value::Ptr(vs[1].as_ptr().cast()), Value::Ptr(vs[2].as_ptr().cast()), Value::Ptr(vs[3].as_ptr().cast())]);
-    if out.len() < 8 {
+    let fallback = camera.or_else(super::menu_bits::active_camera).map(|(p, q)| (p.map(|v| v as f32), q.map(|v| v as f32)));
+    // SAFETY: wheel tick runs on the game thread.
+    let out = unsafe { cvr_rig::vrik::vr_menu::menu_pointer_at(vs[0], vs[1], vs[2], vs[3], None, fallback) };
+    wheel_hit(&out, dominant())
+}
+fn wheel_hit(out: &[[f32; 4]], first: usize) -> Option<Point> {
+    if out.len() < 8 || !(1..=2).contains(&first) {
         return None;
     }
-    let first = dominant();
     for hand in [first, 3 - first] {
         let base = (hand - 1) * 4;
         let (tip, ray, origin, at) = (out[base], out[base + 1], out[base + 2], out[base + 3]);
         let f = f64::from;
-        let (uv, beam) = if tip[3] > 0.5 && f(tip[2]) < HOVER && f(tip[2]) > THROUGH {
-            (Some((f(tip[0]), f(tip[1]))), false)
-        } else if ray[3] > 0.5 {
-            (Some((f(ray[0]), f(ray[1]))), true)
-        } else {
-            (None, false)
-        };
-        if let Some((uu, vv)) = uv.filter(|(a, b)| (0.0..=1.0).contains(a) && (0.0..=1.0).contains(b)) {
+        // A fingertip beside the wheel can be in its depth band. Reject that
+        // candidate independently so it cannot mask a valid ray from the same hand.
+        for (v, beam) in [(tip, false), (ray, true)] {
+            if !(v[3] > 0.5) || (!beam && !(f(v[2]) < HOVER && f(v[2]) > THROUGH)) {
+                continue;
+            }
+            let (uu, vv) = (f(v[0]), f(v[1]));
+            if !(0.0..=1.0).contains(&uu) || !(0.0..=1.0).contains(&vv) {
+                continue;
+            }
             let (x, y) = (uu * CW, vv * CH);
             // WHL-04 (r120): out to the second arc (was R_ARC + R_CHOICE + 60)
             if (x - CX).powi(2) + (y - CY).powi(2) < POINT_MOST.powi(2) {
@@ -1850,8 +1856,9 @@ fn tick(w: &mut Wheel, menu_open: bool) {
         }
     }
     display(&mut w.screen, true, w.time);
-    let view = sp::view_world().map(|v| v.0);
-    let p = point(c, r, u);
+    let camera = sp::view_world();
+    let view = camera.map(|v| v.0);
+    let p = point(c, r, u, camera);
     let hover = p.as_ref().and_then(|p| hit(w, p.x, p.y));
     match hover {
         Some(Hover::Cell(i)) if Some(i) != w.arc => {

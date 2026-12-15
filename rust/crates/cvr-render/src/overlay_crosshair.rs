@@ -162,8 +162,6 @@ pub static CyberpunkVR_LaserTied: AtomicI32 = AtomicI32::new(1);
 /// 1 = twice a second, with the verbose diagnostics on, what the laser was drawn from and where it landed (the "Laser:" lines).
 #[no_mangle]
 pub static CyberpunkVR_LaserRecord: AtomicI32 = AtomicI32::new(1);
-/// The dot's distance down the barrel, eased toward the hit (metres, f32 bits; 20 to start).
-static DOT_DIST: AtomicU32 = AtomicU32::new(0x41A0_0000);
 /// When the recorder last wrote (GetTickCount64 ms).
 static LASER_SAID_MS: AtomicU64 = AtomicU64::new(0);
 /// IM_COL32(255, 60, 60, 70): the glow round the dot.
@@ -176,7 +174,10 @@ fn dot_distance(muzzle: [f32; 3], forward: [f32; 3], hit: [f32; 3], fresh: bool,
         return fallback;
     }
     let along = (hit[0] - muzzle[0]) * forward[0] + (hit[1] - muzzle[1]) * forward[1] + (hit[2] - muzzle[2]) * forward[2];
-    if !along.is_finite() {
+    // A miss does not publish a new hit. Reject a previous surface left
+    // behind by a turn instead of projecting it onto a different ray.
+    let off_sq = (0..3).map(|k| (hit[k] - muzzle[k] - along * forward[k]).powi(2)).sum::<f32>();
+    if !along.is_finite() || along <= 0.0 || off_sq > (0.12 + 0.012 * along).powi(2) {
         return fallback;
     }
     along.clamp(0.3, 500.0)
@@ -227,38 +228,6 @@ fn clip_near(mut a: [f32; 3], mut b: [f32; 3], near_y: f32) -> Option<([f32; 3],
     Some((a, b))
 }
 
-/// r46 (2026-11-25): the weapon in hand has a sight to aim through -- an optic fitted, or a sniper rifle -- as the weapon
-/// mechanic says (cvr-ffi mechanics/weapon.rs laser_for, the weapon mod's laserFor): its dot goes out while that sight is
-/// aimed through. False: the gun has iron sights only, and keeps its dot always.
-pub static LASER_SIGHTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// Whether the dot was left out for that the last time the gate was asked, so the log says it once each time it goes out.
-static LASER_AIMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// OPT-01b: the optics mechanic's path for the gun in hand (SetVRPhysicalOpticsPath: 0 none, 1 collimator, 2 shader,
-/// 3 camera, 4 native): anything but none is a sight on it.
-fn optics_path() -> i32 {
-    // SAFETY: a Rust-defined export, an int the optics mechanic writes.
-    unsafe { core::ptr::read_volatile(&raw const crate::used_moved_exports::CyberpunkVR_OpticsPath) }
-}
-/// OPT-01b: the gun in hand has a sight to aim through: the weapon script says so (an optic fitted, a sniper rifle), or
-/// the optics mechanic found one on it (a built-in sight included).
-pub fn laser_sighted(script_says: bool, optics_path: i32) -> bool {
-    script_says || optics_path != 0
-}
-/// OPT-01b: what the optics' sight made of the laser, said once each time that changes.
-static OPTICS_SIGHT_SAID: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
-fn say_optics_sight(sighted: bool, path: i32) {
-    let now = if sighted { path.max(0) + 1 } else { 0 };
-    if OPTICS_SIGHT_SAID.swap(now, core::sync::atomic::Ordering::Relaxed) == now {
-        return;
-    }
-    if sighted && !LASER_SIGHTED.load(core::sync::atomic::Ordering::Relaxed) {
-        cvr_host::log::write(&format!(
-            "Laser: this gun's sight is the optics' (path {path}): its laser goes out while that sight is aimed through\n"
-        ));
-    }
-}
-
-/// DrawBarrelCrosshair.
 #[no_mangle]
 pub extern "C" fn cvr_overlay_barrel_crosshair() {
     // Invalidate the second-eye/mirror publication before any early return.
@@ -280,34 +249,11 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     if !launcher && (!(cross || sight_dot != 0) || !(equipped >= 0.9) || weapon_class == LAUNCHER_CLASS) {
         return;
     }
-    // THE LASER GOES OUT WHILE A SIGHT IS AIMED THROUGH (r46, include/Overlay/LaserBeam.hpp's Hidden::Aiming). The sight
-    // shows where the bullet goes, and the dot only lies over the sight's picture. A gun with a sight to aim through
-    // (LASER_SIGHTED) loses it while that sight is aimed through: the eye on the sight's line (the optics mechanic
-    // refreshes the line while it is: sight_line::on_sight) or the game's own aim held (g_isAiming). It is back the moment
-    // the eye leaves the sight and the aim is let go: from the hip every gun has it, a sniper rifle too. A gun with iron
-    // sights only keeps it always, the arm launcher too, and so does a sight whose reticle IS this dot (CyberpunkVR_SightDot).
+    // Sight reticles remain independent of the user-enabled dot and beam.
     // SAFETY: a C++ global and a plain clock read.
     let on_sight = unsafe {
         cvr_camera::sight_line::on_sight(get(core::ptr::addr_of!(CyberpunkVR_SightLineTick)), windows_sys::Win32::System::SystemInformation::GetTickCount64())
     };
-    // OPT-01b (r63, 2026-11-28: "When looking down sights with a sight, the laser still shows"): a sight the optics
-    // mechanic found on the gun in hand is a sight to aim through too -- a built-in one such as the Ajax's display, which
-    // the game's HasScope does not count (the weapon script's LASER_SIGHTED said "always on" for every gun of that
-    // morning) -- so the gun has one when either says so. The eye on the sight's line is only ever reported for a gun
-    // the optics found a sight on.
-    let sighted = laser_sighted(LASER_SIGHTED.load(core::sync::atomic::Ordering::Relaxed), optics_path());
-    let aimed = !launcher
-        && sight_dot == 0
-        && sighted
-        && (crate::vrcore_exports::g_isAiming.load(core::sync::atomic::Ordering::Relaxed) || on_sight);
-    say_optics_sight(sighted, optics_path());
-    let was_aimed = LASER_AIMED.swap(aimed, core::sync::atomic::Ordering::Relaxed);
-    if aimed {
-        if !was_aimed {
-            cvr_host::log::write("Laser: not drawn: aiming through a sight\n");
-        }
-        return;
-    }
     let mut bf = BarrelFrame::default();
     // SAFETY: a plain read into a local.
     if !unsafe { cvr_camera_barrel_frame_read(&mut bf) } {
@@ -373,22 +319,18 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     // DOT-01: THE DOT SITS ON WHAT THE BULLET WILL HIT. A mark a fixed distance down the barrel is on the bullet's line but not
     // on the thing in its way, and from an eye beside the barrel the two are different places: with the muzzle 30 cm from the
     // eye and a wall at 3 m, almost 5 degrees apart. The weapon mechanic traces the same line every tick (SetVRAimHit); the dot
-    // goes where that ray ended, eased so it does not flicker across an edge. With nothing in the way, for the launcher, or with
-    // CyberpunkVR_BarrelDotAtHit 0, it is the far mark CyberpunkVR_BarrelDotDistM away.
+    // uses that depth immediately, so a quick pan does not drag the previous surface along.
+    // With no valid hit, use CyberpunkVR_BarrelDotDistM.
     // SAFETY: a plain clock read.
     let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
     let mut hit = [0.0f32; 3];
     // SAFETY: a writable vector.
     let hit_ms = unsafe { cvr_provider_aim_hit(&mut hit) };
     let hit_age = if hit_ms != 0 && now >= hit_ms { now - hit_ms } else { 99999 };
-    let hit_fresh = !launcher && CyberpunkVR_BarrelDotAtHit.load(Relaxed) != 0 && hit_age < 150;
+    let hit_fresh = !launcher && CyberpunkVR_BarrelDotAtHit.load(Relaxed) != 0 && hit_age < 55;
     let dist = {
         let n = (mf[0] * mf[0] + mf[1] * mf[1] + mf[2] * mf[2]).sqrt();
-        let want = dot_distance(mp, [mf[0] / n, mf[1] / n, mf[2] / n], hit, hit_fresh, distance);
-        let was = f32::from_bits(DOT_DIST.load(Relaxed));
-        let eased = if was.is_finite() && was > 0.0 { was + (want - was) * 0.5 } else { want };
-        DOT_DIST.store(eased.to_bits(), Relaxed);
-        eased
+        dot_distance(mp, [mf[0] / n, mf[1] / n, mf[2] / n], hit, hit_fresh, distance)
     };
     // DOT-01: THE LASER IN THE CAMERA'S OWN AXES (x right, y forward, z up), from the head's centre: the muzzle and the barrel,
     // TIED TO THE PICTURE (camera_link.rs). The numbers above are of three moments: this frame's camera turn, the muzzle as last
@@ -576,14 +518,8 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     if (r.asym_windows)(&mut windows) {
         second_y = map_ndc_y(second_y, &windows[main_eye], &windows[1 - main_eye]);
     }
-    // DOT-01: THE BEAM, in each eye from that eye's own place: the muzzle to the dot, the part in front of the eye, in steps
-    // closer near the muzzle, where the line is long on the screen and its fade is steepest. Not while a gun's sight is aimed
-    // through (OPT-01): only a sight whose reticle is this dot is drawn then, and it keeps the dot, as its reticle, with no
-    // line from the barrel across its picture.
-    let aimed_sight = !launcher
-        && laser_sighted(LASER_SIGHTED.load(Relaxed), optics_path())
-        && (crate::vrcore_exports::g_isAiming.load(Relaxed) || on_sight);
-    let beam = CyberpunkVR_BarrelBeam.load(Relaxed) != 0 && world_ok && (cross || launcher) && !aimed_sight;
+    // Aim and optical alignment do not override the player's beam setting.
+    let beam = CyberpunkVR_BarrelBeam.load(Relaxed) != 0 && world_ok && (cross || launcher);
     let mapped = (r.asym_windows)(&mut windows);
     let mut beam_drawn = false;
     for eye in 0..2usize {
