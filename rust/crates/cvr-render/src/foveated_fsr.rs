@@ -1,6 +1,9 @@
-//! Foveated FSR 3/4 (`xr_foveated_fsr`: 0 off, 1..3 periphery at 100/75/50% render size).
+//! Foveated FSR 3/4 (`xr_foveated_fsr`: 0 off, 1..3 periphery at 100/75/50% render size, 4 direct periphery).
 //! Splits each eye's FidelityFX upscale dispatch into a full-quality centre crop and a lower-resolution
 //! periphery pass, composited via `cvr_gpu::foveated_gpu` using the shared `crate::foveated` region.
+//! Mode 4 upscales only the centre; the composite reads the periphery from the engine's colour itself (this eye's
+//! half, de-jittered, Catmull-Rom). Its periphery contexts are not made when the engine creates its upscaler in mode 4,
+//! so 4 -> 1..3 then needs FSR toggled; 3 -> 4 -> 3 within a session keeps them.
 #![allow(unsafe_op_in_unsafe_fn)]
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void};
@@ -8,9 +11,10 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::
 use std::sync::Mutex;
 
 use cvr_crt::{ptr, scan};
-use cvr_gpu::foveated_gpu::{uav_barrier, Gpu, Masks, ReactiveMerge, Region as GpuRegion, Source};
+use cvr_gpu::foveated_gpu::{matched_formats, uav_barrier, Formats, Gpu, Masks, ReactiveMerge, Region as GpuRegion, Source};
 use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT};
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::foveated;
 
@@ -21,12 +25,30 @@ extern "C" {
 
 static MODE: AtomicI32 = AtomicI32::new(0);
 static PENDING: AtomicI32 = AtomicI32::new(-1);
+static LAST_ACTIVE_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// True while Foveated FSR is enabled, initialized, and has actively dispatched within the last 2 seconds.
+pub fn is_foveating() -> bool {
+    if mode() == 0 || !HAS_EYES.load(Relaxed) {
+        return false;
+    }
+    let last = LAST_ACTIVE_TICK.load(Relaxed);
+    last != 0 && tick().wrapping_sub(last) < 2000
+}
+/// The highest mode: the direct periphery.
+pub const MODE_DIRECT: i32 = 4;
+fn has_periphery_pass(mode: i32) -> bool {
+    mode != MODE_DIRECT
+}
 
 pub fn mode() -> i32 {
     MODE.load(Relaxed)
 }
 pub fn set_mode(value: i32) {
-    let clamped = value.clamp(0, 3);
+    let clamped = value.clamp(0, MODE_DIRECT);
+    if clamped == 0 {
+        LAST_ACTIVE_TICK.store(0, Relaxed);
+    }
     if MODE.swap(clamped, SeqCst) != clamped {
         log(&format!("[foveated-fsr] mode {clamped}\n"));
     }
@@ -49,7 +71,7 @@ pub fn status() -> Status {
         c"Foveated FSR: Off"
     } else if s.broken {
         c"Foveated FSR: disabled after error (toggle FSR in Video settings)"
-    } else if s.periphery_contexts[0].is_none() {
+    } else if has_periphery_pass(m) && s.periphery_contexts[0].is_none() {
         c"Foveated FSR: restart or toggle FSR in Video settings to activate"
     } else if s.active == 0 {
         c"Foveated FSR: warming up..."
@@ -57,7 +79,8 @@ pub fn status() -> Status {
         match m {
             1 => c"Foveated FSR: Active (Quality, 100% periphery)",
             2 => c"Foveated FSR: Active (Balanced, 75% periphery)",
-            _ => c"Foveated FSR: Active (Performance, 50% periphery)",
+            3 => c"Foveated FSR: Active (Performance, 50% periphery)",
+            _ => c"Foveated FSR: Active (Direct periphery, centre only)",
         }
     };
     Status { engine_present, text }
@@ -66,6 +89,7 @@ pub fn shutdown() {
     let (eyes, contexts) = {
         let mut s = state();
         HAS_EYES.store(false, SeqCst);
+        LAST_ACTIVE_TICK.store(0, Relaxed);
         (core::mem::take(&mut s.eyes), s.periphery_contexts.each_mut().map(Option::take))
     };
     // Command resources hold an eye until the GPU has run its lists; wait (bounded) for ours to be the last reference.
@@ -92,7 +116,7 @@ pub fn clear_pending() {
 pub unsafe fn parse_setting(line: *const c_char) -> bool {
     let mut number = 0i32;
     if unsafe { scan(line, c"xr_foveated_fsr = %d", &[ptr(&mut number)]) } == 1 {
-        PENDING.store(number.clamp(0, 3), SeqCst);
+        PENDING.store(number.clamp(0, MODE_DIRECT), SeqCst);
         return true;
     }
     false
@@ -100,6 +124,9 @@ pub unsafe fn parse_setting(line: *const c_char) -> bool {
 pub fn apply_pending() {
     let p = PENDING.swap(-1, SeqCst);
     if p >= 0 {
+        if p == 0 {
+            LAST_ACTIVE_TICK.store(0, Relaxed);
+        }
         if MODE.swap(p, SeqCst) != p {
             log(&format!("[foveated-fsr] mode {p}\n"));
         }
@@ -131,6 +158,8 @@ const USAGE_READ_ONLY: u32 = 0;
 const USAGE_UAV: u32 = 2;
 const FORMAT_R16G16B16A16_FLOAT: u32 = 4;
 const FORMAT_R32G32_FLOAT: u32 = 6;
+const FORMAT_R11G11B10_FLOAT: u32 = 16;
+const FORMAT_R16G16_FLOAT: u32 = 18;
 const FORMAT_R32_FLOAT: u32 = 28;
 const FORMAT_R8_UNORM: u32 = 25;
 const READY_DELAY_MS: u64 = 3000;
@@ -275,6 +304,9 @@ unsafe fn flush_retired() {
 
 struct Eye {
     gpu: Gpu,
+    /// What the engine's textures asked for (the stale key) and what the private textures are.
+    wanted_formats: Formats,
+    formats: Formats,
     centre_textures: [*mut c_void; 4],
     periphery_textures: [*mut c_void; 4],
     render: [u32; 2],
@@ -403,7 +435,8 @@ pub unsafe fn note_engine_create(api: &Api, description: *const u64, allocation:
             retire(c);
         }
     }
-    if mode() != 0 && create_flags.is_some() {
+    // Mode 4 runs no periphery pass: its contexts (their memory and priming) only made for modes 1..3.
+    if mode() != 0 && has_periphery_pass(mode()) && create_flags.is_some() {
         s.periphery_contexts = [
             Context::from_live(api, description, allocation, "periphery 0"),
             Context::from_live(api, description, allocation, "periphery 1"),
@@ -425,6 +458,7 @@ pub fn note_engine_destroy() {
     let mut s = state();
     s.eyes = [None, None];
     HAS_EYES.store(false, SeqCst);
+    LAST_ACTIVE_TICK.store(0, Relaxed);
     s.create_flags = None;
     for c in s.periphery_contexts.iter_mut() {
         if let Some(c) = c.take() {
@@ -461,6 +495,15 @@ fn gpu_region(r: foveated::Region) -> GpuRegion {
         input_h: r.input_h,
         source_x: r.source_x,
         source_y: r.source_y,
+    }
+}
+/// FidelityFX's surface format for a private texture's (only the formats `matched_formats` picks).
+fn ffx_format(f: DXGI_FORMAT) -> u32 {
+    match f {
+        DXGI_FORMAT_R11G11B10_FLOAT => FORMAT_R11G11B10_FLOAT,
+        DXGI_FORMAT_R16G16_FLOAT => FORMAT_R16G16_FLOAT,
+        DXGI_FORMAT_R32G32_FLOAT => FORMAT_R32G32_FLOAT,
+        _ => FORMAT_R16G16B16A16_FLOAT,
     }
 }
 fn periphery_scale(mode: i32) -> f32 {
@@ -706,12 +749,13 @@ unsafe fn dispatch_region(
     fov: f32,
     reset: bool,
     masks: (*mut c_void, *mut c_void),
+    formats: Formats,
 ) -> u32 {
     let mut p = *d;
     p.header.next = core::ptr::null_mut();
-    p.color = private_resource(textures[0], input[0], input[1], FORMAT_R16G16B16A16_FLOAT, STATE_COMPUTE_READ, USAGE_READ_ONLY);
+    p.color = private_resource(textures[0], input[0], input[1], ffx_format(formats.color), STATE_COMPUTE_READ, USAGE_READ_ONLY);
     p.depth = private_resource(textures[1], input[0], input[1], FORMAT_R32_FLOAT, STATE_COMPUTE_READ, USAGE_READ_ONLY);
-    p.motion = private_resource(textures[2], input[0], input[1], FORMAT_R32G32_FLOAT, STATE_COMPUTE_READ, USAGE_READ_ONLY);
+    p.motion = private_resource(textures[2], input[0], input[1], ffx_format(formats.motion), STATE_COMPUTE_READ, USAGE_READ_ONLY);
     p.reactive = if masks.0.is_null() {
         empty_resource()
     } else {
@@ -722,7 +766,7 @@ unsafe fn dispatch_region(
     } else {
         private_resource(masks.1, input[0], input[1], FORMAT_R8_UNORM, STATE_COMPUTE_READ, USAGE_READ_ONLY)
     };
-    p.output = private_resource(textures[3], output[0], output[1], FORMAT_R16G16B16A16_FLOAT, STATE_UNORDERED_ACCESS, USAGE_UAV);
+    p.output = private_resource(textures[3], output[0], output[1], ffx_format(formats.output), STATE_UNORDERED_ACCESS, USAGE_UAV);
     p.jitter = [d.jitter[0] * jitter_scale[0], d.jitter[1] * jitter_scale[1]];
     p.motion_scale = [1.0, 1.0];
     p.render_size = input;
@@ -746,11 +790,13 @@ unsafe fn eye_state(
     settings: foveated::Settings,
     wanted: foveated::Region,
 ) -> Option<Ref> {
+    let formats = matched_formats(src.color, src.motion, src.output);
     let stale = match &s.eyes[index] {
         None => true,
         Some(r) => {
             let e = r.eye();
-            e.render != [src.render_w, src.render_h]
+            e.wanted_formats != formats
+                || e.render != [src.render_w, src.render_h]
                 || e.output != [src.output_w, src.output_h]
                 || e.wide != wide
                 || e.mode != mode
@@ -771,9 +817,14 @@ unsafe fn eye_state(
     let mut device: Option<ID3D12Device> = None;
     list.GetDevice(&mut device).ok()?;
     let device = device?;
-    let scale = periphery_scale(mode);
-    let periphery = [dimension(src.render_w as f32 * scale), dimension(src.render_h as f32 * scale)];
-    let periphery_in = [dimension(periphery[0] as f32 / PERIPHERY_RATIO), dimension(periphery[1] as f32 / PERIPHERY_RATIO)];
+    let periphery_pass = has_periphery_pass(mode);
+    let (periphery, periphery_in) = if periphery_pass {
+        let scale = periphery_scale(mode);
+        let size = [dimension(src.render_w as f32 * scale), dimension(src.render_h as f32 * scale)];
+        (size, [dimension(size[0] as f32 / PERIPHERY_RATIO), dimension(size[1] as f32 / PERIPHERY_RATIO)])
+    } else {
+        ([0; 2], [0; 2])
+    };
     let centre_gpu = gpu_region(wanted);
     let periphery_gpu = GpuRegion {
         width: periphery[0],
@@ -783,7 +834,7 @@ unsafe fn eye_state(
         ..Default::default()
     };
     let gpu = Gpu::default();
-    if !gpu.initialize(&device, centre_gpu, periphery_gpu) {
+    if !gpu.initialize_with(&device, centre_gpu, periphery_gpu, formats, periphery_pass) {
         log("[foveated-fsr] the private textures or passes could not be made\n");
         return None;
     }
@@ -803,10 +854,21 @@ unsafe fn eye_state(
         if wide { " (half of a side-by-side frame)" } else { "" },
         wanted.input_w, wanted.input_h, wanted.width, wanted.height, wanted.x, wanted.y, periphery[0], periphery[1]
     ));
-    log(&format!("[foveated-fsr] unit {index}: periphery {}x{} -> {}x{}\n", periphery_in[0], periphery_in[1], periphery[0], periphery[1]));
+    if periphery_pass {
+        log(&format!("[foveated-fsr] unit {index}: periphery {}x{} -> {}x{}\n", periphery_in[0], periphery_in[1], periphery[0], periphery[1]));
+    } else {
+        log(&format!("[foveated-fsr] unit {index}: periphery read from the engine's colour ({}x{})\n", src.render_w, src.render_h));
+    }
+    let made = gpu.formats();
+    log(&format!(
+        "[foveated-fsr] unit {index}: formats colour {} motion {} output {} (DXGI)\n",
+        made.color.0, made.motion.0, made.output.0
+    ));
     let ready_at = if s.active == 0 { tick() + READY_DELAY_MS } else { 0 };
     let r = Ref::new(Eye {
         gpu,
+        wanted_formats: formats,
+        formats: made,
         centre_textures,
         periphery_textures,
         render: [src.render_w, src.render_h],
@@ -875,6 +937,7 @@ unsafe fn run_units_batched(
         let Some(eye_ref) = eye_state(s, api, list, &src, flags, index, wide, mode, settings, wanted) else {
             log("[foveated-fsr] the unit's state could not be made; turned off until the engine recreates its context\n");
             s.broken = true;
+            LAST_ACTIVE_TICK.store(0, Relaxed);
             return false;
         };
         if !cvr_gpu::command_resources::keep(list, &[eye_ref.raw()]) {
@@ -885,7 +948,7 @@ unsafe fn run_units_batched(
         // SAFETY: under STATE's lock; the handle's box lives as long as the context.
         let periphery_handle: *mut *mut c_void =
             s.periphery_contexts[index].as_mut().map_or(core::ptr::null_mut(), |c| &mut *c.handle as *mut *mut c_void);
-        if centre_handle.is_null() || periphery_handle.is_null() {
+        if centre_handle.is_null() || (has_periphery_pass(mode) && periphery_handle.is_null()) {
             static NO_CONTEXT: AtomicU32 = AtomicU32::new(0);
             if NO_CONTEXT.fetch_add(1, Relaxed) < 3 {
                 log("[foveated-fsr] no context for this unit (the key was off when the engine created its upscaler?); the engine's dispatch\n");
@@ -927,13 +990,15 @@ unsafe fn run_units_batched(
             log(&format!("[foveated-fsr] unit {}: the centre's prepare failed\n", u.index));
             s.eyes[u.index] = None;
             s.broken = true;
+            LAST_ACTIVE_TICK.store(0, Relaxed);
             s.fallback += 1;
             return false;
         }
-        if !eye.gpu.prepare_dispatch(list, &u.src, masks, false) {
+        if has_periphery_pass(mode) && !eye.gpu.prepare_dispatch(list, &u.src, masks, false) {
             log(&format!("[foveated-fsr] unit {}: the periphery's prepare failed\n", u.index));
             s.eyes[u.index] = None;
             s.broken = true;
+            LAST_ACTIVE_TICK.store(0, Relaxed);
             s.fallback += 1;
             return false;
         }
@@ -991,10 +1056,14 @@ unsafe fn run_units_batched(
             u.fov_centre,
             eye.first_centre || u.centre_reset,
             c_masks,
+            eye.formats,
         );
         if r_c != 0 {
             failed = Some((u.index, r_c));
             break;
+        }
+        if !has_periphery_pass(mode) {
+            continue;
         }
         let p_masks = region_masks(eye, false);
         let jitter_periphery = [
@@ -1012,6 +1081,7 @@ unsafe fn run_units_batched(
             d.camera_fov,
             eye.first_periphery || d.reset,
             p_masks,
+            eye.formats,
         );
         if r_p != 0 {
             failed = Some((u.index, r_p));
@@ -1045,6 +1115,7 @@ unsafe fn run_units_batched(
             s.eyes[u.index] = None;
         }
         s.broken = true;
+        LAST_ACTIVE_TICK.store(0, Relaxed);
         s.fallback += 1;
         return false;
     }
@@ -1066,7 +1137,13 @@ unsafe fn run_units_batched(
     let mut composited = true;
     for u in &active {
         let origin = if wide { [u.index as u32 * u.src.output_w, 0] } else { [0, 0] };
-        if !u.eye_ref.eye().gpu.composite_dispatch(list, &u.src, masks, origin, settings.show_boundary) {
+        let gpu = &u.eye_ref.eye().gpu;
+        let ok = if has_periphery_pass(mode) {
+            gpu.composite_dispatch(list, &u.src, masks, origin, settings.show_boundary)
+        } else {
+            gpu.composite_dispatch_direct(list, &u.src, masks, origin, settings.show_boundary, d.jitter)
+        };
+        if !ok {
             log(&format!("[foveated-fsr] unit {}: composite failed\n", u.index));
             composited = false;
             break;
@@ -1113,6 +1190,7 @@ unsafe fn run_units_batched(
         s.eyes[u.index] = None;
     }
     s.broken = true;
+    LAST_ACTIVE_TICK.store(0, Relaxed);
     s.fallback += 1;
     false
 }
@@ -1210,6 +1288,7 @@ pub unsafe fn dispatch(api: &Api, description: *const u64, engine: *mut *mut c_v
     }
     let next = units
         .iter()
+        .filter(|_| has_periphery_pass(m))
         .find_map(|(i, _, _)| s.periphery_contexts[*i].as_ref().filter(|c| !c.primed).map(|_| Prime::Periphery(*i)))
         .or_else(|| (units.iter().any(|(i, _, _)| *i == 1) && !second.is_null() && !s.second_primed).then_some(Prime::Second));
     if let Some(next) = next {
@@ -1237,9 +1316,13 @@ pub unsafe fn dispatch(api: &Api, description: *const u64, engine: *mut *mut c_v
         s.fallback += 1;
         return false;
     }
-    let settings = foveated::normalize(foveated::cvr_foveated_get_settings());
+    let settings = foveated::normalize(foveated::cvr_foveated_get_applied_settings());
     let mut waiting = false;
     for (index, physical, src) in &units {
+        if has_periphery_pass(m) && s.periphery_contexts[*index].is_none() {
+            s.fallback += 1;
+            return false;
+        }
         if layout_differs(&mut s, *index, src) {
             s.fallback += 1;
             return false;
@@ -1248,6 +1331,7 @@ pub unsafe fn dispatch(api: &Api, description: *const u64, engine: *mut *mut c_v
         let Some(r) = eye_state(&mut s, api, list, src, flags, *index, wide, m, settings, wanted) else {
             log("[foveated-fsr] the unit's state could not be made; turned off until the engine recreates its context\n");
             s.broken = true;
+            LAST_ACTIVE_TICK.store(0, Relaxed);
             return false;
         };
         waiting |= tick() < unsafe { r.eye() }.ready_at;
@@ -1260,6 +1344,7 @@ pub unsafe fn dispatch(api: &Api, description: *const u64, engine: *mut *mut c_v
     if ok {
         s.engine_behind[if wide { 0 } else { side.max(0) as usize }] = true;
         s.active += 1;
+        LAST_ACTIVE_TICK.store(tick(), Relaxed);
         let n = s.active;
         if n == 1 || n % 4000 == 0 {
             log(&format!("[foveated-fsr] {n} private frames, {} fell back\n", s.fallback));
@@ -1329,7 +1414,7 @@ mod tests {
         assert_eq!(status().text, c"Foveated FSR: Off");
 
         set_mode(9);
-        assert_eq!(mode(), 3);
+        assert_eq!(mode(), 4);
         assert!(!status().engine_present);
         assert_eq!(status().text, c"Foveated FSR: waiting for FSR 3/4 upscaler");
 

@@ -4,6 +4,8 @@
 
 The public ZIP uses the 0.2.8.5 port and reads its drink textures from Classic Drinks 1.3 and Improved Bottles and Tableware 0.2. Keep those mods enabled.
 
+[**r139 development build for game 2.50**](edition/BACKPORT-030.md) adds selected 0.3.0 changes and corrects the avatar’s position during fast room-scale movement. The download above remains r138 until headset testing.
+
 **r138** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
 
 Choose **Eat**, **Drink** or **Consume** on a supported world item to put it in hand just like a wheel selection. The first accepted bite or sip spends one unit. The remaining food or drink stays with the object. Of the [169 named item records](edition/world-records.tsv), 155 use the VR designs in the world and 14 retain their original world appearances. The wheel still supplies the interactive models for all 169. Tear open bars and burritos with the opposite trigger. Shwabshwab pouches contain three termite gummies. [Opening and bite sounds](edition/README.md#opening-and-bite-sounds) follow each closure and accepted chip bite.

@@ -257,8 +257,8 @@ struct Hands {
 }
 static HANDS: Mutex<Hands> = Mutex::new(Hands {
     tracking: true, // default ON -- the backend's hand tracking mode also starts at 4
-    scale_r: 1.05,
-    scale_l: 1.06,
+    scale_r: 1.0,
+    scale_l: 1.0,
     height_r: 0.0,
     height_l: 0.0,
     swing_r: 1.0,
@@ -636,7 +636,7 @@ pub extern "C" fn cvr_draw_vr_hands_controls() {
     let load = ui::button(c"Load");
     ui::same_line();
     if ui::button(c"Reset Defaults") {
-        (h.scale_r, h.scale_l, h.height_r, h.height_l) = (1.05, 1.06, 0.0, 0.0);
+        (h.scale_r, h.scale_l, h.height_r, h.height_l) = (1.0, 1.0, 0.0, 0.0);
         (h.swing_r, h.swing_l, h.pole_r, h.pole_l) = (1.0, 1.0, 0.0, 0.0);
         (h.w_rp, h.w_ry, h.w_rr, h.w_lp, h.w_ly, h.w_lr) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         (rt.set_shoulder_anatomical)(0.14, -0.17, 0.05, -0.14, -0.17, 0.05);
@@ -1922,9 +1922,15 @@ fn eye_gaze_status_text(state: crate::eye_gaze::TrackingState) -> &'static core:
     }
 }
 
-/// DrawLiveControls' GENERAL section: CAS sharpening, fixed foveated rendering, shared sun shadows, the scope lens's
-/// stabilisation, variable rate shading, the hidden area mask, the game menus' quad, tracking and camera offsets, the
-/// debug gizmos, the verbose log.
+fn tooltip_allow_disabled(text: &core::ffi::CStr) {
+    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
+        ui::set_tooltip(text, &[]);
+    }
+}
+
+/// DrawLiveControls' GENERAL section: CAS sharpening, foveated rendering, shared sun shadows, the scope lens's
+/// stabilisation, the hidden area mask, the game menus' quad, tracking and camera offsets, the debug gizmos, the
+/// verbose log.
 ///
 /// # Safety
 /// `state` is the panel's LiveControlsUiState; `foveated_editing` is null or a writable bool.
@@ -1933,6 +1939,9 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
     state: *mut LiveControlsUiState,
     foveated_editing: *mut bool,
 ) -> bool {
+    if let Some(editing) = unsafe { foveated_editing.as_mut() } {
+        *editing = false;
+    }
     // SAFETY: the caller's snapshot.
     let Some(st) = (unsafe { state.as_mut() }) else {
         return false;
@@ -1947,14 +1956,13 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         st.xrSharpmix = cas_amount;
         changed = true;
     }
-    if ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
-        ui::set_tooltip(c"Contrast-adaptive sharpening for both eyes. 0 = off, 1 = full strength. Disabled automatically with game DLAA.", &[]);
-    }
+    tooltip_allow_disabled(c"Contrast-adaptive sharpening for both eyes. 0 = off, 1 = full strength. Disabled automatically with game DLAA.");
     ui::end_disabled();
     if ui::collapsing_header(c"FOVEATED RENDERING", DEFAULT_OPEN) {
-        // SAFETY: the snapshot's foveated member is a cvr::foveated::Settings (28 bytes, 4-aligned).
+        // SAFETY: the snapshot's foveated (28B) and vrs (20B) members match their Rust structs.
         let foveated =
             unsafe { &mut *(st.foveated.as_mut_ptr() as *mut crate::foveated::Settings) };
+        let v = unsafe { &mut *(st.vrs.as_mut_ptr() as *mut crate::vrs::Settings) };
         changed |= ui::combo_z(
             c"Peripheral quality",
             &mut foveated.mode,
@@ -1966,14 +1974,79 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         if ui::combo_z(
             c"FSR peripheral quality",
             &mut fsr_mode,
-            b"Off\0Quality\0Balanced\0Performance\0\0",
+            b"Off\0Quality\0Balanced\0Performance\0Direct\0\0",
         ) {
             crate::foveated_fsr::set_mode(fsr_mode);
             changed = true;
         }
-        ui::tooltip(c"For AMD FSR 3/4 (FidelityFX). The center uses full FSR quality; the periphery uses 100%% / 75%% / 50%% of the game's render resolution. Shares the region controls below. If started Off, toggle FSR in Video settings or restart to activate.");
-        let any_foveated = foveated.mode != 0 || fsr_mode != 0;
-        ui::begin_disabled(!any_foveated);
+        ui::tooltip(c"For AMD FSR 3/4 (FidelityFX). The center uses full FSR quality; the periphery uses 100%% / 75%% / 50%% of the game's render resolution, or Direct: the game's own frame, no second upscale. Shares the center size and offset controls below (fixed crop only). If started Off or Direct, toggle FSR in Video settings or restart before choosing 1-3.");
+        changed |= ui::combo_z(
+            c"Peripheral shading",
+            &mut v.mode,
+            b"Off\0 2 x 2\0 4 x 4\0\0",
+        );
+        ui::tooltip(c"Opaque scene materials in both eyes. The center stays 1 x 1. Unsupported 4 x 4 falls back to 2 x 2.");
+        let stereo_vrs = crate::engine_stereo::enabled();
+        if v.mode != 0 {
+            let (vrs_state, tile_size, additional_rates) = if stereo_vrs {
+                crate::rate_foveation::ui_status()
+            } else {
+                // SAFETY: plain numbers and flags, written by the call.
+                let mut s: crate::fixed_vrs::Status = unsafe { core::mem::zeroed() };
+                // SAFETY: a status to fill.
+                unsafe { crate::fixed_vrs::cvr_vrs_get_status(&mut s) };
+                let state = if s.failed {
+                    3
+                } else if s.checked && !s.supported {
+                    2
+                } else if s.ready_maps == 0 {
+                    0
+                } else {
+                    1
+                };
+                (state, s.tile_size, s.additional_rates)
+            };
+            match vrs_state {
+                3 => ui::text_disabled(c"Unavailable: GPU resource error", &[]),
+                2 => ui::text_disabled(c"VRS Tier 2 unavailable", &[]),
+                1 => ui::text_disabled(
+                    c"%s | %u px tiles",
+                    &[
+                        Arg::S(if v.mode == 2 && additional_rates {
+                            c"4 x 4".as_ptr()
+                        } else {
+                            c"2 x 2".as_ptr()
+                        }),
+                        Arg::U(tile_size as u64),
+                    ],
+                ),
+                _ => ui::text_disabled(c"Preparing", &[]),
+            }
+        }
+        let mut fl = crate::foveated_lighting::get_settings();
+        let prev_fl_preset = fl.preset;
+        if ui::combo_z(
+            c"Foveated lighting",
+            &mut fl.preset,
+            b"Off\0Balanced\0Performance\0\0",
+        ) && fl.preset != prev_fl_preset
+        {
+            fl = crate::foveated_lighting::Settings {
+                preset: fl.preset,
+                ..Default::default()
+            };
+            crate::foveated_lighting::set_settings(fl);
+            changed = true;
+        }
+        ui::tooltip(c"Peripheral coarsening for ambient occlusion, volumetric fog and deferred lighting on game 2.50. Shares the region controls below and follows Region tracking.");
+        let fl_active = crate::foveated_lighting::resolve(fl).any_active();
+        let dlss_or_fsr = foveated.mode != 0 || fsr_mode != 0;
+        let vrs_active = v.mode != 0;
+        let any_foveated = dlss_or_fsr || fl_active || vrs_active;
+        // Foveated FSR and non-stereo (AER) VRS use a fixed crop; DLSS, foveated lighting, and engine-stereo VRS follow OpenXR eye gaze.
+        let any_eye_tracked = foveated.mode != 0 || fl_active || (vrs_active && stereo_vrs);
+        let any_fixed_only = fsr_mode != 0 || (vrs_active && !stereo_vrs);
+        ui::begin_disabled(!any_eye_tracked);
         let mut region_tracking = i32::from(crate::eye_gaze::get_settings().enabled != 0);
         if ui::combo_z(
             c"Region tracking",
@@ -1983,7 +2056,12 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             crate::eye_gaze::set_enabled(region_tracking != 0);
             changed = true;
         }
-        ui::tooltip(c"Fixed uses Center offset X/Y. Eye-tracked follows your OpenXR gaze and falls back smoothly to Center offset X/Y when tracking is unavailable.");
+        tooltip_allow_disabled(c"Fixed uses Center offset X/Y. Eye-tracked follows your OpenXR gaze and falls back smoothly to Center offset X/Y when tracking is unavailable.");
+        ui::end_disabled();
+        let gaze_status = crate::eye_gaze::get_status();
+        let gaze_driving = any_eye_tracked && region_tracking != 0 && gaze_status.state.is_driving();
+        let offsets_locked_by_gaze = gaze_driving && !any_fixed_only;
+        ui::begin_disabled(!any_foveated);
         changed |= ui::slider_float(
             c"Center width",
             &mut foveated.width_percent,
@@ -1992,7 +2070,7 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             c"%.1f %%",
         );
         let mut editing = ui::is_item_active();
-        ui::tooltip(c"Full-quality region width as a percentage of each eye image.");
+        tooltip_allow_disabled(c"Full-quality region width as a percentage of each eye image.");
         changed |= ui::slider_float(
             c"Center height",
             &mut foveated.height_percent,
@@ -2001,12 +2079,10 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             c"%.1f %%",
         );
         editing |= ui::is_item_active();
-        ui::tooltip(c"Full-quality region height as a percentage of each eye image.");
+        tooltip_allow_disabled(c"Full-quality region height as a percentage of each eye image.");
         *foveated = crate::foveated::cvr_foveated_normalize(*foveated);
         let range = crate::foveated::OFFSET_RANGE;
-        let gaze_status = crate::eye_gaze::get_status();
-        let gaze_driving = region_tracking != 0 && gaze_status.state.is_driving();
-        ui::begin_disabled(foveated.width_percent >= 100.0 || gaze_driving);
+        ui::begin_disabled(foveated.width_percent >= 100.0 || offsets_locked_by_gaze);
         changed |= ui::slider_float(
             c"Center offset X",
             &mut foveated.offset_x_percent,
@@ -2014,9 +2090,9 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             range,
             c"%.1f %%",
         );
-        ui::tooltip(c"From the lens centre (where the eye looks straight ahead), in percent of eye-image width. Negative = left, positive = right. The region always stays inside the image.");
+        tooltip_allow_disabled(c"From the lens centre (where the eye looks straight ahead), in percent of eye-image width. Negative = left, positive = right. The region always stays inside the image.");
         ui::end_disabled();
-        ui::begin_disabled(foveated.height_percent >= 100.0 || gaze_driving);
+        ui::begin_disabled(foveated.height_percent >= 100.0 || offsets_locked_by_gaze);
         changed |= ui::slider_float(
             c"Center offset Y",
             &mut foveated.offset_y_percent,
@@ -2024,10 +2100,12 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
             range,
             c"%.1f %%",
         );
-        ui::tooltip(
+        tooltip_allow_disabled(
             c"From the lens centre, in percent of eye-image height. Negative = up, positive = down toward the hands.",
         );
         ui::end_disabled();
+        ui::end_disabled();
+        *v = crate::foveated::apply_region_to_vrs(*v, *foveated);
         if !foveated_editing.is_null() {
             // SAFETY: the caller's bool.
             unsafe { *foveated_editing = editing };
@@ -2093,55 +2171,6 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
         if fsr_mode != 0 || fsr_status.engine_present {
             ui::text_disabled(c"%s", &[Arg::S(fsr_status.text.as_ptr())]);
         }
-        if any_foveated && region_tracking != 0 {
-            ui::text_disabled(eye_gaze_status_text(gaze_status.state), &[]);
-        }
-        if foveated.mode != 0 && status.evaluations != 0 {
-            ui::text(
-                c"DLSS GPU: native %.2f ms / foveated %.2f ms",
-                &[
-                    Arg::F(status.native_ms as f64),
-                    Arg::F(status.total_ms as f64),
-                ],
-            );
-        }
-    }
-    changed |= checkbox_int(c"Shared sun shadows", &mut st.monoCascades);
-    ui::tooltip(c"Render sun cascades once for both eyes. Shadow quality and distance remain controlled by the game.");
-    changed |= slider_int_clamped(c"Scope lens stabilization", &mut st.scopeStabilize, 0, 100);
-    ui::tooltip(c"Magnifying scope lenses while the view moves: share of the stabilised image (percent). Higher: no blinking of lights and grates, softer. 0 = off. Standing still the lens is untouched.");
-    if ui::collapsing_header(c"VARIABLE RATE SHADING", DEFAULT_OPEN) {
-        ui::push_id(c"fixedVrs");
-        // SAFETY: the snapshot's vrs member is a cvr::vrs::Settings (20 bytes, 4-aligned).
-        let v = unsafe { &mut *(st.vrs.as_mut_ptr() as *mut crate::vrs::Settings) };
-        changed |= ui::combo_z(
-            c"Peripheral shading",
-            &mut v.mode,
-            b"Off\0 2 x 2\0 4 x 4\0\0",
-        );
-        ui::tooltip(c"Opaque scene materials in both eyes. The center stays 1 x 1. Unsupported 4 x 4 falls back to 2 x 2.");
-        let stereo_vrs = crate::engine_stereo::enabled();
-        ui::begin_disabled(v.mode == 0);
-        // The port's (0.2.8.5): its rate foveation's region follows the eyes under engine stereo -- the same switch as
-        // FOVEATED RENDERING > Region tracking. Ours (FOV-02, below) stands beside it: while Follow eye tracking is on,
-        // its map shades the frame and the port's rate foveation stands aside (FOV-02c).
-        let region_tracking = if stereo_vrs {
-            let mut rt_val = i32::from(crate::eye_gaze::get_settings().enabled != 0);
-            if ui::combo_z(
-                c"Region tracking",
-                &mut rt_val,
-                b"Fixed\0Eye-tracked\0\0",
-            ) {
-                crate::eye_gaze::set_enabled(rt_val != 0);
-                changed = true;
-            }
-            ui::tooltip(c"Fixed uses Center offset X/Y. Eye-tracked follows your OpenXR gaze and falls back smoothly to Center offset X/Y when tracking is unavailable.");
-            rt_val
-        } else {
-            0
-        };
-        // FOV-02: following the eyes (also what runs VRS under engine stereo), the far periphery's rate, and the
-        // centre taken from the foveated zones while those are on.
         // SAFETY: the snapshot's vrsExtras member is a vrs::Extras (16 bytes, 4-aligned).
         let ve = unsafe { &mut *(st.vrsExtras.as_mut_ptr() as *mut crate::vrs::Extras) };
         // SAFETY: its foveated member is a cvr::foveated::Settings (28 bytes, 4-aligned).
@@ -2172,80 +2201,23 @@ pub unsafe extern "C" fn cvr_draw_live_controls_general(
                 c"Auto: the mode above (4 x 4 with a 2 x 2 band before it)."
             });
         }
-        ui::begin_disabled(from_foveated);
-        changed |= ui::slider_float(c"Center width", &mut v.width, 20.0, 100.0, c"%.1f %%");
-        changed |= ui::slider_float(c"Center height", &mut v.height, 20.0, 100.0, c"%.1f %%");
-        // FOV-02: why the centre's sliders are off.
-        if from_foveated && ui::is_item_hovered_flags(ALLOW_WHEN_DISABLED) {
-            ui::set_tooltip(c"Following the foveated zones: their center and offsets are used.", &[]);
+        if any_eye_tracked && region_tracking != 0 {
+            ui::text_disabled(eye_gaze_status_text(gaze_status.state), &[]);
         }
-        *v = crate::vrs::cvr_vrs_normalize(*v);
-        let x = (100.0 - v.width) * 0.5;
-        let y = (100.0 - v.height) * 0.5;
-        let gaze_status = stereo_vrs.then(crate::eye_gaze::get_status);
-        let gaze_driving = stereo_vrs
-            && region_tracking != 0
-            && gaze_status.is_some_and(|gs| gs.state.is_driving());
-        ui::begin_disabled(x == 0.0 || gaze_driving);
-        changed |= ui::slider_float(c"Center offset X", &mut v.offset_x, -x, x, c"%.1f %%");
-        ui::end_disabled();
-        ui::begin_disabled(y == 0.0 || gaze_driving);
-        changed |= ui::slider_float(c"Center offset Y", &mut v.offset_y, -y, y, c"%.1f %%");
-        ui::end_disabled();
-        // FOV-02: the end of the centre's own sliders.
-        ui::end_disabled();
-        ui::end_disabled();
-        // FOV-02: the follow mode's status in place of the fixed mode's line (r102: under engine stereo without it the
-        // port's own rate foveation shades, and its line stands: 0.2.8.5's rate_foveation::ui_status).
-        // SAFETY: plain numbers and flags, written by the call.
-        let mut fs: crate::fixed_vrs::Status = unsafe { core::mem::zeroed() };
-        // SAFETY: a status to fill.
-        unsafe { crate::fixed_vrs::cvr_vrs_get_status(&mut fs) };
-        let follow_lines = if v.mode != 0 { crate::fixed_vrs::follow_status_lines(&fs, vrs_follow) } else { None };
-        for line in follow_lines.iter().flatten() {
-            ui::text_disabled(c"%s", &[Arg::S(line.as_ptr())]);
+        if foveated.mode != 0 && status.evaluations != 0 {
+            ui::text(
+                c"DLSS GPU: native %.2f ms / foveated %.2f ms",
+                &[
+                    Arg::F(status.native_ms as f64),
+                    Arg::F(status.total_ms as f64),
+                ],
+            );
         }
-        if v.mode != 0 && follow_lines.is_none() {
-            let (vrs_state, tile_size, additional_rates) = if stereo_vrs {
-                crate::rate_foveation::ui_status()
-            } else {
-                // SAFETY: plain numbers and flags, written by the call.
-                let mut s: crate::fixed_vrs::Status = unsafe { core::mem::zeroed() };
-                // SAFETY: a status to fill.
-                unsafe { crate::fixed_vrs::cvr_vrs_get_status(&mut s) };
-                let state = if s.failed {
-                    3
-                } else if s.checked && !s.supported {
-                    2
-                } else if s.ready_maps == 0 {
-                    0
-                } else {
-                    1
-                };
-                (state, s.tile_size, s.additional_rates)
-            };
-            match vrs_state {
-                3 => ui::text_disabled(c"Unavailable: GPU resource error", &[]),
-                2 => ui::text_disabled(c"VRS Tier 2 unavailable", &[]),
-                1 => ui::text_disabled(
-                    c"%s | %u px tiles",
-                    &[
-                        Arg::S(if v.mode == 2 && additional_rates {
-                            c"4 x 4".as_ptr()
-                        } else {
-                            c"2 x 2".as_ptr()
-                        }),
-                        Arg::U(tile_size as u64),
-                    ],
-                ),
-                _ => ui::text_disabled(c"Preparing", &[]),
-            }
-            if let Some(gs) = gaze_status.filter(|_| region_tracking != 0) {
-                ui::text_disabled(eye_gaze_status_text(gs.state), &[]);
-            }
-        }
-        ui::pop_id();
     }
+    changed |= checkbox_int(c"Shared sun shadows", &mut st.monoCascades);
+    ui::tooltip(c"Render sun cascades once for both eyes. Shadow quality and distance remain controlled by the game.");
+    changed |= slider_int_clamped(c"Scope lens stabilization", &mut st.scopeStabilize, 0, 100);
+    ui::tooltip(c"Magnifying scope lenses while the view moves: share of the stabilised image (percent). Higher: no blinking of lights and grates, softer. 0 = off. Standing still the lens is untouched.");
     if ui::collapsing_header(c"HIDDEN AREA MASK", DEFAULT_OPEN) {
         ui::push_id(c"hiddenArea");
         // SAFETY: the snapshot's hiddenArea member is a cvr::hidden_area::Settings (8 bytes, 4-aligned).
@@ -2565,19 +2537,23 @@ pub unsafe extern "C" fn cvr_draw_live_controls_framegen(state: *mut LiveControl
     }
     if fg.backend == BACKEND_FIDELITYFX || fg.backend == BACKEND_NVIDIA {
         let mut scale = match fg.flow_scale {
-            100 => 3,
-            75 => 2,
+            100 => 4,
+            75 => 3,
+            50 => 2,
+            25 => 1,
             0 => 0,
-            _ => 1,
+            _ => 2,
         };
         if ui::combo_z(
             c"Optical flow",
             &mut scale,
-            b"Off (game vectors only)\0 50%\0 75%\0 100%\0\0",
+            b"Off (game vectors only)\0 25%\0 50%\0 75%\0 100%\0\0",
         ) {
             fg.flow_scale = match scale {
-                3 => 100,
-                2 => 75,
+                4 => 100,
+                3 => 75,
+                2 => 50,
+                1 => 25,
                 0 => 0,
                 _ => 50,
             };
@@ -3520,7 +3496,7 @@ fn draw_live_controls_stereo(st: &mut LiveControlsUiState) -> bool {
         ui::tooltip(
             c"Keep the previous-overlay fence pacing even when no overlay is drawn.
 May improve headset delivery when mounting or holstering. Adds a small
-empty command submission. Uncheck for upstream behavior; resets ON at launch.",
+empty command submission. Off by default and resets OFF at launch.",
         );
 
         let mut reflex = st.nvidiaReflex + 1;

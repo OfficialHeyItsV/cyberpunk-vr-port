@@ -12,7 +12,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use cvr_gpu::foveated_gpu::{Gpu, Pass, Region as GpuRegion, Source};
+use cvr_gpu::foveated_gpu::{CompositeOpts, Region as GpuRegion, Source};
+use cvr_gpu::ring_gpu::{Pass, Zone};
 use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT};
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -298,11 +299,24 @@ const PRESET_KEYS: [&CStr; 6] = [
 
 // ---- the objects a command list keeps alive (Owned) ----------------------------------------------------------------
 
+/// Reusable timestamp query heap + readback buffer so 6 Hz sampling never hits WDDM alloc/free.
+struct TimerSlot {
+    device_raw: usize,
+    device: ID3D12Device,
+    queries: ID3D12QueryHeap,
+    readback: ID3D12Resource,
+    in_use: AtomicBool,
+}
+// SAFETY: free-threaded D3D12 objects; only one in-flight Timed owns a slot at a time via `in_use`.
+unsafe impl Send for TimerSlot {}
+unsafe impl Sync for TimerSlot {}
+
+const TIMER_POOL_SIZE: usize = 4;
+static TIMER_POOL: Mutex<Vec<std::sync::Arc<TimerSlot>>> = Mutex::new(Vec::new());
+
 /// GPU timestamps around a call: read back when the last reference goes (the list has run).
 struct Timed {
-    device: ID3D12Device,
-    queries: Option<ID3D12QueryHeap>,
-    readback: Option<ID3D12Resource>,
+    slot: std::sync::Arc<TimerSlot>,
     frequency: AtomicU64,
     count: AtomicU32,
     native: bool,
@@ -311,42 +325,39 @@ impl Drop for Timed {
     fn drop(&mut self) {
         let f = self.frequency.load(SeqCst);
         let count = self.count.load(SeqCst);
-        // SAFETY: our own device and readback buffer.
+        // SAFETY: our own device and readback buffer; GPU is done before Owned drops.
         unsafe {
-            if f == 0 || count == 0 || self.device.GetDeviceRemovedReason().is_err() {
-                return;
-            }
-            let Some(readback) = self.readback.as_ref() else {
-                return;
-            };
-            let mut data = core::ptr::null_mut();
-            let range = D3D12_RANGE {
-                Begin: 0,
-                End: count as usize * 8,
-            };
-            if readback.Map(0, Some(&range), Some(&mut data)).is_err() || data.is_null() {
-                return;
-            }
-            let ticks = core::slice::from_raw_parts(data as *const u64, count as usize);
-            let mut valid = true;
-            for i in 1..count as usize {
-                valid &= ticks[i] >= ticks[i - 1] && ticks[i] - ticks[i - 1] < f;
-            }
-            if valid {
-                let ms =
-                    |a: usize, b: usize| ((ticks[b] - ticks[a]) as f64 * 1000.0 / f as f64) as f32;
-                let mut s = stats();
-                if self.native {
-                    s.native_ms = ms(0, 1);
-                } else {
-                    s.peripheral_ms = ms(0, 1);
-                    s.foveated_ms = ms(1, 2);
-                    s.total_ms = ms(0, 3);
+            if f != 0 && count != 0 && self.slot.device.GetDeviceRemovedReason().is_ok() {
+                let mut data = core::ptr::null_mut();
+                let range = D3D12_RANGE {
+                    Begin: 0,
+                    End: count as usize * 8,
+                };
+                if self.slot.readback.Map(0, Some(&range), Some(&mut data)).is_ok() && !data.is_null() {
+                    let ticks = core::slice::from_raw_parts(data as *const u64, count as usize);
+                    let mut valid = true;
+                    for i in 1..count as usize {
+                        valid &= ticks[i] >= ticks[i - 1] && ticks[i] - ticks[i - 1] < f;
+                    }
+                    if valid {
+                        let ms = |a: usize, b: usize| {
+                            ((ticks[b] - ticks[a]) as f64 * 1000.0 / f as f64) as f32
+                        };
+                        let mut s = stats();
+                        if self.native {
+                            s.native_ms = ms(0, 1);
+                        } else {
+                            s.peripheral_ms = ms(0, 1);
+                            s.foveated_ms = ms(1, 2);
+                            s.total_ms = ms(0, 3);
+                        }
+                    }
+                    let none = D3D12_RANGE::default();
+                    self.slot.readback.Unmap(0, Some(&none));
                 }
             }
-            let none = D3D12_RANGE::default();
-            readback.Unmap(0, Some(&none));
         }
+        self.slot.in_use.store(false, Release);
     }
 }
 
@@ -392,10 +403,15 @@ impl Drop for State {
         let now_ms = tick();
         let present = PRESENT_SEQ.load(SeqCst);
         let mut retired = RETIRED.lock().unwrap_or_else(|p| p.into_inner());
+        let mut added = false;
         for &handle in &self.handles {
             if let (false, Some(release)) = (handle.is_null(), self.release) {
                 retired.push((release as usize, handle as usize, now_ms, present));
+                added = true;
             }
+        }
+        if added {
+            HAS_RETIRED.store(true, Release);
         }
     }
 }
@@ -601,11 +617,58 @@ static ACTIVE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static NEXT_INSTALL: AtomicU64 = AtomicU64::new(0);
 static LAST_CALL: AtomicU64 = AtomicU64::new(0);
+static LAST_ACTIVE_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// True while Foveated DLSS SR or RR has actively composited within the last 2 seconds.
+/// Returns `false` when disabled, in native fallback, or idle under FSR / XeSS / TAA.
+pub fn is_foveating() -> bool {
+    let last = LAST_ACTIVE_TICK.load(Relaxed);
+    (last != 0 && tick().wrapping_sub(last) < 2000) || crate::foveated_rr::is_foveating()
+}
+/// Live switch: 1 = far-periphery 1-tap bilinear in Composite beyond 15% outside the foveal crop (default), 0 = full Catmull-Rom.
+#[no_mangle]
+pub static CyberpunkVR_FoveatedFastComposite: AtomicU32 = AtomicU32::new(1);
 static TIMINGS: Mutex<Option<FastMap<usize, Vec<Ref>>>> = Mutex::new(None);
+static HAS_TIMINGS: AtomicBool = AtomicBool::new(false);
 static RETIRED: Mutex<Vec<(usize, usize, u64, u64)>> = Mutex::new(Vec::new());
+static HAS_RETIRED: AtomicBool = AtomicBool::new(false);
+static HAS_VIEWS: AtomicBool = AtomicBool::new(false);
+static SHOWING_RR_STATS: AtomicBool = AtomicBool::new(false);
+static EYE1_READY: AtomicBool = AtomicBool::new(false);
+static ZERO_COPY_FAULTED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// The port's own NGX calls pass straight through.
     static INTERNAL: Cell<bool> = const { Cell::new(false) };
+    /// Explicit TLS scope set by `engine_stereo_dlss` ONLY while Eye 1 is evaluating zero-copy on raw SBS resources.
+    static ZERO_COPY_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    /// Set by `process()` when Eye 1 ran zero-copy and handled the call (prevents silent unhooked-NGX pass-through).
+    static ZERO_COPY_HANDLED: Cell<bool> = const { Cell::new(false) };
+    /// Set by `process()` when Eye 1 ran zero-copy and needs `engine_stereo_dlss` to retry with copies this frame.
+    static ZERO_COPY_RETRY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn zero_copy_ready() -> bool {
+    foveated::applied_zones().zones <= 2 && foveated::extras().round_center == 0
+        && INSTALLED.load(Acquire)
+        && EYE1_READY.load(Acquire)
+        && !ZERO_COPY_FAULTED.load(Acquire)
+        && foveated::enabled(foveated::cvr_foveated_get_applied_settings())
+        && unsafe { GetMenuMode() } == 0
+}
+pub fn begin_zero_copy_eval() {
+    ZERO_COPY_ACTIVE.with(|c| c.set(true));
+    ZERO_COPY_HANDLED.with(|c| c.set(false));
+    ZERO_COPY_RETRY.with(|c| c.set(false));
+}
+pub fn end_zero_copy_eval() -> (bool, bool) {
+    ZERO_COPY_ACTIVE.with(|c| c.set(false));
+    let handled = ZERO_COPY_HANDLED.with(|c| c.replace(false));
+    let retry = ZERO_COPY_RETRY.with(|c| c.replace(false));
+    (handled, retry)
+}
+pub fn fault_zero_copy() {
+    EYE1_READY.store(false, Release);
+    ZERO_COPY_FAULTED.store(true, Release);
 }
 struct Recursion(bool);
 impl Recursion {
@@ -628,86 +691,114 @@ fn node_pose() -> NodePose {
 
 // ---- the timings --------------------------------------------------------------------------------------------------
 
-/// One call in thirty gets timestamps; timing must not become a per-frame allocator load.
+/// One call in thirty gets timestamps from a tiny pre-allocated pool (zero per-sample WDDM allocations).
 unsafe fn timer(list: &ID3D12GraphicsCommandList, native: bool) -> Option<Ref> {
     if CALLS.load(SeqCst) % 30 != 0 || (native && ACTIVE.load(SeqCst) == 0) {
         return None;
     }
-    // SAFETY: the recording list and the objects made here.
+    // SAFETY: the recording list and the pooled D3D12 objects.
     unsafe {
         let mut device: Option<ID3D12Device> = None;
         list.GetDevice(&mut device).ok()?;
         let device = device?;
-        let query = D3D12_QUERY_HEAP_DESC {
-            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
-            Count: 4,
-            NodeMask: 0,
+        let device_raw = device.as_raw() as usize;
+        let slot = {
+            let mut pool = TIMER_POOL.lock().unwrap_or_else(|p| p.into_inner());
+            if pool.first().is_some_and(|s| s.device_raw != device_raw) {
+                pool.clear();
+            }
+            if let Some(existing) = pool
+                .iter()
+                .find(|s| s.in_use.compare_exchange(false, true, AcqRel, Relaxed).is_ok())
+            {
+                existing.clone()
+            } else if pool.len() < TIMER_POOL_SIZE {
+                let query = D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: 4,
+                    NodeMask: 0,
+                };
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: 32,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                };
+                let heap = D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_READBACK,
+                    ..Default::default()
+                };
+                let mut queries: Option<ID3D12QueryHeap> = None;
+                let mut readback: Option<ID3D12Resource> = None;
+                device.CreateQueryHeap(&query, &mut queries).ok()?;
+                device
+                    .CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                        &mut readback,
+                    )
+                    .ok()?;
+                let s = std::sync::Arc::new(TimerSlot {
+                    device_raw,
+                    device,
+                    queries: queries?,
+                    readback: readback?,
+                    in_use: AtomicBool::new(true),
+                });
+                pool.push(s.clone());
+                s
+            } else {
+                return None;
+            }
         };
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: 32,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            ..Default::default()
-        };
-        let heap = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_READBACK,
-            ..Default::default()
-        };
-        let mut queries: Option<ID3D12QueryHeap> = None;
-        let mut readback: Option<ID3D12Resource> = None;
-        let made = device.CreateQueryHeap(&query, &mut queries).is_ok()
-            && device
-                .CreateCommittedResource(
-                    &heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    &desc,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    None,
-                    &mut readback,
-                )
-                .is_ok();
         let t = Ref::new(Payload::Timed(Timed {
-            device,
-            queries,
-            readback,
+            slot,
             frequency: AtomicU64::new(0),
             count: AtomicU32::new(0),
             native,
         }));
-        if !made || !keep(list, &t) {
+        if !keep(list, &t) {
             return None;
         }
-        list.EndQuery(t.timed().queries.as_ref()?, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        list.EndQuery(&t.timed().slot.queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
         Some(t)
     }
 }
 unsafe fn stamp(list: &ID3D12GraphicsCommandList, t: &Option<Ref>, index: u32) {
-    if let Some(q) = t.as_ref().and_then(|t| t.timed().queries.as_ref()) {
+    if let Some(t) = t.as_ref() {
         // SAFETY: the recording list.
-        unsafe { list.EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, index) };
+        unsafe { list.EndQuery(&t.timed().slot.queries, D3D12_QUERY_TYPE_TIMESTAMP, index) };
     }
 }
 unsafe fn finish_timer(list: &ID3D12GraphicsCommandList, t: Option<Ref>, count: u32) {
     let Some(t) = t else { return };
     let timed = t.timed();
     timed.count.store(count, SeqCst);
-    if let (Some(q), Some(r)) = (timed.queries.as_ref(), timed.readback.as_ref()) {
-        // SAFETY: the recording list.
-        unsafe { list.ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, count, r, 0) };
+    // SAFETY: the recording list.
+    unsafe {
+        list.ResolveQueryData(
+            &timed.slot.queries,
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            0,
+            count,
+            &timed.slot.readback,
+            0,
+        );
     }
     let mut timings = TIMINGS.lock().unwrap_or_else(|p| p.into_inner());
-    timings
-        .get_or_insert_with(cvr_host::fast::fast_map)
-        .entry(list.as_raw() as usize)
-        .or_default()
-        .push(t);
+    let map = timings.get_or_insert_with(cvr_host::fast::fast_map);
+    map.entry(list.as_raw() as usize).or_default().push(t);
+    HAS_TIMINGS.store(true, Release);
 }
 
 // ---- the evaluate ---------------------------------------------------------------------------------------------------
@@ -734,6 +825,7 @@ fn texture_bounds(resource: *mut c_void, x: u32, y: u32, w: u32, h: u32) -> bool
 unsafe fn read_source(
     p: *const Parameters,
     s: &mut Source,
+    output_origin: &mut [u32; 2],
     flags: &mut u32,
     quality: &mut u32,
 ) -> bool {
@@ -761,6 +853,20 @@ unsafe fn read_source(
         s.depth_y = integer(p, c"DLSS.Input.Depth.Subrect.Base.Y", 0);
         s.motion_x = integer(p, c"DLSS.Input.MV.Subrect.Base.X", 0);
         s.motion_y = integer(p, c"DLSS.Input.MV.Subrect.Base.Y", 0);
+        output_origin[0] = integer(p, c"DLSS.Output.Subrect.Base.X", 0);
+        output_origin[1] = integer(p, c"DLSS.Output.Subrect.Base.Y", 0);
+        if let Some(areas) = crate::engine_stereo_dlss::evaluating_areas() {
+            let fill = |x: &mut u32, y: &mut u32, a: crate::neural_render::EyeArea| {
+                if *x == 0 && *y == 0 && (a.left != 0 || a.top != 0) {
+                    (*x, *y) = (a.left, a.top);
+                }
+            };
+            let [ox, oy] = output_origin;
+            fill(ox, oy, areas.output);
+            fill(&mut s.depth_x, &mut s.depth_y, areas.depth);
+            fill(&mut s.color_x, &mut s.color_y, areas.color);
+            fill(&mut s.motion_x, &mut s.motion_y, areas.motion);
+        }
         *flags = integer(p, c"DLSS.Feature.Create.Flags", 0);
         *quality = integer(p, c"PerfQualityValue", 0);
         s.low_motion = *flags & 2 != 0;
@@ -775,8 +881,6 @@ unsafe fn read_source(
             && s.output_h >= s.render_h
             && s.motion_scale_x.is_finite()
             && s.motion_scale_y.is_finite()
-            && integer(p, c"DLSS.Output.Subrect.Base.X", 0) == 0
-            && integer(p, c"DLSS.Output.Subrect.Base.Y", 0) == 0
             && texture_bounds(s.color, s.color_x, s.color_y, s.render_w, s.render_h)
             && texture_bounds(s.depth, s.depth_x, s.depth_y, s.render_w, s.render_h)
             && texture_bounds(
@@ -786,7 +890,7 @@ unsafe fn read_source(
                 if s.low_motion { s.render_w } else { s.output_w },
                 if s.low_motion { s.render_h } else { s.output_h },
             )
-            && texture_bounds(s.output, 0, 0, s.output_w, s.output_h)
+            && texture_bounds(s.output, output_origin[0], output_origin[1], s.output_w, s.output_h)
             && ID3D12Resource::from_raw_borrowed(&s.output).is_some_and(|o| {
                 o.GetDesc()
                     .Flags
@@ -795,8 +899,11 @@ unsafe fn read_source(
     }
 }
 fn dimension(v: f32) -> u32 {
-    // std::max(32u, unsigned(std::lround(v)))
-    ((v.round() as i32) as u32).max(32)
+    if v.is_finite() && v > 0.0 {
+        (v.round() as u32).max(32)
+    } else {
+        32
+    }
 }
 fn gpu_region(r: Region) -> GpuRegion {
     GpuRegion {
@@ -840,7 +947,7 @@ unsafe fn create_state(
     // FOV-01 part b: the rings round the focus -- the fixed placement's middle until the gaze moves it.
     let (focus_x, focus_y) = (center.source_x as f32 + center.input_w as f32 * 0.5, center.source_y as f32 + center.input_h as f32 * 0.5);
     let ring = |i: usize| foveated::ring_zone(settings, zones, i, focus_x, focus_y, s.render_w, s.render_h, s.output_w, s.output_h);
-    let gpu = Gpu::default();
+    let gpu = Gpu::new(zones.zones > 2 || foveated::extras().round_center != 0);
     let ok = gpu.initialize_zones(&device, center, peripheral, ring(0), ring(1));
     let prepared = |which: Pass| {
         let (region, r) = gpu.prepared_pass(which);
@@ -1042,12 +1149,24 @@ unsafe fn process(
     let evaluate: EvaluateFn = unsafe { core::mem::transmute(evaluate) };
     // SAFETY: the game's call, passed on as it came.
     let original = || unsafe { evaluate(list, handle, params, callback) };
-    if INTERNAL.with(Cell::get) || params.is_null() || handle.is_null() {
+    if INTERNAL.with(Cell::get) {
         return original();
+    }
+    let zero_copy_in_flight = ZERO_COPY_ACTIVE.with(Cell::get);
+    let abort_zero_copy = |fault: bool| -> Result {
+        EYE1_READY.store(false, Release);
+        if fault {
+            ZERO_COPY_FAULTED.store(true, Release);
+        }
+        ZERO_COPY_RETRY.with(|c| c.set(true));
+        0xBAD0_0001
+    };
+    if params.is_null() || handle.is_null() {
+        return if zero_copy_in_flight { abort_zero_copy(true) } else { original() };
     }
     // SAFETY: the game's recording list.
     let Some(l) = (unsafe { ID3D12GraphicsCommandList::from_raw_borrowed(&list) }) else {
-        return original();
+        return if zero_copy_in_flight { abort_zero_copy(true) } else { original() };
     };
     let _recursion = Recursion::new();
     let pose = node_pose();
@@ -1057,7 +1176,7 @@ unsafe fn process(
         || pose.view > 2
         || unsafe { l.GetType() } != D3D12_COMMAND_LIST_TYPE_DIRECT
     {
-        return original();
+        return if zero_copy_in_flight { abort_zero_copy(false) } else { original() };
     }
     // SAFETY: null or the C++ half's static.
     if let Some(rt) = unsafe { RUNTIME.load(Acquire).as_ref() } {
@@ -1103,13 +1222,24 @@ unsafe fn process(
             result
         }
     };
+    let fallback_native = |g: &mut Core, fault: bool| -> Result {
+        LAST_ACTIVE_TICK.store(0, Relaxed);
+        if eye == 1 {
+            EYE1_READY.store(false, Release);
+        }
+        if zero_copy_in_flight {
+            return abort_zero_copy(fault);
+        }
+        native(g)
+    };
     // Item #16 + PR #366: ONLY destroy our 4 private NGX DLSS instances when foveated DLSS is actually disabled!
     // Keep foveated DLSS active in the 3D VR lobby (`cvr_menu_lobby_world_shown()`), and during transient flat menus
     // or fast-travel loading screens keep `g.views[eye]` alive so fast travel never thrashes & crashes `nvngx_dlss.dll`.
     if !foveated::enabled(settings) {
         g.views[eye] = None;
-        return native(&mut g);
+        return fallback_native(&mut g, false);
     }
+    // One evaluate over both eyes side by side (per-eye DLSS off) has no single centre region to keep sharp.
     // SAFETY: the C++ half's function.
     if (unsafe { GetMenuMode() } != 0 && !crate::menu_lobby::cvr_menu_lobby_world_shown())
         || (crate::engine_stereo::enabled() && stereo_eye < 0)
@@ -1119,7 +1249,7 @@ unsafe fn process(
             unsafe { r.state().first = true };
         }
         g.native_reset[eye] = true;
-        return native(&mut g);
+        return fallback_native(&mut g, false);
     }
     let mut source = Source {
         color: core::ptr::null_mut(),
@@ -1141,11 +1271,12 @@ unsafe fn process(
         low_motion: false,
         inverted: false,
     };
+    let mut output_origin = [0u32; 2];
     let (mut flags, mut quality) = (0u32, 0u32);
     // SAFETY: the game's parameter object.
-    if !unsafe { read_source(params, &mut source, &mut flags, &mut quality) } {
+    if !unsafe { read_source(params, &mut source, &mut output_origin, &mut flags, &mut quality) } {
         message("Unsupported DLSS inputs; native rendering");
-        return native(&mut g);
+        return fallback_native(&mut g, true);
     }
     let mut config = FeatureConfig {
         output_w: source.output_w,
@@ -1162,7 +1293,7 @@ unsafe fn process(
             // Keep existing views alive across transient config gaps (e.g. fast-travel first frame before CreateFeature).
             g.native_reset[eye] = true;
             message("Waiting for game DLSS configuration; native rendering");
-            return native(&mut g);
+            return fallback_native(&mut g, false);
         }
         for (i, key) in PRESET_KEYS.iter().enumerate() {
             // SAFETY: the game's parameter object.
@@ -1176,6 +1307,8 @@ unsafe fn process(
             config.quality, config.flags, pr[0], pr[1], pr[2], pr[3], pr[4], pr[5]
         ));
     }
+    // Free idle RR views when SR becomes active so both private NGX context sets are never resident simultaneously.
+    crate::foveated_rr::drop_views();
     // The physical eye: engine stereo evaluates eye 0 (left) and 1; MAIN / VRCAM are views 1 and 2, MAIN being the
     // right eye when the stereo assignment says so.
     let physical = if stereo_eye >= 0 {
@@ -1237,7 +1370,8 @@ unsafe fn process(
                 || s.center.region.height != wanted.height
                 || s.center.region.input_w != wanted.input_w
                 || s.center.region.input_h != wanted.input_h
-                || s.zones != zones;
+                || s.zones != zones
+                || matches!(s.gpu, Gpu::Rings(_)) != (zones.zones > 2 || foveated::extras().round_center != 0);
             // Item #16: if fast travel recreated the game's DLSS handle with identical dimensions/quality/presets,
             // our 4 private NGX features remain 100% valid — just re-associate `s.original` and trigger a temporal reset!
             if !dims_or_cfg_changed && s.original != handle as usize {
@@ -1267,10 +1401,13 @@ unsafe fn process(
                 release,
             )
         };
+        if g.views[eye].is_some() {
+            HAS_VIEWS.store(true, Release);
+        }
     }
     let Some(state_ref) = g.views[eye].clone().filter(|s| keep(l, s)) else {
         message("Foveated resource initialization failed");
-        return native(&mut g);
+        return fallback_native(&mut g, true);
     };
     let _private_commands = cvr_host::probe::Internal::new();
     // SAFETY: under CORE's lock; the state's only user.
@@ -1340,7 +1477,11 @@ unsafe fn process(
             result = evaluate_region(l, p, &source, state, index, Pass::Center, center_reset);
         }
         stamp(l, &timer, 2);
-        if success(result) && state.gpu.composite(l, &source, settings.show_boundary, round) {
+        let comp_opts = CompositeOpts {
+            boundary: settings.show_boundary,
+            fast_periph: CyberpunkVR_FoveatedFastComposite.load(Relaxed) != 0,
+        };
+        if success(result) && state.gpu.composite_at(l, &source, output_origin, comp_opts, round) {
             stamp(l, &timer, 3);
             finish_timer(l, timer, 4);
             state.first = false;
@@ -1348,7 +1489,14 @@ unsafe fn process(
             state.resets += (reset || saccade_reset) as u64;
             g.view_calls[eye] += 1;
             ACTIVE.fetch_add(1, SeqCst);
+            LAST_ACTIVE_TICK.store(tick(), Relaxed);
             g.native_reset[eye] = true;
+            if eye == 1 {
+                EYE1_READY.store(true, Release);
+            }
+            if zero_copy_in_flight {
+                ZERO_COPY_HANDLED.with(|c| c.set(true));
+            }
             message("Active");
             return result;
         }
@@ -1360,7 +1508,7 @@ unsafe fn process(
         g.views[eye] = None;
         g.native_reset[eye] = true;
         message("Foveated evaluation failed; native rendering");
-        native(&mut g)
+        fallback_native(&mut g, true)
     }
 }
 unsafe extern "C" fn eval_hook<const R: usize>(
@@ -1670,6 +1818,10 @@ unsafe fn hook_ngx(
 fn install() {
     use windows::core::{s, w};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // Not an NVIDIA adapter: DLSS never loads, so no module walk under the loader lock every 2 s.
+    if crate::single_pass::game_vendor().is_some_and(|v| v != 0x10DE) {
+        return;
+    }
     // SAFETY: module queries and MinHook on NGX's exports; `module` pins the target DLL across install().
     unsafe {
         let Some((module, slot, module_label)) = find_unhooked_dlss_sr_module() else {
@@ -1849,10 +2001,16 @@ impl Json {
     }
 }
 
-fn publish(g: &Core) {
+fn publish(g: &Core) -> bool {
     let settings = foveated::cvr_foveated_get_applied_settings();
     let requested = foveated::cvr_foveated_get_settings();
     let enabled = foveated::enabled(settings);
+    let sr_last = LAST_CALL.load(SeqCst);
+    let rr_snap = match crate::foveated_rr::recent_snapshot(enabled, sr_last) {
+        crate::foveated_rr::SnapshotStatus::Busy => return false,
+        crate::foveated_rr::SnapshotStatus::Inactive => None,
+        crate::foveated_rr::SnapshotStatus::Ready(snap) => Some(snap),
+    };
     let mut root = BTreeMap::new();
     root.insert("backend", Json::S("native".into()));
     root.insert("enabled", Json::Bool(enabled));
@@ -1866,32 +2024,62 @@ fn publish(g: &Core) {
     root.insert("eye_gaze_valid_samples", Json::U(gaze.valid_samples));
     let current = {
         let mut s = stats();
-        let installed = INSTALLED.load(SeqCst);
-        s.loaded = installed;
-        s.ready = installed;
-        s.evaluations = CALLS.load(SeqCst);
-        s.processed = ACTIVE.load(SeqCst);
-        s.views = g.views[0].is_some() as u32 + g.views[1].is_some() as u32;
-        let since = tick().wrapping_sub(LAST_CALL.load(SeqCst));
-        s.active = enabled && since < 2000 && s.text() == "Active";
-        if !enabled {
-            s.set_text("Off");
-        } else if tick().wrapping_sub(LAST_CALL.load(SeqCst)) > 2000 {
-            s.set_text("Waiting for DLSS SR");
+        if let Some(ref rr) = rr_snap {
+            SHOWING_RR_STATS.store(true, Relaxed);
+            s.loaded = true;
+            s.ready = true;
+            s.evaluations = rr.evaluations;
+            s.processed = rr.active;
+            s.views = rr.views;
+            s.native_ms = rr.native_ms;
+            s.foveated_ms = rr.foveated_ms;
+            s.peripheral_ms = rr.peripheral_ms;
+            s.total_ms = rr.total_ms;
+            s.active = enabled && rr.state == "Active";
+            s.set_text(&rr.state);
+        } else {
+            if SHOWING_RR_STATS.swap(false, Relaxed) {
+                s.native_ms = 0.0;
+                s.foveated_ms = 0.0;
+                s.peripheral_ms = 0.0;
+                s.total_ms = 0.0;
+                s.set_text(if enabled { "Waiting for DLSS SR/RR" } else { "Off" });
+            }
+            let installed = INSTALLED.load(SeqCst);
+            s.loaded = installed;
+            s.ready = installed;
+            s.evaluations = CALLS.load(SeqCst);
+            s.processed = ACTIVE.load(SeqCst);
+            s.views = g.views[0].is_some() as u32 + g.views[1].is_some() as u32;
+            let since = tick().wrapping_sub(LAST_CALL.load(SeqCst));
+            s.active = enabled && since < 2000 && s.text() == "Active";
+            if !enabled {
+                s.set_text("Off");
+            } else if tick().wrapping_sub(LAST_CALL.load(SeqCst)) > 2000 {
+                s.set_text("Waiting for DLSS SR/RR");
+            }
         }
         *s
     };
     let mut api = BTreeMap::new();
     api.insert("state", Json::S(current.text().into()));
-    api.insert("evaluations", Json::U(CALLS.load(SeqCst)));
-    api.insert("active", Json::U(ACTIVE.load(SeqCst)));
-    api.insert("failures", Json::U(FAILED.load(SeqCst)));
+    if let Some(ref rr) = rr_snap {
+        root.insert("feature", Json::S("dlss_rr".into()));
+        api.insert("evaluations", Json::U(rr.evaluations));
+        api.insert("active", Json::U(rr.active));
+        api.insert("failures", Json::U(rr.failures));
+    } else {
+        root.insert("feature", Json::S("dlss_sr".into()));
+        api.insert("evaluations", Json::U(CALLS.load(SeqCst)));
+        api.insert("active", Json::U(ACTIVE.load(SeqCst)));
+        api.insert("failures", Json::U(FAILED.load(SeqCst)));
+    }
     api.insert("native_ms", Json::F(f64::from(current.native_ms)));
     api.insert("foveated_ms", Json::F(f64::from(current.foveated_ms)));
     api.insert("peripheral_ms", Json::F(f64::from(current.peripheral_ms)));
     api.insert(
         "after_pipeline_ms",
-        Json::F(f64::from(if enabled {
+        Json::F(f64::from(if current.active {
             current.total_ms
         } else {
             current.native_ms
@@ -1899,57 +2087,89 @@ fn publish(g: &Core) {
     );
     root.insert("apis", Json::A(vec![Json::Null, Json::O(api)]));
     let mut details = Vec::new();
-    for (i, view) in g.views.iter().enumerate() {
-        let Some(r) = view else { continue };
-        // SAFETY: under CORE's lock (Tick holds it).
-        let state = unsafe { r.state() };
-        let c = state.center.region;
-        let mut v = BTreeMap::new();
-        v.insert("id", Json::U(i as u64));
-        let eye = if crate::engine_stereo::enabled() {
-            if i == 1 {
-                "right"
+    if let Some(rr) = rr_snap {
+        for vd in rr.view_details {
+            let mut v = BTreeMap::new();
+            v.insert("id", Json::U(vd.id as u64));
+            let eye = if crate::engine_stereo::enabled() {
+                if vd.id == 1 { "right" } else { "left" }
+            } else if vd.id == 1 {
+                "VRCAM"
             } else {
-                "left"
-            }
-        } else if i == 1 {
-            "VRCAM"
-        } else {
-            "MAIN"
-        };
-        v.insert("eye", Json::S(eye.into()));
-        v.insert("evaluations", Json::U(g.view_calls[i]));
-        v.insert("resets", Json::U(state.resets));
-        v.insert("input_width", Json::U(u64::from(state.render_w)));
-        v.insert("input_height", Json::U(u64::from(state.render_h)));
-        v.insert("output_width", Json::U(u64::from(state.output_w)));
-        v.insert("output_height", Json::U(u64::from(state.output_h)));
-        v.insert("center_input_width", Json::U(u64::from(c.input_w)));
-        v.insert("center_input_height", Json::U(u64::from(c.input_h)));
-        v.insert("center_quality", Json::U(u64::from(state.quality)));
-        v.insert(
-            "offset_x_percent",
-            Json::F(f64::from(state.effective_offset[0])),
-        );
-        v.insert(
-            "offset_y_percent",
-            Json::F(f64::from(state.effective_offset[1])),
-        );
-        v.insert(
-            "center_presets",
-            Json::A(
-                state
-                    .presets
-                    .iter()
-                    .map(|&p| Json::U(u64::from(p)))
-                    .collect(),
-            ),
-        );
-        v.insert("crop_width", Json::U(u64::from(c.width)));
-        v.insert("crop_height", Json::U(u64::from(c.height)));
-        v.insert("crop_x", Json::U(u64::from(c.x)));
-        v.insert("crop_y", Json::U(u64::from(c.y)));
-        details.push(Json::O(v));
+                "MAIN"
+            };
+            v.insert("eye", Json::S(eye.into()));
+            v.insert("evaluations", Json::U(vd.evaluations));
+            v.insert("resets", Json::U(vd.resets));
+            v.insert("input_width", Json::U(u64::from(vd.render_w)));
+            v.insert("input_height", Json::U(u64::from(vd.render_h)));
+            v.insert("output_width", Json::U(u64::from(vd.output_w)));
+            v.insert("output_height", Json::U(u64::from(vd.output_h)));
+            v.insert("center_input_width", Json::U(u64::from(vd.center.input_w)));
+            v.insert("center_input_height", Json::U(u64::from(vd.center.input_h)));
+            v.insert("center_quality", Json::U(u64::from(vd.quality)));
+            v.insert("offset_x_percent", Json::F(f64::from(vd.offset[0])));
+            v.insert("offset_y_percent", Json::F(f64::from(vd.offset[1])));
+            v.insert("center_presets", Json::A(vd.presets.iter().map(|&p| Json::U(u64::from(p))).collect()));
+            v.insert("crop_width", Json::U(u64::from(vd.center.width)));
+            v.insert("crop_height", Json::U(u64::from(vd.center.height)));
+            v.insert("crop_x", Json::U(u64::from(vd.center.x)));
+            v.insert("crop_y", Json::U(u64::from(vd.center.y)));
+            details.push(Json::O(v));
+        }
+    } else {
+        for (i, view) in g.views.iter().enumerate() {
+            let Some(r) = view else { continue };
+            // SAFETY: under CORE's lock (Tick holds it).
+            let state = unsafe { r.state() };
+            let c = state.center.region;
+            let mut v = BTreeMap::new();
+            v.insert("id", Json::U(i as u64));
+            let eye = if crate::engine_stereo::enabled() {
+                if i == 1 {
+                    "right"
+                } else {
+                    "left"
+                }
+            } else if i == 1 {
+                "VRCAM"
+            } else {
+                "MAIN"
+            };
+            v.insert("eye", Json::S(eye.into()));
+            v.insert("evaluations", Json::U(g.view_calls[i]));
+            v.insert("resets", Json::U(state.resets));
+            v.insert("input_width", Json::U(u64::from(state.render_w)));
+            v.insert("input_height", Json::U(u64::from(state.render_h)));
+            v.insert("output_width", Json::U(u64::from(state.output_w)));
+            v.insert("output_height", Json::U(u64::from(state.output_h)));
+            v.insert("center_input_width", Json::U(u64::from(c.input_w)));
+            v.insert("center_input_height", Json::U(u64::from(c.input_h)));
+            v.insert("center_quality", Json::U(u64::from(state.quality)));
+            v.insert(
+                "offset_x_percent",
+                Json::F(f64::from(state.effective_offset[0])),
+            );
+            v.insert(
+                "offset_y_percent",
+                Json::F(f64::from(state.effective_offset[1])),
+            );
+            v.insert(
+                "center_presets",
+                Json::A(
+                    state
+                        .presets
+                        .iter()
+                        .map(|&p| Json::U(u64::from(p)))
+                        .collect(),
+                ),
+            );
+            v.insert("crop_width", Json::U(u64::from(c.width)));
+            v.insert("crop_height", Json::U(u64::from(c.height)));
+            v.insert("crop_x", Json::U(u64::from(c.x)));
+            v.insert("crop_y", Json::U(u64::from(c.y)));
+            details.push(Json::O(v));
+        }
     }
     root.insert("view_details", Json::A(details));
     let mut text = String::new();
@@ -1963,6 +2183,7 @@ fn publish(g: &Core) {
         report[n] = 0;
         CyberpunkVR_FoveatedReportSeq.fetch_add(1, Release);
     }
+    true
 }
 
 // ---- the C API (include/Render/FoveatedDlss.hpp, forwarded by FoveatedDlss.cpp) --------------------------------
@@ -1987,58 +2208,81 @@ pub extern "C" fn cvr_foveated_dlss_tick() {
     foveated::cvr_foveated_update_settings();
     // FOV-01: the eye-tracking offset in effect, the percent offsets' conversion, the calibration's step.
     crate::foveated_gaze::tick();
+    crate::foveated_rr::tick();
+    let now_ms = tick();
     let slots_available = (0..MAX_MODULES)
         .any(|s| !SLOT_INSTALLED[s].load(SeqCst) && SLOT_ATTEMPT[s].load(SeqCst) < INSTALL_ATTEMPTS);
     if (!INSTALLED.load(SeqCst) || CALLS.load(SeqCst) == 0)
         && slots_available
-        && tick() >= NEXT_INSTALL.load(SeqCst)
+        && now_ms >= NEXT_INSTALL.load(SeqCst)
     {
-        NEXT_INSTALL.store(tick() + 2000, SeqCst);
+        NEXT_INSTALL.store(now_ms + 2000, SeqCst);
         install();
     }
-    let g = core();
-    let now_ms = tick();
     let present = PRESENT_SEQ.fetch_add(1, SeqCst) + 1;
-    let mut ready = Vec::new();
-    {
-        let mut retired = RETIRED.lock().unwrap_or_else(|p| p.into_inner());
-        let mut keep = Vec::new();
-        for entry in retired.drain(..) {
-            if now_ms.saturating_sub(entry.2) >= 1000 && present.saturating_sub(entry.3) >= 12 {
-                ready.push((entry.0, entry.1));
-            } else {
-                keep.push(entry);
+    if HAS_RETIRED.load(Acquire) {
+        let mut ready = Vec::new();
+        {
+            let mut retired = RETIRED.lock().unwrap_or_else(|p| p.into_inner());
+            let mut keep = Vec::new();
+            for entry in retired.drain(..) {
+                if now_ms.saturating_sub(entry.2) >= 1000 && present.saturating_sub(entry.3) >= 12 {
+                    ready.push((entry.0, entry.1));
+                } else {
+                    keep.push(entry);
+                }
             }
+            *retired = keep;
+            HAS_RETIRED.store(!retired.is_empty(), Release);
         }
-        *retired = keep;
-    }
-    if !ready.is_empty() {
-        let _recursion = Recursion::new();
-        let _ngx = NGX_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        for (release, handle) in ready {
-            use windows_sys::Win32::System::LibraryLoader::{
-                GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            };
-            let mut module = core::ptr::null_mut();
-            // SAFETY: an address query; the release only while its module is still loaded.
-            unsafe {
-                if GetModuleHandleExW(
-                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                    release as *const u16,
-                    &mut module,
-                ) != 0
-                {
-                    core::mem::transmute::<usize, ReleaseFn>(release)(handle as *mut c_void);
+        if !ready.is_empty() {
+            let _recursion = Recursion::new();
+            let _ngx = NGX_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            for (release, handle) in ready {
+                use windows_sys::Win32::System::LibraryLoader::{
+                    GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                };
+                let mut module = core::ptr::null_mut();
+                // SAFETY: an address query; the release only while its module is still loaded.
+                unsafe {
+                    if GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                            | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        release as *const u16,
+                        &mut module,
+                    ) != 0
+                    {
+                        core::mem::transmute::<usize, ReleaseFn>(release)(handle as *mut c_void);
+                    }
                 }
             }
         }
     }
     static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
-    if tick() >= NEXT_REPORT.load(SeqCst) {
-        NEXT_REPORT.store(tick() + 500, SeqCst);
-        publish(&g);
+    if now_ms >= NEXT_REPORT.load(SeqCst) {
+        let guard = match CORE.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(g) = guard {
+            if publish(&g) {
+                NEXT_REPORT.store(now_ms + 500, SeqCst);
+            }
+        }
+    }
+}
+
+pub fn drop_views() {
+    LAST_ACTIVE_TICK.store(0, Relaxed);
+    EYE1_READY.store(false, Release);
+    if !HAS_VIEWS.load(Acquire) {
+        return;
+    }
+    if let Ok(mut g) = CORE.try_lock() {
+        g.views = [None, None];
+        HAS_VIEWS.store(false, Release);
     }
 }
 
@@ -2052,16 +2296,19 @@ pub unsafe extern "C" fn cvr_foveated_dlss_before_submit(
     count: u32,
     lists: *const *mut c_void,
 ) {
-    if lists.is_null() {
+    unsafe { crate::foveated_rr::before_submit(queue, count, lists) };
+    if count == 0 || lists.is_null() || !HAS_TIMINGS.load(Acquire) {
         return;
     }
     let mut timings = TIMINGS.lock().unwrap_or_else(|p| p.into_inner());
     let Some(map) = timings.as_mut() else { return };
     let mut frequency = 0u64;
+    let mut removed = false;
     // SAFETY: the caller's array and queue.
     unsafe {
         for &list in core::slice::from_raw_parts(lists, count as usize) {
             if let Some(found) = map.remove(&(list as usize)) {
+                removed = true;
                 if frequency == 0 {
                     if let Some(q) = ID3D12CommandQueue::from_raw_borrowed(&queue) {
                         frequency = q.GetTimestampFrequency().unwrap_or(0);
@@ -2073,19 +2320,95 @@ pub unsafe extern "C" fn cvr_foveated_dlss_before_submit(
             }
         }
     }
+    if removed {
+        HAS_TIMINGS.store(!map.is_empty(), Release);
+    }
 }
 
 /// ResetList: a list reset before it was submitted takes its timings with it.
 #[no_mangle]
 pub extern "C" fn cvr_foveated_dlss_reset_list(list: *mut c_void) {
+    crate::foveated_rr::reset_list(list);
+    if !HAS_TIMINGS.load(Acquire) {
+        return;
+    }
     let mut timings = TIMINGS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(map) = timings.as_mut() {
-        map.remove(&(list as usize));
+        if map.remove(&(list as usize)).is_some() {
+            HAS_TIMINGS.store(!map.is_empty(), Release);
+        }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn cvr_foveated_dlss_shutdown() {
-    let mut g = core();
-    g.views = [None, None];
+    crate::foveated_rr::shutdown();
+    LAST_ACTIVE_TICK.store(0, Relaxed);
+    EYE1_READY.store(false, Release);
+    {
+        let mut g = core();
+        g.views = [None, None];
+        HAS_VIEWS.store(false, Release);
+    }
+    {
+        let mut timings = TIMINGS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(map) = timings.as_mut() {
+            map.clear();
+        }
+        HAS_TIMINGS.store(false, Release);
+    }
+    TIMER_POOL.lock().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
+// Keep the fork's round/extra-ring compositor alongside the upstream rectangular, zero-copy path.
+enum Gpu {
+    Standard(cvr_gpu::foveated_gpu::Gpu),
+    Rings(cvr_gpu::ring_gpu::Gpu),
+}
+impl Gpu {
+    fn new(rings: bool) -> Self {
+        if rings { Self::Rings(Default::default()) } else { Self::Standard(Default::default()) }
+    }
+    fn initialize_zones(&self, d: &ID3D12Device, c: GpuRegion, p: GpuRegion, a: Zone, b: Zone) -> bool {
+        match self {
+            Self::Standard(g) => g.initialize(d,c,p),
+            Self::Rings(g) => g.initialize_zones(d,c,p,a,b),
+        }
+    }
+    fn prepare(&self, l: &ID3D12GraphicsCommandList, s: &Source, pass: Pass) -> bool {
+        match self {
+            Self::Standard(g) => g.prepare(l,s,matches!(pass,Pass::Center)),
+            Self::Rings(g) => g.prepare(l,s,pass),
+        }
+    }
+    fn prepared_pass(&self, pass: Pass) -> (GpuRegion,[*mut c_void;4]) {
+        match self {
+            Self::Standard(g) => match pass {
+                Pass::Center | Pass::Periphery => g.prepared(matches!(pass,Pass::Center)),
+                _ => (Default::default(), [core::ptr::null_mut();4]),
+            },
+            Self::Rings(g) => g.prepared_pass(pass),
+        }
+    }
+    fn move_center(&self, c: GpuRegion, shift: [f32;2]) {
+        match self {
+            Self::Standard(g) => g.move_center(c,shift),
+            Self::Rings(g) => g.move_center(c,shift),
+        }
+    }
+    fn set_focus(&self,x:f32,y:f32) {
+        if let Self::Rings(g) = self { g.set_focus(x,y) }
+    }
+    fn move_ring(&self, ring:usize,z: Zone) {
+        if let Self::Rings(g) = self { g.move_ring(ring,z) }
+    }
+    fn ring_zone(&self, ring:usize) -> Zone {
+        if let Self::Rings(g) = self { g.ring_zone(ring) } else { Zone::default() }
+    }
+    fn composite_at(&self,l:&ID3D12GraphicsCommandList,s:&Source,origin:[u32;2],opts:CompositeOpts,round:bool) -> bool {
+        match self {
+            Self::Standard(g) => g.composite_at(l,s,origin,opts),
+            Self::Rings(g) => origin == [0;2] && g.composite(l,s,opts.boundary,round),
+        }
+    }
 }
