@@ -20,9 +20,9 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 72 | ChroManticore Lime | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_chromanticore_lime.mesh) | Pop tab and sip |
 | 73 | VITA-MINE | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverages_vitamine.mesh) | Pop tab and sip |
 | 74 | ChroManticore Carnival | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_chromanticore_fizz.mesh) | Pop tab and sip |
-| 75 | Té Matcha | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_matcha.mesh) | Sip and lower fill |
-| 76 | Té Sencha | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_sencha.mesh) | Sip and lower fill |
-| 77 | Té Oolong | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_oolong.mesh) | Sip and lower fill |
+| 75 | Té Matcha | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_matcha.mesh) | Sip through lid, static fill |
+| 76 | Té Sencha | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_sencha.mesh) | Sip through lid, static fill |
+| 77 | Té Oolong | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_tea_te_oolong.mesh) | Sip through lid, static fill |
 | 78 | Vatnajökull (Still) | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_vatnajokull_still.mesh) | Remove cover, then eat or sip |
 | 79 | Vatnajökull (Sparkling) | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_vatnajokull_sparkling.mesh) | Remove cover, then eat or sip |
 | 80 | RealFruit — Orange | [3](models/vr_cellar_r123/betapatch/vr_cellar/pic_food_fresh_fruits.mesh) | Eat in stages |
@@ -57,12 +57,12 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 109 | Chirrisco | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_alcohol_moonshine.mesh) | Remove cover, then eat or sip |
 | 110 | Pitorro | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_alcohol_trailerbrew.mesh) | Left-hand keg, right nozzle and three trigger pulls |
 | 111 | Tequila Especial | [4](models/vr_cellar_r123/betapatch/vr_cellar/drink_bottle_p_especial.mesh) | Remove cover, then eat or sip |
-| 112 | Matapang Coffee | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang.mesh) | Sip and lower fill |
+| 112 | Matapang Coffee | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang.mesh) | Sip through lid, static fill |
 | 113 | NiCola | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_nicola.mesh) | Pop tab and sip |
-| 114 | Coffee | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang_black.mesh) | Sip and lower fill |
+| 114 | Coffee | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang_black.mesh) | Sip through lid, static fill |
 | 115 | Coffee with Syn-Milk | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_milk.mesh) | Remove cover, then eat or sip |
 | 116 | Latte | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_milk_sugar.mesh) | Remove cover, then eat or sip |
-| 117 | Matapang Decaf | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang_decaf.mesh) | Sip and lower fill |
+| 117 | Matapang Decaf | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_coffee_matapang_decaf.mesh) | Sip through lid, static fill |
 | 118 | Dairing Dairy "Milkshake" | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_dairing_dairy.mesh) | Remove cover, then eat or sip |
 | 119 | Spunky Monkey | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_spunky_monkey.mesh) | Pop tab and sip |
 | 120 | Spunky Monkey Mint | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_spunky_monkey_mint.mesh) | Pop tab and sip |
@@ -105,7 +105,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 157 | Blue Grass | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_alcohol_blue_grass.mesh) | Remove cover, then eat or sip |
 | 158 | NiCola Fire | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_nicola_fire.mesh) | Pop tab and sip |
 | 159 | Soulhiker | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverage_soulhiker.mesh) | Pop tab and sip |
-| 160 | Oolong Tea | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverages_oolong.mesh) | Sip and lower fill |
+| 160 | Oolong Tea | [4](models/vr_cellar_r123/betapatch/vr_cellar/pic_beverages_oolong.mesh) | Sip through lid, static fill |
 | 161 | Tiancha Pomegranate | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_pomegranate.mesh) | Pop tab and sip |
 | 162 | Tiancha | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_tiancha_berry.mesh) | Pop tab and sip |
 | 163 | Soop | [1](models/vr_cellar_r123/betapatch/vr_cellar/pic_soop.mesh) | Tear off the spout tab and sip |
@@ -171,7 +171,7 @@ The 171 designs include four RealFruit alternatives and ten medication designs. 
 | 223 | Capacity Booster | [2](models/vr_cellar_r123/betapatch/vr_cellar/rx_carry_capacity_booster.mesh) | Uncap, take one handful |
 | 224 | RAM Jolt | [2](models/vr_cellar_r123/betapatch/vr_cellar/rx_memory_booster.mesh) | Uncap, take one handful |
 | 225 | Stamina Booster | [2](models/vr_cellar_r123/betapatch/vr_cellar/rx_stamina_booster.mesh) | Uncap, take one handful |
-| 226 | Health Booster | [2](models/vr_cellar_r123/betapatch/vr_cellar/rx_health_booster.mesh) | Open case, grip syringe, press tip to body |
+| 226 | Health Booster | [2](models/vr_cellar_r123/betapatch/vr_cellar/rx_health_booster.mesh) | Open case, take syringe with trigger, press tip to body |
 | 301 | RealFruit — Pear | [3](models/vr_cellar_r123/betapatch/vr_cellar/chef_pear.mesh) | Eat in stages |
 | 302 | RealFruit — Apple | [3](models/vr_cellar_r123/betapatch/vr_cellar/chef_apple.mesh) | Eat in stages |
 | 303 | RealFruit — Banana | [3](models/vr_cellar_r123/betapatch/vr_cellar/chef_banana.mesh) | Eat in stages |

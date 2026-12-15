@@ -1,5 +1,7 @@
 # Cyberpunk VR for game 2.50
 
+**[Install the public ZIP or rebuild it from source](INSTALL.md)**. The public version needs both drink mods enabled. The package instructions below create a private copy for local use.
+
 **r138** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
@@ -21,7 +23,7 @@ py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cybe
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the seven item archives (`vr_cellar_r123`, `vr_drink_maps`, `vr_hand_surfaces`, `vr_pour_r126`, `vr_pour_r130_01`, `vr_pour_r130_02` and `vr_world_items`), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [978 core item resources](resources.json) and 39 drink textures and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives and an original can-opening sound, 165 shader overrides, the r136 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [978 core item resources](resources.json) and 39 drink textures and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 165 shader overrides, the r136 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
