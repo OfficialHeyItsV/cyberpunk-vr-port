@@ -213,7 +213,7 @@
     "records": [
       "Items.GoodQualityDrink5"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_tea_te_matcha.mesh",
       "pic_beverage_tea_te_matcha_sip1.mesh",
@@ -227,7 +227,7 @@
     "records": [
       "Items.GoodQualityDrink6"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_tea_te_sencha.mesh",
       "pic_beverage_tea_te_sencha_sip1.mesh",
@@ -241,7 +241,7 @@
     "records": [
       "Items.GoodQualityDrink7"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_tea_te_oolong.mesh",
       "pic_beverage_tea_te_oolong_sip1.mesh",
@@ -709,7 +709,7 @@
     "records": [
       "Items.LowQualityDrink1"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_coffee_matapang.mesh",
       "pic_beverage_coffee_matapang_sip1.mesh",
@@ -734,7 +734,7 @@
     "records": [
       "Items.LowQualityDrink11"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_coffee_matapang_black.mesh",
       "pic_beverage_coffee_matapang_black_sip1.mesh",
@@ -776,7 +776,7 @@
     "records": [
       "Items.LowQualityDrink2"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverage_coffee_matapang_decaf.mesh",
       "pic_beverage_coffee_matapang_decaf_sip1.mesh",
@@ -1333,7 +1333,7 @@
     "records": [
       "Items.MediumQualityDrink11"
     ],
-    "action": "Sip and lower fill",
+    "action": "Sip through lid, static fill",
     "meshes": [
       "pic_beverages_oolong.mesh",
       "pic_beverages_oolong_sip1.mesh",
@@ -2170,7 +2170,7 @@
     "records": [
       "Items.HealthBooster"
     ],
-    "action": "Open case, grip syringe, press tip to body",
+    "action": "Open case, take syringe with trigger, press tip to body",
     "meshes": [
       "rx_health_booster.mesh",
       "rx_health_booster_sip1.mesh"
