@@ -3,7 +3,7 @@
 //! read from other threads, under NECK_MOUNT_LOCK, as the C++ did under s_neckMountMutex).
 #![allow(non_upper_case_globals, dead_code)]
 use super::MAX_BONES;
-use crate::vrik::types::{BendLegRestore, NativeTorso, SeatedPoseRestore, ShoulderBase, VrikFbtReference};
+use crate::vrik::types::{BendLegRestore, HeightLegRestore, LegHeightHelper, NativeTorso, SeatedPoseRestore, ShoulderBase, VrikFbtReference};
 use cvr_camera::anchor::AnchorVector;
 use std::sync::Mutex;
 
@@ -23,6 +23,16 @@ pub static mut s_clipBodyAtUs: i64 = 0;
 /// The standing body's hips less the clip's, xy; a standing value until a move.
 pub static mut s_clipOffset: [f32; 2] = [0.0, 0.195];
 pub static mut s_clipLatched: bool = false;
+/// True while the latched clip move is a climb or vault (which uses live eye anchoring); false for slide/jump/fall/land
+/// which keep `HEAD`'s latched `s_clipOffset`.
+pub static mut s_clipIsClimbVault: bool = false;
+/// True while the latched clip move is a slide (from `loco == 10 || detailed == 5` until `s_clipBodyWeight` eases out).
+pub static mut s_clipIsSlide: bool = false;
+/// Cross-thread flag read by `holster.rs` to hide chest/shoulder holsters for the entire reclined slide clip.
+pub static SLIDE_CLIP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Sub-tick roomscale head motion (`strict_tick_eye`) already included in `bodyOrbitModel` on this solve, so
+/// `VRIK_PlaceBodyUnderHMD` never double-counts it alongside `pairedHeadDeltaModel`.
+pub static mut s_bodyTickOffset: [f32; 2] = [0.0; 2];
 pub static NECK_MOUNT_LOCK: Mutex<()> = Mutex::new(());
 pub static mut s_neckMount: AnchorVector = AnchorVector { x: 0.0, y: 0.0, z: 0.0 };
 pub static mut s_neckCameraEyeOffset: AnchorVector = AnchorVector { x: 0.0, y: 0.0, z: 0.0 };
@@ -53,6 +63,18 @@ pub static mut s_bendLegOwned: [bool; MAX_BONES] = [false; MAX_BONES];
 pub static mut s_bendLegShadowSource: [i32; MAX_BONES] = [0; MAX_BONES];
 pub static mut s_bendLegRestore: [BendLegRestore; 8] = [BendLegRestore::ZERO; 8];
 pub static mut s_bendRestoreCursor: u32 = 0;
+/// Proportional body-height shortening compensating for the +10 cm camera-above-eyes clearance in
+/// `cvr_camera::anchor::neck_camera_offset`: keeps feet on the floor and shoulders/arms/hands undistorted while
+/// aligning VR eye height (~1.70 m) with NPCs.
+pub static mut s_bodyHeightScale: f32 = 1.0;
+pub static mut s_bodyHipsDrop: f32 = 0.0;
+pub static mut s_bodyHeightValid: bool = false;
+pub static mut s_heightLegsActive: bool = false;
+pub static mut s_heightLegScaleApplied: f32 = 1.0;
+pub static mut s_legHeightHelpers: [LegHeightHelper; 20] = [LegHeightHelper::ZERO; 20];
+pub static mut s_legHeightHelperCount: usize = 0;
+pub static mut s_heightLegRestore: [HeightLegRestore; 8] = [HeightLegRestore::ZERO; 8];
+pub static mut s_heightLegRestoreCursor: u32 = 0;
 /// The seated upper body's restore ring (main's cccb014f7), its cursor, and whether the local cache holds it.
 pub static mut s_seatedRestore: [SeatedPoseRestore; 8] = [SeatedPoseRestore::ZERO; 8];
 pub static mut s_seatedRestoreCursor: u32 = 0;

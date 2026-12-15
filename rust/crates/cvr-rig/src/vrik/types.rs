@@ -50,7 +50,11 @@ pub struct NativeTorso {
     pub native: [[u8; 48]; 12],
     pub solved: [[u8; 48]; 12],
     pub camera: [f32; 3],
+    pub camera_valid: bool,
     pub hips: [f32; 3],
+    pub hips_rot: [f32; 4],
+    pub head: [f32; 3],
+    pub head_valid: bool,
 }
 impl NativeTorso {
     pub const ZERO: Self = Self {
@@ -61,7 +65,11 @@ impl NativeTorso {
         native: [[0; 48]; 12],
         solved: [[0; 48]; 12],
         camera: [0.0; 3],
+        camera_valid: false,
         hips: [0.0; 3],
+        hips_rot: [0.0, 0.0, 0.0, 1.0],
+        head: [0.0; 3],
+        head_valid: false,
     };
 }
 
@@ -94,6 +102,34 @@ pub struct BendLegRestore {
 impl BendLegRestore {
     pub const ZERO: Self =
         Self { buffer: null_mut(), revision: 0, vehicle: false, count: 0, bones: [0; 14], native: [[0.0; 12]; 14], solved: [[0.0; 12]; 14] };
+}
+
+/// One leg-shaft skin helper bone (thigh/calf twist or muscle) that scales axially along its limb while keeping
+/// its radial thickness intact.
+#[derive(Clone, Copy)]
+pub struct LegHeightHelper {
+    pub bone: i32,
+    pub axis: [f32; 3],
+    pub along: f32,
+}
+impl LegHeightHelper {
+    pub const ZERO: Self = Self { bone: -1, axis: [0.0; 3], along: 0.0 };
+}
+
+/// Native vs shortened local translations for the 4 leg joints and their shaft helpers, so repeated pose passes
+/// on the same buffer restore verbatim before native leg capture and never compound.
+#[derive(Clone, Copy)]
+pub struct HeightLegRestore {
+    pub buffer: *mut u8,
+    pub revision: u64,
+    pub count: i32,
+    pub bones: [i32; 24],
+    pub native_pos: [[f32; 3]; 24],
+    pub solved_pos: [[f32; 3]; 24],
+}
+impl HeightLegRestore {
+    pub const ZERO: Self =
+        Self { buffer: null_mut(), revision: 0, count: 0, bones: [0; 24], native_pos: [[0.0; 3]; 24], solved_pos: [[0.0; 3]; 24] };
 }
 
 /// The seated upper body (spine, neck, head, the arms and their shadows) as the animation had it and as we left it.
