@@ -222,7 +222,8 @@ pub(super) fn follow_matches(hit: &Handle, impact_rc: &Sh<Impact>, shape: Shape)
         return false;
     }
     let age = confirmed_age(&w);
-    if age < 0.0 || !super::super::gesture_time::in_window(super::super::gesture_time::now() - impact.created, 0.20) || impact.contact_metrics[0] <= 0.0 || impact.contact_metrics[2] < 0.96 {
+    if age < 0.0 || !super::super::gesture_time::in_window(super::super::gesture_time::now() - impact.created, 0.20)
+        || impact.contact_metrics[0] <= 0.0 || impact.contact_metrics[2] < swipe::edge_min(sword(&w)) {
         return false;
     }
     let r = rc.borrow();
@@ -441,6 +442,16 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
         return false;
     }
     impact_rc.borrow_mut().published = true;
+    // Count a late hit for feedback, but do not overwrite the newer
+    // contact's attachment or start a hold at a position already vacated.
+    if parent == 0 && sword(&w) && impact_rc.borrow().entry.as_ref().is_some_and(|entry| {
+        entry.borrow().ended_clear && weapon(&w).borrow().attempt.as_ref().is_some_and(|current| {
+            let current = current.borrow();
+            current.claimed && current.created > impact_rc.borrow().created
+        })
+    }) {
+        return true;
+    }
     let mut serial = confirmed.wrapping_add(1);
     if serial == 0 {
         serial = 1;
@@ -452,6 +463,7 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
     let mut rc = Receipt {
         serial,
         time: sim_time(),
+        gesture_at: super::super::gesture_time::now(),
         owner: WeakHandle::from_handle(pl),
         target: WeakHandle::from_handle(&npc),
         target_id: eid(&npc),
@@ -677,8 +689,10 @@ pub(super) fn try_follow_through(pl: &Handle, w: &Handle, serial: u32, a: &V4, b
             return false;
         }
     } else {
-        let measured = measure(w, serial, a, b_, &ZERO);
-        if !(measured[0] > 0.0 && measured[2] >= 0.96) {
+        // measure projects the movement onto the edge. Passing ZERO here
+        // unconditionally returned alignment 0 for the non-lodged path.
+        let measured = measure(w, serial, a, b_, &motion);
+        if !(measured[0] > 0.0 && measured[2] >= swipe::edge_min(sword(w))) {
             return follow_result(w, "EntryShapeMotion");
         }
         let anchor = overlap_point(w, a, b_, &v4_of(w, "GetWorldForward"));

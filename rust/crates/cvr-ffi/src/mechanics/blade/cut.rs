@@ -170,7 +170,7 @@ fn station(a: &V4, b_: &V4, f: f32) -> V4 {
 }
 /// Window: x the solver's signed travel over the pair of samples, y and z the visible travel at the same shaft
 /// fraction in the pin's and the shape's frames, w their shared, direction-checked length.
-fn window(old: &VisiblePose, now: &VisiblePose, prior: &ObservedShape, current: &ObservedShape, pin_to_shape: &V4, intent: f32) -> V4 {
+fn window(old: &VisiblePose, now: &VisiblePose, prior: &ObservedShape, current: &ObservedShape, pin_to_shape: &V4, intent: f32, minimum: f32) -> V4 {
     let f = current.fraction;
     let physical = with_w(sub(&now.rail_offset, &old.rail_offset), 0.0);
     let mapped = now.rail_axis;
@@ -186,7 +186,7 @@ fn window(old: &VisiblePose, now: &VisiblePose, prior: &ObservedShape, current: 
     let at_pin = dot(&pin_motion, &mapped);
     let at_shape = dot(&motion, &rotate(pin_to_shape, &mapped));
     let (pin_length, length) = (len(&pin_motion), len(&motion));
-    if !(measured >= 0.96 * len(&physical) && len(&physical) <= 0.35 && goal_travel >= 0.96 * distance && pin_length <= 0.35 && length <= 0.35 && at_pin >= 0.96 * pin_length && at_shape >= 0.96 * length) {
+    if !(measured >= minimum * len(&physical) && len(&physical) <= 0.35 && goal_travel >= minimum * distance && pin_length <= 0.35 && length <= 0.35 && at_pin >= minimum * pin_length && at_shape >= minimum * length) {
         return [measured, at_pin, at_shape, 0.0];
     }
     let credit = intent.min(measured.min(goal_travel.min(at_pin.min(at_shape))));
@@ -231,10 +231,11 @@ pub(super) fn capture_cut(w: &Handle, impact: &Sh<Impact>, motion: &V4) -> bool 
     if !(distance >= 0.008) {
         return rpg::follow_result(w, "SolverDistance");
     }
-    if !(geometry[1] >= 0.96) {
+    let minimum = swipe::edge_min(sword(w));
+    if !(geometry[1] >= minimum) {
         return rpg::follow_result(w, "SolverDirection");
     }
-    if !(geometry[2] >= 0.96) {
+    if !(geometry[2] >= minimum) {
         return rpg::follow_result(w, "ControllerDirection");
     }
     clip_stations(w, &rc, impact, stroke, dot(motion, &seat_edge))
@@ -247,6 +248,7 @@ fn clip_stations(w: &Handle, rc: &Sh<Receipt>, impact_rc: &Sh<Impact>, stroke: u
         (r.attachment.clone(), r.slots_ptr, r.material)
     };
     let Some(pin) = pin.filter(|p| !p.borrow().slots.lock().is_null() && p.borrow().slots_ptr == slots_ptr) else { return rpg::follow_result(w, "NoVisiblePin") };
+    let minimum = swipe::edge_min(sword(w));
     let frames = pin.borrow().edge_frames.clone();
     let Some(now) = frames.last().cloned() else { return rpg::follow_result(w, "NoVisibleWindow") };
     let count = frames.len();
@@ -291,7 +293,7 @@ fn clip_stations(w: &Handle, rc: &Sh<Receipt>, impact_rc: &Sh<Impact>, stroke: u
         while index >= 0 {
             let old = &frames[index as usize];
             let Some(prior) = prior(old, current) else { break };
-            let win = window(old, &now, &prior, current, &pin_to_shape, intent);
+            let win = window(old, &now, &prior, current, &pin_to_shape, intent, minimum);
             if best == 0.0 && win[0] >= st.borrow().follow_window[0] {
                 st.borrow_mut().follow_window = win;
             }

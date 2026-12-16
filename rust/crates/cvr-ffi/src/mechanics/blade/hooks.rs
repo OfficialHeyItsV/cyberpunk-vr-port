@@ -54,7 +54,11 @@ fn process_pipeline(call: &mut Call) {
     // SLO-01 (r103): the player's hit while the world's time is slowed -- the effect's copy goes to the unclaimed stroke
     // on this person, and the hit's way through is told (melee_slow.rs)
     let slow = super::super::melee_slow::pipeline_slowed(&data);
-    let moved = if slow.is_some() && count > 0 && !target.is_null() && !projection(&hit) { retarget_copy(&blade, eid(&target)) } else { "" };
+    // Rapid normal-speed returns can also share an attack record. Bind
+    // copied effects once, in contact order, to the intended NPC.
+    let match_copy = slow.is_some() || (r::is_a(&r::o(&data, "GetInstigator", &[]), "PlayerPuppet")
+        && sword(&r::o(&data, "GetWeapon", &[])));
+    let moved = if match_copy && count > 0 && !target.is_null() && !projection(&hit) { retarget_copy(&blade, eid(&target)) } else { "" };
     let impact = attack_impact(&blade);
     let slow_way = |kept: bool, how: &str| {
         if slow.is_some() && !projection(&hit) {

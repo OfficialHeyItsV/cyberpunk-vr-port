@@ -961,21 +961,50 @@ pub(super) fn muzzle_words_position(words: &[u32; 8]) -> [f32; 3] {
         [0, 1, 2].map(|i| words[i] as i32 as f32 / 131072.0)
     }
 }
-fn update_muzzle(s: &mut State, wpn: &Handle, id: Option<u64>) {
-    // SAFETY: the weapon, held.
-    let Some(f) = (unsafe { crate::script_call::find_function(wpn.instance, "GetMuzzleSlotWorldTransform", 0) }) else { return };
+// Keep only the id across the engine update. Never hold an entity pointer
+// across a load, holster or equipment change.
+static LASER_PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn muzzle_transform(wpn: &Handle) -> Option<([f32; 3], [f32; 4])> {
+    if wpn.is_null() {
+        return None;
+    }
+    // SAFETY: a currently held weapon and a plain transform in our own storage.
+    let f = unsafe { crate::script_call::find_function(wpn.instance, "GetMuzzleSlotWorldTransform", 0) }?;
     let mut xf = WorldTransform([0; 8]);
-    // SAFETY: the weapon, held; the transform is a plain value written into our storage.
     if !unsafe { crate::script_call::invoke_into(wpn.instance, f, &[], (&mut xf as *mut WorldTransform).cast()) } {
+        return None;
+    }
+    Some((muzzle_position(&xf), [4, 5, 6, 7].map(|i| f32::from_bits(xf.0[i]))))
+}
+
+pub(super) fn refresh_laser() {
+    let expected = LASER_PENDING.swap(0, Ordering::Relaxed);
+    if expected == 0 || shared(144) < 0.9 {
         return;
     }
-    let q = [f32::from_bits(xf.0[4]), f32::from_bits(xf.0[5]), f32::from_bits(xf.0[6]), f32::from_bits(xf.0[7])];
+    let p = player();
+    if p.is_null() {
+        return;
+    }
+    let wpn = active_weapon(&p);
+    if wpn.is_null() || super::frame_entity_id(&wpn) != Some(expected) || super::gun_flight::active_is_loose(&wpn) {
+        return;
+    }
+    if let Some((pos, q)) = muzzle_transform(&wpn) {
+        // Do not repeat the gameplay providers, spatial query or input.
+        cvr_rig::vrik::camera_link::laser_after_update(pos, q);
+    }
+}
+
+fn update_muzzle(s: &mut State, wpn: &Handle, id: Option<u64>) {
+    let Some((pos, q)) = muzzle_transform(wpn) else { return };
+    LASER_PENDING.store(id.unwrap_or(0), Ordering::Relaxed);
     native::<()>("SetVRMuzzleQuat", &[Value::Float(q[0]), Value::Float(q[1]), Value::Float(q[2]), Value::Float(q[3])]);
     // Smart guns lock targets in a cone around the targeting ray; the plugin points that ray down the barrel while this
     // reports a smart gun, refreshed every frame with the muzzle.
     let smart = is_smart_weapon(s, wpn, id);
     native::<()>("SetVRSmartWeapon", &[Value::Bool(smart)]);
-    let pos = muzzle_position(&xf);
     native::<()>("SetVRMuzzlePos", &[Value::Float(pos[0]), Value::Float(pos[1]), Value::Float(pos[2])]);
     if !s.reported_muzzle {
         s.reported_muzzle = true;
@@ -1384,6 +1413,7 @@ pub(in crate::mechanics) fn attached() {
 
 /// The mod's updateWeapon, with a player.
 pub(in crate::mechanics) fn tick(dt: f32) {
+    LASER_PENDING.store(0, Ordering::Relaxed);
     let dt = f64::from(dt);
     let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
     let s = guard.get_or_insert_with(|| State { left_prep_clock: 0.5, left_checked_at: -10.0, guard_parry_until: -1.0, ..Default::default() });

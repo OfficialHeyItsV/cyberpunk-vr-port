@@ -30,6 +30,7 @@ struct Seat {
     slide_until: f64,
     samples: Vec<Sample>,
     dispatched: bool,
+    settled_at: Option<f64>,
     measure_at: Option<f64>,
     trail_at: Option<f64>,
     trail_track: Option<V4>,
@@ -42,6 +43,7 @@ struct Seat {
     joint: bool,
     resistance: f32,
     clock: f64,
+    input_at: f64,
 }
 struct Waiting {
     weapon: WeakHandle,
@@ -190,7 +192,10 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
             seat.edge_from = None;
         }
     }
-    let age = confirmed_age(w);
+    let sword = sword(w);
+    let minimum = swipe::edge_min(sword);
+    let input_now = super::super::gesture_time::now();
+    let age = if sword { input_now - rc.borrow().gesture_at } else { confirmed_age(w) };
     if age < 0.0 {
         clear(s, "released");
         return;
@@ -284,6 +289,7 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
                 slide_until: 0.09,
                 samples: Vec::new(),
                 dispatched: false,
+                settled_at: None,
                 measure_at: None,
                 trail_at: None,
                 trail_track: None,
@@ -296,6 +302,7 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
                 joint: false,
                 resistance: 0.0,
                 clock: 0.0,
+                input_at: input_now,
             });
             s.waiting = None;
             s.binds += 1;
@@ -304,6 +311,7 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
             seat.serial = n;
             seat.samples.clear();
             seat.dispatched = false;
+            seat.settled_at = None;
             seat.measure_at = None;
             seat.trail_at = None;
             seat.load_at = None;
@@ -334,6 +342,10 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
     let along = dot(&sub(&anchor, &start), &axis);
     let gap = len(&sub(&anchor, &add(&start, &mul(&axis, along.clamp(0.0, reach)))));
     let on_rail = rail && along >= 0.0 && along <= reach && gap <= 0.10;
+    // A time-dilated frame delta stretches the gesture window. Use the
+    // same monotonic clock for registration, a seated stroke and retries.
+    let dt = if sword { (input_now - seat.input_at).clamp(0.0, 0.25) } else { dt };
+    seat.input_at = input_now;
     seat.travel_time += dt;
     if puncture {
         // small XR steps accumulated, the withdrawal reset on renewed insertion; animation and the solver add nothing
@@ -401,7 +413,7 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
         let delta = world_motion(&sub(&tracked, &et), &seat.input_basis);
         let excursion = len(&delta);
         if excursion > 0.002 {
-            if dot(&delta, &seat.input_edge) >= 0.96 * excursion {
+            if dot(&delta, &seat.input_edge) >= minimum * excursion {
                 if seat.edge_until.is_none_or(|u| seat.travel_time > u) {
                     seat.edge_from = Some(et);
                 }
@@ -487,15 +499,22 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
     let joint_now = seat.joint;
     let gesture_basis = if puncture { seat.input_basis } else { basis };
     let gesture_edge = if puncture { seat.input_edge } else { edge };
+    if !puncture && seat.samples.last().is_some_and(|s| at > s.at && dist(&tracked, &s.track) < 0.002) {
+        seat.settled_at = Some(at);
+    }
     seat.samples.retain(|o| at - o.at <= 0.15);
     for old in seat.samples.iter().rev() {
+        if !puncture && seat.settled_at.is_none_or(|at| old.at < at) {
+            break;
+        }
         let r_ = sub(&relative, &old.rel);
         let hand_motion = world_motion(&sub(&tracked, &old.track), &gesture_basis);
         let projected = dot(&r_, &edge);
         let hand_edge = dot(&hand_motion, &gesture_edge);
         // the solver can carry the target with the wrist: on the same live joint, signed XR travel is the input
         let coupled = old.joint && joint_now;
-        if hand_edge > 0.0 && hand_edge * hand_edge >= dot(&hand_motion, &hand_motion) * 0.9216 && (coupled || (projected > 0.0 && projected * projected >= dot(&r_, &r_) * 0.9216)) {
+        if swipe::aligned(hand_edge, dot(&hand_motion, &hand_motion), minimum)
+            && (coupled || swipe::aligned(projected, dot(&r_, &r_), minimum)) {
             let candidate = if coupled { hand_edge } else { hand_edge.min(projected) };
             if candidate > score {
                 score = candidate;
@@ -510,7 +529,10 @@ fn frame(s: &mut State, dt: f64, pl: &Handle, w: &Handle, position: V4, axis: V4
     seat.samples.push(Sample { at, rel: relative, track: tracked, joint: joint_now, start: with_w(start, 1.0), tip: with_w(tip, 1.0) });
     let _ = seat.samples.last().map(|x| (x.start, x.tip));
     let can_cut = (puncture && depth > 0.0 && cutting && seat.joint && edge_travel >= 0.008) || (!puncture && named_depth > 0.0);
-    if age >= 0.09 && can_cut && resistance > 0.0 && score > 0.045 && age >= seat.retry_at.unwrap_or(0.0) && before {
+    // Require fresh motion after the initial contact. Never feed the
+    // original swipe back as a second, timed hit while it is held.
+    let fresh_motion = puncture || (!rc.borrow().follow && !seat.dispatched && seat.settled_at.is_some());
+    if fresh_motion && age >= 0.09 && can_cut && resistance > 0.0 && score > 0.045 && age >= seat.retry_at.unwrap_or(0.0) && before {
         seat.retry_at = Some(age + 0.095);
         let dispatched = rpg::try_follow_through(pl, w, n, &start, &tip, motion.unwrap_or(ZERO));
         if dispatched {

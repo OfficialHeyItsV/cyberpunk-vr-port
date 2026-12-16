@@ -4,6 +4,7 @@ These are development milestones. Later changes supersede earlier controls. Use 
 
 | Revision | Change |
 | --- | --- |
+| [r142](SWIPES-142.md) | Register fast return swipes, improve full-length sword contact and refresh the laser after the game updates the weapon. |
 | [r141](FALLS-141.md) | Restore immediate physics and address overlapping death callbacks and premature resting poses in slow motion. |
 | [r140](INTERACTION-140.md) | Revise wheel selection, aiming overlays and contact timing. The temporary animation delay was removed in r141. |
 | [r139](BACKPORT-030.md) | Backport compatible port features to game 2.50 and revise room-scale body alignment. |

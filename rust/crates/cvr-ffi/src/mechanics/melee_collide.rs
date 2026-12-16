@@ -42,7 +42,7 @@ struct State {
     /// asked since (sim time), and whether a weapon asked for 3 s that the physics never took was told
     want_since: f64,
     untaken_told: bool,
-    /// the hand's speed (m/s) and when it was measured (sim time)
+    /// the hand's speed (m/s) and when it was measured (monotonic time)
     speed: f64,
     speed_at: f64,
     /// a stroke against a body: since its touch, its speed, its catch (s), when it is let through, and until when it
@@ -178,7 +178,7 @@ pub(super) fn frame(weapon: &Handle, drawn: V4, forward: V4) -> (V4, V4) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(PEOPLE_HOLD);
         with(|s| s.people_until = Some(until));
     }
-    let now = super::melee::sim_time();
+    let now = super::gesture_time::now();
     // a thrust's hold (a load's time jump back does not hold it longer)
     let thrust = with(|s| now < s.thrust_until && s.thrust_until - now <= THRUST_HOLD + 0.01);
     let mut want = mf::collide_on() && !weapon.is_null() && !fists && !thrust;
@@ -276,7 +276,7 @@ pub(super) fn note_motion(weapon: &Handle, motion: V4, seconds: f64, forward: [f
     let d = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
     // the hand's speed, for a stroke that meets a body
     if d.is_finite() {
-        let now = super::melee::sim_time();
+        let now = super::gesture_time::now();
         with(|s| {
             s.speed = d / seconds;
             s.speed_at = now;
@@ -305,7 +305,7 @@ pub(super) fn note_motion(weapon: &Handle, motion: V4, seconds: f64, forward: [f
         }
         return;
     }
-    let now = super::melee::sim_time();
+    let now = super::gesture_time::now();
     let tell = with(|s| {
         let fresh = now >= s.thrust_until;
         s.thrust_until = now + THRUST_HOLD;

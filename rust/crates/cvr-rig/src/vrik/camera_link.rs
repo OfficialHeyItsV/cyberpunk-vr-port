@@ -563,14 +563,12 @@ pub unsafe extern "C" fn cvr_camera_body_anchor_yaw(fallback: f32) -> f32 {
 // moving the gun they do not: the line was put where the barrel is NOW over a picture of where it WAS, and it left the gun
 // in the picture by as much as had moved in between -- a beam that slides off its barrel and follows the head.
 //
-// So each time the weapon mechanic says the muzzle (SetVRMuzzlePos, just after SetVRMuzzleQuat), the barrel is kept AS THAT
-// TICK'S CAMERA SEES IT -- the muzzle from the located eye and the barrel's direction, in the camera's own axes (x right,
-// y forward, z up) -- with that camera's turn beside it. The frame being shown knows the turn it was drawn with
-// (BarrelFrame::cam_quat, read off the render camera), and that turn is the one its tick located: the sample with the same
-// turn is the gun exactly as it stands in this picture. Nothing of another moment is mixed in, so the line cannot leave the
-// barrel, whatever moves.
+// Keep coherent camera-relative samples. The normal loader can read the
+// attachment again on the main thread after the game updates its pose.
+// A camera-only match is safe only when the attachment has not moved.
+// Otherwise reproject the newest complete sample in the rendered eye pair.
 //
-// One writer (the muzzle native, the game thread), one reader (the crosshair, at Present): a lock round sixteen copies.
+// One writer (the game thread), one reader (the crosshair, at Present): a lock round sixteen copies.
 
 extern "C" {
     // vrcore_exports.rs: the camera hook's last located camera (locate_camera.rs writes them), as the old SetVRMuzzle read it
@@ -621,6 +619,10 @@ struct LaserFrames {
     said: u32,
 }
 static LASER_FRAMES: Mutex<LaserFrames> = Mutex::new(LaserFrames { kept: [LASER_NONE; LASER_KEPT], said: 0 });
+
+fn late_laser_fresh(now_ms: u64, late_ms: u64) -> bool {
+    late_ms != 0 && now_ms >= late_ms && now_ms - late_ms <= 35
+}
 
 fn laser_fresh(s: &LaserSample, now_ms: u64) -> bool {
     s.seq != 0 && now_ms >= s.ms && now_ms - s.ms <= LASER_FRESH_MS
@@ -683,8 +685,10 @@ impl LaserFrames {
             use cvr_camera::overlay_projection::rotate;
             if 1.0 - laser_agree(&latest.cam, cam) <= LASER_EXACT
                 || latest.ms.saturating_sub(matched.ms) > 25
-                || delta2(rotate(latest.along, latest.cam), rotate(matched.along, matched.cam)) > 0.0003
-                || delta2(rotate(latest.at, latest.cam), rotate(matched.at, matched.cam)) > 0.0004
+                // The old dead bands let a camera match trail the hand by
+                // almost a degree or 2 cm. Allow only roundoff here.
+                || delta2(rotate(latest.along, latest.cam), rotate(matched.along, matched.cam)) > 1.0e-8
+                || delta2(rotate(latest.at, latest.cam), rotate(matched.at, matched.cam)) > 1.0e-8
             {
                 pick = newest;
             }
@@ -703,28 +707,51 @@ impl LaserFrames {
 /// `muzzle` its world position, `q` its world orientation (+Y the barrel) as SetVRMuzzleQuat gave it. Nothing is kept
 /// without a located camera, and not for the identity's +Y, which is no barrel (final_camera.rs latches past it too).
 pub fn laser_sample_keep(muzzle: [f32; 3], q: [f32; 4]) {
+    // The pre-update native can report the preceding frame's attachment
+    // again with a newer head pose. Keep it as a fallback on loaders
+    // without a late callback and on slow or interrupted frames.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if !late_laser_fresh(now, LASER_AFTER_MS.load(Ordering::Relaxed)) {
+        publish_laser(muzzle, q, now);
+    }
+}
+
+static LASER_AFTER_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn laser_after_update(muzzle: [f32; 3], q: [f32; 4]) {
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if publish_laser(muzzle, q, now) {
+        LASER_AFTER_MS.store(now, Ordering::Relaxed);
+    }
+}
+
+fn publish_laser(muzzle: [f32; 3], q: [f32; 4], ms: u64) -> bool {
+    let length = q.iter().map(|v| v * v).sum::<f32>();
+    if !(0.90..=1.10).contains(&length) || !muzzle.iter().all(|v| v.is_finite()) || muzzle.iter().map(|v| v*v).sum::<f32>() < 1.0 {
+        return false;
+    }
+    let q = q.map(|v| v / length.sqrt());
     // SAFETY: the camera hook's exported words, read as weapon_aim.rs reads them.
     let (cam, eye) = unsafe { (core::ptr::read_volatile(&raw const g_lastLocateQuat), core::ptr::read_volatile(&raw const g_lastLocatePosFP)) };
     let eye = eye.map(|v| v as f32 / 131072.0);
     let n = cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2] + cam[3] * cam[3];
     if !(n > 1e-12) || !n.is_finite() || !(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2] > 1.0) {
-        return;
+        return false;
     }
     let cam = cam.map(|v| v / n.sqrt());
     let (i, j, k, r) = (q[0], q[1], q[2], q[3]);
     let fwd = [2.0 * (i * j - k * r), 1.0 - 2.0 * (i * i + k * k), 2.0 * (j * k + i * r)];
     if fwd == [0.0, 1.0, 0.0] || !(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2] > 0.25) {
-        return;
+        return false;
     }
     let to_camera = [-cam[0], -cam[1], -cam[2], cam[3]];
     let at = cvr_camera::overlay_projection::rotate([muzzle[0] - eye[0], muzzle[1] - eye[1], muzzle[2] - eye[2]], to_camera);
     let along = cvr_camera::overlay_projection::rotate(fwd, to_camera);
     if !at.iter().chain(along.iter()).all(|v| v.is_finite()) {
-        return;
+        return false;
     }
-    // SAFETY: a plain clock read.
-    let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
     LASER_FRAMES.lock().unwrap_or_else(|e| e.into_inner()).push(LaserSample { cam, at, along, ms, seq: 0 });
+    true
 }
 /// DOT-01: the sample kept for the camera `cam` (a shown frame's BarrelFrame::cam_quat) at `now_ms` (GetTickCount64). False
 /// when no fresh one is kept; `out` is then untouched.

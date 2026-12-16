@@ -517,6 +517,14 @@ pub unsafe extern "C" fn update(_app: *mut GameApplication) -> bool {
     keep
 }
 
+/// Read-only, main-thread overlay refresh. Returning false keeps the callback.
+/// # Safety
+/// Called by the loader after the Running state's original update.
+pub unsafe extern "C" fn after_update(_app: *mut GameApplication) -> bool {
+    cvr_host::guard::guard("late laser sample", (), weapon::refresh_laser);
+    false
+}
+
 /// Each mechanic's tick under its own guard, as CET ran each mod's onUpdate under its own pcall: a panic in one is
 /// logged (log/panic.txt names it) and the others still tick this frame.
 macro_rules! each {

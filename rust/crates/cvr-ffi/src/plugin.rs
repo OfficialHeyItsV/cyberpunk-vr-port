@@ -347,8 +347,12 @@ unsafe fn load(handle: PluginHandle, sdk_ptr: *const Sdk) -> bool {
     {
         // before the game's own update, where CET ran the Lua they came from (loader::add_running_before)
         let before = crate::loader::add_running_before(crate::mechanics::update);
+        // The in-tree loader runs the normal mechanics before animation.
+        // Sample just the visual overlay again after the game updates. With
+        // an external loader the whole update is already in that slot.
+        let after: StateFn = if before { crate::mechanics::after_update } else { crate::mechanics::update };
         let mechanics = unsafe {
-            add_state(sdk, handle, GameStateType::Running, None, (!before).then_some(crate::mechanics::update as StateFn), Some(crate::mechanics::exit))
+            add_state(sdk, handle, GameStateType::Running, None, Some(after), Some(crate::mechanics::exit))
         };
         log!("[mechanics] main-thread tick registered={} (before the game's update: {before})\n", i32::from(mechanics));
     }
