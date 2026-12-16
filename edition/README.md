@@ -2,7 +2,7 @@
 
 **[Install the public ZIP or rebuild it from source](INSTALL.md)**. The public version needs both drink mods enabled. The package instructions below create a private copy for local use.
 
-**[r140 development build](INTERACTION-140.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r141 development build](FALLS-141.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -17,7 +17,7 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --classic-drinks "D:\Sources\######HD Drinks.archive" --tableware "D:\Sources\0ImprovedBottlesAndTableware.archive" --out "D:\VR-pack-r140"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --classic-drinks "D:\Sources\######HD Drinks.archive" --tableware "D:\Sources\0ImprovedBottlesAndTableware.archive" --out "D:\VR-pack-r141"
 ```
 
 4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the seven item archives (`vr_cellar_r123`, `vr_drink_maps`, `vr_hand_surfaces`, `vr_pour_r126`, `vr_pour_r130_01`, `vr_pour_r130_02` and `vr_world_items`), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.

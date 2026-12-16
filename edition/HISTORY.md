@@ -4,6 +4,9 @@ These are development milestones. Later changes supersede earlier controls. Use 
 
 | Revision | Change |
 | --- | --- |
+| [r141](FALLS-141.md) | Restore immediate physics and address overlapping death callbacks and premature resting poses in slow motion. |
+| [r140](INTERACTION-140.md) | Revise wheel selection, aiming overlays and contact timing. The temporary animation delay was removed in r141. |
+| [r139](BACKPORT-030.md) | Backport compatible port features to game 2.50 and revise room-scale body alignment. |
 | r138 | Remove the reflective liquid textures from 31 drink bottles. Smooth the glass on 24 and the transparent backing behind 11 labels. Preserve sip levels and bottle tints. |
 | r137 | Give Bolshevik clear glass and a smooth opaque amber-brown fill. Restore translucent green glass on Ab-Synth and make its green liquid visible. |
 | r136 | Refit both hands against the item meshes, including open wrappers, shrinking bags, loose portions, the healing devices and the syringe. Limit pickup rotation to tested positions. |
