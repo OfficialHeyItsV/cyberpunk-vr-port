@@ -115,6 +115,9 @@ mod mechanics {
         fn no_dismember(_: &Handle) -> bool {
             true
         }
+        fn katana(_: &Handle) -> bool {
+            true
+        }
         fn sword(_: &Handle) -> bool {
             true
         }
@@ -330,10 +333,135 @@ mod mechanics {
             assert_eq!(step(0.06, 0.03, -0.04, 0.0, true), 0);
             assert_eq!(step(0.08, -0.04, -0.11, -0.07, true), 1);
         }
+
         #[test]
-        fn alignment_at_multiple_angles() {
-            for degrees in [0f32, 25., 45., 60., 75., 85., 90., 125.] {
+        fn outside_of_turn_would_miss_on_a_straight_chord() {
+            let w = Handle::npc();
+            for degrees in [52f32, 75., 92., 120., 154.] {
+                reset();
+                STATION.set(0.911);
+                let half = degrees.to_radians() * 0.5;
+                let grip = [0., 0., 0., 1.];
+                let tip = |x: f32| [x.sin() * 0.919, 0., x.cos() * 0.919, 1.];
+                let (a, b) = (tip(-half), tip(half));
+                assert_eq!(
+                    bn::swept_contact(w.instance.cast(), &[p3(&grip), p3(&a), p3(&grip), p3(&b)], None)[3],
+                    0.
+                );
+                for pass in 0..8 {
+                    let (first, last) = if pass % 2 == 0 { (a, b) } else { (b, a) };
+                    let turn = sub(&last, &first);
+                    let tracked = swipe::Motion {
+                        hand: [0.; 4],
+                        turn,
+                        seconds: 0.05,
+                    };
+                    super::gesture_time::TIME.set(pass as f64 * 0.05);
+                    assert_eq!(
+                        sweep(&w, &w, &grip, &first, &grip, &last, false, true, tracked, false, 16.),
+                        1,
+                        "{degrees} pass {pass}"
+                    );
+                    let h = weapon(&w).borrow().attempt.clone().unwrap();
+                    let i = h.borrow();
+                    assert!(i.entry.as_ref().unwrap().borrow().ended_clear);
+                    assert!(i.contact_speed > 12. && i.contact_speed <= 30.);
+                    assert!(i.contact_point[0].abs() < 0.061 && i.contact_point[2] > 0.84 && !i.thrust);
+                }
+            }
+        }
+
+        #[test]
+        fn one_hit_per_crossing_despite_repeat_presentations() {
+            let w = Handle::npc();
+            for hz in [15, 20, 30, 45, 60, 72, 80, 90, 120, 144, 165, 200, 240] {
+                for displayed in [1, 2, 3, 4] {
+                    for speed in [3., 8., 15., 24., 29.] {
+                        let seconds = 1.0 / hz as f64;
+                        for station in [0.026, 0.46, 0.917] {
+                            reset();
+                            STATION.set(station);
+                            let delta = (speed * seconds) as f32;
+                            let steps = (0.24 / delta).ceil() as i32;
+                            let mut x = -delta * steps as f32 / 2.;
+                            let mut epoch = 0.;
+                            for pass in 0..6 {
+                                let mut hits = 0;
+                                for tick in 1..=steps {
+                                    let next = (pass * steps + tick) as f32;
+                                    let target = x + if pass % 2 == 0 { delta } else { -delta };
+                                    for _ in 0..displayed {
+                                        if swipe::duplicate(true, epoch, next) {
+                                            continue;
+                                        }
+                                        epoch = next;
+                                        let distance = swipe::driven(delta as f64, 0., delta as f64);
+                                        let moving = swipe::moving(distance, seconds);
+                                        assert!(moving);
+                                        let grip = |x| [x, 0., 0., 1.];
+                                        let tip = |x| [x, 0., 0.919, 1.];
+                                        let hand = [target - x, 0., 0., 0.];
+                                        let motion = swipe::Motion { hand, turn: hand, seconds };
+                                        super::gesture_time::TIME.set(f64::from(next) * seconds);
+                                        hits += sweep(
+                                            &w,
+                                            &w,
+                                            &grip(x),
+                                            &tip(x),
+                                            &grip(target),
+                                            &tip(target),
+                                            !moving,
+                                            true,
+                                            motion,
+                                            false,
+                                            speed,
+                                        );
+                                        x = target;
+                                    }
+                                }
+                                assert_eq!(hits, 1, "{hz}Hz x{displayed} speed {speed} station {station} pass {pass}");
+                                let i = weapon(&w).borrow().attempt.clone().unwrap();
+                                assert!((i.borrow().contact_speed - speed).abs() < 0.001);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn wrist_rotation_and_returns_require_tracking() {
+            assert!(swipe::moving(swipe::driven(0., 0.07, 0.065), 0.01));
+            assert!(!swipe::moving(swipe::driven(0., 0., 0.08), 0.01));
+            assert!(!swipe::moving(swipe::driven(0., 1., 0.), 0.01));
+            assert!(!swipe::moving(swipe::driven(1., f64::NAN, 0.25), 0.01));
+            assert!(!swipe::moving(0.05, 0.2));
+            let mut t = swipe::Turn::begin([0.03, 0., 0., 0.], 1.);
+            assert!(!t.returned_sample([-0.003, 0., 0., 0.], 1.01, 0.01));
+            assert!(t.returned_sample([-0.08, 0., 0., 0.], 1.03, 0.02));
+            assert!(swipe::Turn::begin([0.05, 0., 0., 0.], 1.).returned_sample([-0.70, 0., 0., 0.], 1.04, 0.04));
+        }
+
+        #[test]
+        fn contact_speed_follows_station_and_segment_time() {
+            let base = [0., 0., 0., 1.];
+            let path = swipe::Arc::new(base, [0., 0., 0.92, 1.], base, [0.92, 0., 0., 1.], true);
+            let (_, a) = path.at(0);
+            let (_, b) = path.at(1);
+            let tip = path.speed(&a, &b, 0.06);
+            assert!((tip - 24.09).abs() < 0.1);
+            assert!((path.speed(&lerp(&base, &a, 0.25), &lerp(&base, &b, 0.25), 0.06) - tip * 0.25).abs() < 0.01);
+            assert_eq!(path.speed(&a, &b, 0.), 0.);
+        }
+        #[test]
+        fn unrestricted_katana_motion_preserves_separate_lodged_cut_rules() {
+            for degrees in [0f32, 25., 45., 60., 75., 85., 90., 125., 180., 220., 270.] {
                 let m = degrees.to_radians();
+                // No edge, forward or roll component in the katana movement predicate.
+                assert!(swipe::moving(
+                    swipe::driven(0.08, 0., f64::from((m.cos() * 0.08).hypot(m.sin() * 0.08))),
+                    0.012
+                ));
                 let input = geo::ContactInput {
                     blade_start: [0., 0., 0.],
                     blade_end: [0., 0., 0.91],
@@ -343,9 +471,12 @@ mod mechanics {
                 };
                 let metrics = geo::evaluate_capsule(&input, &[0., 0., 0.48], &[0., 1., 0.], 0.10, 0.15);
                 assert!(metrics.valid);
-                assert_eq!(metrics.edge_alignment >= swipe::edge_min(true), degrees <= 75.);
-                assert_eq!(swipe::aligned(m.cos(), 1., swipe::EDGE), degrees <= 75.);
-                assert_eq!(swipe::short_motion(0., m.cos() as f64, 1., true), degrees <= 75.);
+                assert_eq!(metrics.edge_alignment >= swipe::edge_min(true), m.cos() >= swipe::EDGE);
+                assert_eq!(swipe::aligned(m.cos(), 1., swipe::EDGE), m.cos() >= swipe::EDGE);
+                assert_eq!(
+                    swipe::short_motion(0., m.cos() as f64, 1., true),
+                    m.cos() >= swipe::EDGE || m.cos() <= -0.65
+                );
             }
             assert_eq!(swipe::edge_min(false), 0.96);
         }
