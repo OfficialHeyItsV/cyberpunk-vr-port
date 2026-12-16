@@ -1,0 +1,308 @@
+{
+  "63": {
+    "name": "Donaghy's",
+    "parts": [
+      "glass",
+      "label",
+      "coil"
+    ]
+  },
+  "67": {
+    "name": "Champaradise",
+    "parts": [
+      "glass",
+      "label"
+    ]
+  },
+  "68": {
+    "name": "La Perle des Alpes",
+    "parts": [
+      "glass",
+      "label"
+    ]
+  },
+  "69": {
+    "name": "Sain Ruisseau",
+    "parts": [
+      "label"
+    ]
+  },
+  "72": {
+    "name": "ChroManticore Lime",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "73": {
+    "name": "VITA-MINE",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "74": {
+    "name": "ChroManticore Carnival",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "103": {
+    "name": "Abydos Classic",
+    "parts": [
+      "glass",
+      "label",
+      "gold",
+      "trim"
+    ]
+  },
+  "104": {
+    "name": "Abydos King Size",
+    "parts": [
+      "glass",
+      "label",
+      "gold",
+      "trim"
+    ]
+  },
+  "105": {
+    "name": "Broseph Ale",
+    "parts": [
+      "glass"
+    ]
+  },
+  "106": {
+    "name": "Broseph Lager",
+    "parts": [
+      "glass"
+    ]
+  },
+  "107": {
+    "name": "21st Stout",
+    "parts": [
+      "glass",
+      "label"
+    ]
+  },
+  "112": {
+    "name": "Matapang Coffee",
+    "parts": [
+      "label"
+    ]
+  },
+  "113": {
+    "name": "NiCola",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "114": {
+    "name": "Coffee",
+    "parts": [
+      "label"
+    ]
+  },
+  "117": {
+    "name": "Matapang Decaf",
+    "parts": [
+      "label"
+    ]
+  },
+  "119": {
+    "name": "Spunky Monkey",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "120": {
+    "name": "Spunky Monkey Mint",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "121": {
+    "name": "Cirrus Cola Classic",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "122": {
+    "name": "Cirrus Cola Corn and Lemon",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "123": {
+    "name": "Cirrus Cola Blood Breeze",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "124": {
+    "name": "NiCola Blue",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "158": {
+    "name": "NiCola Fire",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "161": {
+    "name": "Tiancha Pomegranate",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "162": {
+    "name": "Tiancha",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "164": {
+    "name": "NiCola Sakura",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "165": {
+    "name": "Real Water (Still)",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "166": {
+    "name": "Real Water (Sparkling)",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "167": {
+    "name": "Naranjita Classic",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "168": {
+    "name": "Naranjita Zero",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "169": {
+    "name": "ChroManticore",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "170": {
+    "name": "Tiancha Kumquat",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "171": {
+    "name": "Tiancha Pomelo",
+    "parts": [
+      "alloy",
+      "label",
+      "seal",
+      "tab"
+    ]
+  },
+  "207": {
+    "name": "Calavera Feliz",
+    "parts": [
+      "glass",
+      "label"
+    ]
+  },
+  "208": {
+    "name": "The David Martinez",
+    "parts": [
+      "glass",
+      "inner"
+    ]
+  },
+  "214": {
+    "name": "Johnny Silverhand",
+    "parts": [
+      "glass",
+      "inner"
+    ]
+  },
+  "215": {
+    "name": "Jackie Welles",
+    "parts": [
+      "glass",
+      "inner"
+    ]
+  },
+  "216": {
+    "name": "Chateau Delen 2012",
+    "parts": [
+      "glass"
+    ]
+  }
+}
