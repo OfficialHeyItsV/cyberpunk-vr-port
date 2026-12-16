@@ -2,9 +2,9 @@
 
 **[Download the r138 mod-manager ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r138/CyberpunkVR-2.50-r138-MO2.zip)** · [Install instructions and required mods](edition/INSTALL.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-The public ZIP uses the 0.2.8.5 port and reads its drink textures from Classic Drinks 1.3 and Improved Bottles and Tableware 0.2. Keep those mods enabled.
+The r138 ZIP uses the 0.2.8.5 port and reads its drink textures from Classic Drinks 1.3 and Improved Bottles and Tableware 0.2. Keep those mods enabled.
 
-[**r143 development build for game 2.50**](edition/CONTACT-143.md) updates katana contact and body reactions. It keeps [r142 laser tracking](edition/SWIPES-142.md). It includes [r141 physics compatibility](edition/FALLS-141.md), the [r140 interaction fixes](edition/INTERACTION-140.md) and [r139 backports](edition/BACKPORT-030.md). The published download remains r138 pending headset testing.
+[**r144 development build for game 2.50**](edition/BEVERAGES-144.md) includes independent VR drink models and prints. Neither drink mod is required on this branch. [r143](edition/CONTACT-143.md) updates katana contact and body reactions. It keeps [r142 laser tracking](edition/SWIPES-142.md). It includes [r141 physics compatibility](edition/FALLS-141.md), the [r140 interaction fixes](edition/INTERACTION-140.md) and [r139 backports](edition/BACKPORT-030.md). The published download remains r138 pending headset testing.
 
 **r138** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
 
