@@ -60,15 +60,118 @@ impl Turn {
     /// Integrate signed travel back from the turning point. A stationary
     /// controller, a continuing pass or small tracking noise cannot rearm.
     pub(super) fn returned(&mut self, delta: [f32; 4], now: f64) -> bool {
+        self.returned_sample(delta, now, 0.0)
+    }
+
+    pub(super) fn returned_sample(&mut self, delta: [f32; 4], now: f64, seconds: f64) -> bool {
         let [x, y, z, _] = delta;
         let [a, b, c] = self.direction;
         let d = x * a + y * b + z * c;
         let norm2 = x * x + y * y + z * z;
-        if !norm2.is_finite() || norm2 > 0.45 * 0.45 || now < self.since {
+        // A validated XR interval can cover more than 45 cm at the outer station.
+        let timed = (0.004..=0.100).contains(&seconds);
+        let limit = if timed { (seconds as f32 * 36.).clamp(0.45, 1.85) } else { 0.45 };
+        if !norm2.is_finite() || norm2 > limit * limit || now < self.since {
             *self = Self::default();
             return false;
         }
         self.back = (self.back - d).max(0.0);
-        now - self.since >= RETURN_SECONDS && self.back >= 0.045 && d < -0.001 && d * d >= 0.04 * norm2
+        let interval = if timed && self.back >= 0.065 { 0.024 } else { RETURN_SECONDS };
+        now - self.since >= interval && self.back >= 0.045 && d < -0.001 && d * d >= 0.04 * norm2
+    }
+}
+
+use super::{add, dist, dot, lerp, mul, norm, sub, V4};
+
+/// Only a new tracking sample advances katana collision history. The clock is
+/// XR time, independent of simulation speed and presentation cadence.
+pub(in crate::mechanics) fn duplicate(katana: bool, previous: f32, current: f32) -> bool {
+    katana && previous == current
+}
+
+/// The controller must move too. Like Mantis, allow rotation and translation,
+/// capped by the motion of the solved blade relative to the player.
+pub(in crate::mechanics) fn driven(grip: f64, radians: f64, solved: f64) -> f64 {
+    if !grip.is_finite() || !radians.is_finite() || !solved.is_finite() {
+        return 0.;
+    }
+    grip.max(radians * 0.65).min(solved).max(0.)
+}
+
+pub(in crate::mechanics) fn moving(distance: f64, seconds: f64) -> bool {
+    (0.004..=0.100).contains(&seconds) && distance >= 0.003 && distance.is_finite()
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::mechanics) struct Motion {
+    pub hand: V4,
+    pub turn: V4,
+    pub seconds: f64,
+}
+impl From<V4> for Motion {
+    fn from(hand: V4) -> Self {
+        Self {
+            hand,
+            turn: hand,
+            seconds: 0.,
+        }
+    }
+}
+
+/// Interpolate the *axis*, not the tip chord. Pure translation still has one
+/// continuous sweep. A 15-degree step loses under 8 mm at common katana reach.
+/// Exact opposite directions have no unique rotation plane.
+pub(super) struct Arc {
+    pub count: u32,
+    old: (V4, V4),
+    new: (V4, V4),
+    angle: f32,
+}
+impl Arc {
+    pub(super) fn new(a: V4, b: V4, c: V4, d: V4, enabled: bool) -> Self {
+        let angle = if enabled {
+            dot(&norm(&sub(&b, &a)), &norm(&sub(&d, &c))).clamp(-1., 1.).acos()
+        } else {
+            0.
+        };
+        let count = if angle.is_finite() && angle < std::f32::consts::PI - 0.001 {
+            (angle / (std::f32::consts::PI / 12.)).ceil().clamp(1., 12.) as u32
+        } else {
+            1
+        };
+        Self {
+            count,
+            old: (a, b),
+            new: (c, d),
+            angle,
+        }
+    }
+
+    pub(super) fn at(&self, i: u32) -> (V4, V4) {
+        if i == 0 {
+            return self.old;
+        }
+        if i >= self.count {
+            return self.new;
+        }
+        let (a, b) = self.old;
+        let (c, d) = self.new;
+        let t = i as f32 / self.count as f32;
+        let base = lerp(&a, &c, t);
+        let length = dist(&a, &b) * (1. - t) + dist(&c, &d) * t;
+        let axis = norm(&add(
+            &mul(&norm(&sub(&b, &a)), ((1. - t) * self.angle).sin()),
+            &mul(&norm(&sub(&d, &c)), (t * self.angle).sin()),
+        ));
+        (base, add(&base, &mul(&axis, length)))
+    }
+
+    pub(super) fn speed(&self, from: &V4, to: &V4, seconds: f64) -> f64 {
+        let rate = f64::from(dist(from, to)) * f64::from(self.count) / seconds;
+        if (0.004..=0.100).contains(&seconds) && rate.is_finite() {
+            rate.min(30.)
+        } else {
+            0.
+        }
     }
 }

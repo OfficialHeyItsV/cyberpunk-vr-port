@@ -1,6 +1,6 @@
 # Install the r138 Beta Patch
 
-The published ZIP and the tagged source below are r138. For the newer 2.50 test build see [r142 build and rollback instructions](SWIPES-142.md).
+The published ZIP and the tagged source below are r138. For the newer 2.50 test build see [r143 build and rollback instructions](CONTACT-143.md).
 
 This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires [Cyberpunk VR Port 0.2.8.5](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5). Keep the matching loader. Game 2.51 and newer port binaries use a different build.
 

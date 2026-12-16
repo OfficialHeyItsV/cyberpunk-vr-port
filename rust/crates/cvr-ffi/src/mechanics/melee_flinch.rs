@@ -45,7 +45,8 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
 const LINES: u32 = 40;
 
 fn now() -> f64 {
-    super::melee::sim_time()
+    // This is an additive tracked gesture. Leave the NPC simulation clock alone.
+    super::gesture_time::now()
 }
 fn conj(q: &Q) -> Q {
     [-q[0], -q[1], -q[2], q[3]]
@@ -136,7 +137,10 @@ pub(super) fn struck(npc: &Handle, side: i32, zone: f64, point: V3, motion: V3, 
         }
         return;
     }
-    let at = now();
+    // Start the displacement this tick, including rapid successive hits.
+    let at = now() - 0.010;
+    let k = mf::flinch_curve(0.010) as f32;
+    let _ = strike(npc, used, part as i32, &[base[0] + k * along[0], base[1] + k * along[1], base[2] + k * along[2], 1.0], false);
     let (first, line) = with(|s| {
         // a push of the other slot on the same person ends with this one (one push a person)
         let other = 1 - used as usize;
@@ -186,7 +190,7 @@ pub(super) fn tick() {
     for side in 0..2 {
         let Some((npc, s, part, base, along, at)) = with(|st| st.pushes[side].as_ref().map(|p| (p.npc.clone(), p.side, p.part, p.base, p.along, p.at))) else { continue };
         let age = t - at;
-        let over = !(age >= 0.0 && age < mf::FLINCH_SECS) || !mf::flinch_on();
+        let over = !(age >= 0.0 && age < mf::FLINCH_SECS) || !mf::flinch_on() || !super::melee_force::can_flinch(&npc);
         let answer = if over {
             strike(&npc, s, part, &[0.0; 4], false);
             -1.0

@@ -630,6 +630,12 @@ fn grip_travel(a: &OSample, b: &OSample, lever: f64) -> f64 {
     travel
 }
 /// solvedMotion: the solved item's larger end motion relative to the player.
+fn stroke_distance(a: &OSample, b: &OSample, lever: f64, katana: bool) -> f64 {
+    let grip = grip_travel(a,b,lever);
+    if !katana { return grip; }
+    super::blade::swipe::driven(grip, angle(a.rotation, b.rotation), len(solved_motion(a,b)))
+}
+
 fn solved_motion(a: &OSample, b: &OSample) -> V3 {
     let grip = sub(a.relative_grip, b.relative_grip);
     let tip = sub(a.relative_tip, b.relative_tip);
@@ -663,16 +669,18 @@ fn tracked_world_motion(a: &OSample, b: &OSample) -> V4 {
     let (bx, by) = (f64::from(basis[0]), f64::from(basis[1]));
     [(bx * d[0] + by * d[2]) as f32, (by * d[0] - bx * d[2]) as f32, d[1] as f32, 0.0]
 }
-/// sweep: the latest solved interval swept (VRMeleeSweepHit) -- probed in a stroke, or a short contact stroke of a
-/// blade; the stroke begun on its first contact. MEL-12 (r76): a short stroke's speed is the solved item's motion no
-/// faster than `hand`, the grip's own physical speed (ordinary_update's stroke speed): a turn of the wrist swings a
-/// katana's tip past the strike speed with the hand all but still, and it struck.
+/// Probe a live episode or a short tracked interval. A katana can be
+/// driven by wrist rotation regardless of how the model is rolled.
 #[allow(clippy::too_many_arguments)]
 fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample, forward: V3, reach: f64, active: bool, allow_short: bool, motion: V4, dt: f64, hand: f64) {
     let old = std::mem::replace(&mut o.geometry, sample.clone());
     let travel = len(solved_motion(sample, &old));
-    let edge = m::<V4>(weapon, "GetWorldForward", &[]).ok().map(v3);
-    let short = allow_short && super::blade::kind(weapon) > 0 && {
+    let katana = super::blade::katana(weapon);
+    let driven = stroke_distance(sample, &old, (reach * 0.5).max(0.10), katana);
+    let short = if katana {
+        allow_short && super::blade::swipe::moving(driven, dt)
+    } else if allow_short && super::blade::kind(weapon) > 0 {
+        let edge = m::<V4>(weapon, "GetWorldForward", &[]).ok().map(v3);
         let sword = super::blade::sword(weapon);
         // A return may already be back at the oldest sample in the history.
         // Test the recent path rather than the net offset of the entire pair.
@@ -682,11 +690,17 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
         } else {
             o.history.first().is_some_and(|p| contact_motion(sample, p, forward, edge, reach, false))
         }
-    };
-    let probe = travel > 0.001 && (active || short);
+    } else { false };
+    let probe = travel > 0.001 && (active || short) && (!katana || driven > 0.001);
     let strong = probe && ((active && o.strong) || (!active && (weapon_trigger() || super::melee::post_leap_strong(player))));
     let speed = if active { o.peak } else { cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand, cvr_settings::melee_force::arm_strike_on()) };
-    let hit = super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, motion, !(active && o.began_on_hit), strong, speed);
+    let tracked = if katana {
+        // The turn uses player-relative motion. Keep the separate hand delta for thrust intent.
+        let solved = solved_motion(sample, &old);
+        let turn = if travel > 1e-6 { v4w(scaled(solved, driven / travel), 0.0) } else { [0.;4] };
+        super::blade::swipe::Motion { hand: motion, turn, seconds: dt }
+    } else { motion.into() };
+    let hit = super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, tracked, !(active && o.began_on_hit), strong, speed);
     if trace() && (probe || hit != 0) {
         log!(
             "[melee-trace] sweep: travel {travel:.3} m, active {active}, short {short}, probe {probe}, strong {strong}, speed {speed:.2} -> {hit}\n"
@@ -748,6 +762,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     let tracking = Some(input[2]);
     let mut previous = s.ordinary.as_ref().map(|o| o.sample.clone());
     let leap_move = super::melee::is_leap_movement(player);
+    let katana = super::blade::katana(weapon);
     let repeated = previous.as_ref().is_some_and(|p| p.epoch == sample.epoch);
     let mut span = previous.as_ref().map(|p| age(sample.stamp, p.stamp)).unwrap_or(0.0);
     if repeated {
@@ -765,6 +780,9 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             } else {
                 s.ordinary = None;
             }
+            return Ok(tracking);
+        }
+        if super::blade::swipe::duplicate(katana, o.sample.epoch, sample.epoch) {
             return Ok(tracking);
         }
         if o.repeat_age > 0.06 {
@@ -853,23 +871,23 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     while o.history.len() > 1 && clock - o.history[0].time > 0.18 {
         o.history.remove(0);
     }
-    // the stroke's speed is the grip's physical movement (grip_travel); the blade's solved motion only the direction
+    // For katanas use the Mantis rotation contribution, bounded by the solved pose.
     let (mut speed, mut velocity) = (0.0f64, [0.0; 3]);
     let second_last = o.history.len().checked_sub(2).map(|i| o.history[i].id);
     let extra = if repeated { o.repeat_age } else { 0.0 };
     let lever = (reach * 0.5).max(0.10);
     let sword = super::blade::sword(weapon);
-    let min_travel = if sword { super::blade::swipe::HAND_SAMPLE } else { 0.05 };
+    let min_travel = if katana { 0.003 } else if sword { super::blade::swipe::HAND_SAMPLE } else { 0.05 };
     for old in &o.history {
         let seconds = clock - old.time;
         if seconds >= 0.004 && (seconds <= 0.05 || Some(old.id) == second_last) {
-            let travel = grip_travel(&sample, old, lever);
+            let travel = stroke_distance(&sample, old, lever, katana);
             let value = travel / (seconds + extra);
             // a one-sample twitch rejected by its excursion, a short real stroke not averaged over standing still
             if travel >= min_travel && value > speed {
                 speed = value;
                 velocity = sub(v3(sample.control), v3(old.control));
-                if sample.line.is_some() && len(velocity) < 0.005 {
+                if katana || (sample.line.is_some() && len(velocity) < 0.005) {
                     velocity = solved_motion(&sample, old);
                 }
             }
@@ -879,10 +897,10 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     // Use the current hand direction for swords and during time dilation.
     let slowed = super::melee_slow::slowed().is_some();
     if (sword || slowed) && !repeated && span >= 0.004 {
-        let travel = grip_travel(&sample, &previous, lever);
+        let travel = stroke_distance(&sample, &previous, lever, katana);
         if travel >= min_travel && travel / span >= SWING_SPEED {
             velocity = sub(v3(sample.control), v3(previous.control));
-            if sample.line.is_some() && len(velocity) < 0.005 {
+            if katana || (sample.line.is_some() && len(velocity) < 0.005) {
                 velocity = solved_motion(&sample, &previous);
             }
             speed = speed.max(travel / span);
@@ -1222,6 +1240,8 @@ fn combat_frame(s: &mut State, dt: f64) -> R<()> {
         let origin = v3(m::<V4>(&pl, "GetWorldPosition", &[])?);
         // MEL-02 (r71): the weapon's boxes may meet people; while one holds it the strike sweeps where the hand is
         let (strike_pos, strike_fwd) = super::melee_collide::frame(&wpn, pos, fwd);
+        // Still update the contact proxy, but sample the katana at its rendered pose.
+        let (strike_pos, strike_fwd) = if super::blade::katana(&wpn) { (pos, fwd) } else { (strike_pos, strike_fwd) };
         let tracking = ordinary_update(s, dt, &pl, &wpn, strike_pos, strike_fwd, origin)?;
         blade_frame = true;
         super::blade::pose_update(dt, &pl, &wpn, pos, fwd, tracking);

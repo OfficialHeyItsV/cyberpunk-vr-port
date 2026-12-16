@@ -325,7 +325,7 @@ pub(super) fn note_attack(att: &Handle, weapon: &Handle, side: i32, target_id: u
         } else {
             (d3(i.b), sub(d3(i.end_b), d3(i.previous_b)))
         };
-        point = at;
+        point = if i.contact_point[3] > 0.5 { d3(i.contact_point) } else { at };
         if len(travel) > 1e-4 {
             motion = travel;
         }
@@ -539,7 +539,8 @@ pub(super) fn reaction(call: &mut Call, hrc: &Handle, hit: &Handle, npc: &Handle
         note_turn(hrc, npc, &attack, &seen, struck_zone);
     }
     // MEL-03 (r71): the part the stroke struck pushed along it
-    if mf::flinch_on() {
+    // Swept blade hits push once on the confirmed damage path instead.
+    if mf::flinch_on() && !super::blade::attack_has_impact(&attack) {
         super::melee_flinch::struck(npc, seen.side, struck_zone, seen.point, seen.motion, force);
     }
     if !mf::reaction_on() {
@@ -1166,4 +1167,24 @@ pub(super) fn tick() {
             log_push(&body, p.impulse, p.why);
         }
     }
+}
+
+/// Release the additive displacement as soon as the NPC goes down.
+pub(super) fn can_flinch(npc: &Handle) -> bool {
+    !npc.is_null() && b(npc, "IsAttached") && b(npc, "IsActive") && !b(npc, "IsDead")
+        && !b(npc, "IsAboutToBeDefeated") && !b(npc, "IsIncapacitated") && !b(npc, "IsRagdolling")
+}
+
+/// Use the actual hit shape and velocity at that station. A tip peak can be
+/// much faster than the part of a rotating object which made contact.
+pub(super) fn confirmed_blade(npc: &Handle, attack: &Handle, target: u64, zone: f64, enter: [f32; 4], i: &super::blade::Impact) {
+    if !mf::flinch_on() || !can_flinch(npc) { return; }
+    let Some(note) = seen(attack, target) else { return };
+    let point = if enter[..3].iter().all(|x| x.is_finite()) && super::blade::dist(&enter, &i.contact_point) < 0.35 {
+        d3(enter)
+    } else { note.point };
+    let (force, motion) = if i.contact_speed > 0.0 {
+        (mf::force(i.contact_speed, note.weight, note.two), norm(sub(d3(i.sweep_to), d3(i.sweep_from))))
+    } else { (note.force(), note.motion) };
+    super::melee_flinch::struck(npc, note.side, zone, point, motion, force);
 }

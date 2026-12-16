@@ -442,6 +442,12 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
         return false;
     }
     impact_rc.borrow_mut().published = true;
+    // One accepted health change, even for an asynchronous copy or a high-speed
+    // hit for which the engine bypassed GetReactionType. Never push a held cut.
+    if parent == 0 {
+        super::super::melee_force::confirmed_blade(&npc, &ticket.attack, ticket.target,
+            zone_of(&shape.data()), shape.enter(), &impact_rc.borrow());
+    }
     // Count a late hit for feedback, but do not overwrite the newer
     // contact's attachment or start a hold at a position already vacated.
     if parent == 0 && sword(&w) && impact_rc.borrow().entry.as_ref().is_some_and(|entry| {

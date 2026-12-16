@@ -707,7 +707,7 @@ pub(super) fn ordinary_contact(pl: &Handle, weapon: &Handle, target: &Handle, co
 }
 /// PlayerPuppet.VRMeleeSweepHit: a blade's sweep (VRBladeSweep); another weapon's segment as the arm's contacts.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn sweep_hit(pl: &Handle, weapon: &Handle, start: [f32; 4], end: [f32; 4], prev_start: [f32; 4], prev_end: [f32; 4], radius: f64, passive: bool, tracked: [f32; 4], begin_on_contact: bool, strong: bool, speed: f64) -> i32 {
+pub(super) fn sweep_hit(pl: &Handle, weapon: &Handle, start: [f32; 4], end: [f32; 4], prev_start: [f32; 4], prev_end: [f32; 4], radius: f64, passive: bool, tracked: impl Into<super::blade::swipe::Motion>, begin_on_contact: bool, strong: bool, speed: f64) -> i32 {
     if weapon.is_null() || holster_intent(pl) {
         return 0;
     }
@@ -740,7 +740,7 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
         let (old_a, old_b, a, b) = (p4(previous[i]), p4(previous[i + 1]), p4(points[i]), p4(points[i + 1]));
         let moving = super::blade::dist(&old_a, &a) > 0.001 || super::blade::dist(&old_b, &b) > 0.001;
         let mut trace = super::blade::Trace::zeroed();
-        if super::blade::swept_trace(&sq, &old_a, &old_b, &a, &b, passive || !moving, &mut trace).is_none() {
+        if super::blade::swept_trace(&sq, &old_a, &old_b, &a, &b, passive || !moving, false, &mut trace).is_none() {
             continue;
         }
         let npc = trace.entity();
