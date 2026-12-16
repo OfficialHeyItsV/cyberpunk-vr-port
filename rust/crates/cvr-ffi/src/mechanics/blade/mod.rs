@@ -22,6 +22,7 @@ mod hooks;
 mod mark;
 mod pose;
 mod rpg;
+pub(super) mod swipe;
 
 pub(super) use hooks::HOOKS;
 pub(super) use pose::{reset as pose_reset, update as pose_update};
@@ -231,6 +232,7 @@ pub(super) struct Entry {
     pub expired: bool,
     pub ended_clear: bool,
     pub prior_serial: u32,
+    turn: swipe::Turn,
 }
 /// VrBladeImpact (with vrport_blade_rpg's fields): one native effect's contact.
 #[derive(Default)]
@@ -365,6 +367,7 @@ pub(super) struct Receipt {
     pub mesh_end: V4,
     pub zone: f64,
     pub time: f64,
+    gesture_at: f64,
     pub follow: bool,
     pub puncture: bool,
     pub stealth: bool,
@@ -406,6 +409,8 @@ pub(super) struct Weapon {
     probe_attempts: i32,
     retry_at: f64,
     family: i32,
+    sword: bool,
+    katana: bool,
     touch: WeakHandle,
     last_probe: Option<Sh<Impact>>,
     attempt: Option<Sh<Impact>>,
@@ -732,7 +737,10 @@ pub(super) fn kind(w: &Handle) -> i32 {
     } else {
         -1
     };
-    state.borrow_mut().family = family;
+    let mut s = state.borrow_mut();
+    s.family = family;
+    s.sword = family == 2 && !is("Wea_Axe");
+    s.katana = is("Wea_Katana");
     family
 }
 /// WeaponObject.VRBladeLocalEnd: the authored Impact marker in the item's frame (retried for the first seconds of a
@@ -771,14 +779,20 @@ pub(super) fn local_end(w: &Handle) -> V4 {
     }
     let family = kind(w);
     let mut s = state.borrow_mut();
-    match found {
+    match found.filter(|p| !s.katana || p[2] >= 0.50) {
         Some(p) => {
             s.end = p;
             s.measured = true;
         }
+        None if s.katana => s.end = swipe::KATANA_TIP,
         None => s.end = [0.0, 0.0, if family == 1 { 0.16 } else { 0.35 }, 0.0],
     }
     s.end
+}
+
+pub(super) fn sword(w: &Handle) -> bool {
+    let _g = lock();
+    kind(w) == 2 && weapon(w).borrow().sword
 }
 /// WeaponObject.VRBladeNoDismember: a knife, an unmarked asset or a blade under 45 cm never takes a part off.
 pub(super) fn no_dismember(w: &Handle) -> bool {
@@ -925,7 +939,12 @@ pub(super) fn can_claim_entry(w: &Handle, impact: &Impact, pl: &Handle) -> bool 
         return true;
     }
     let e = entry.borrow();
-    if !e.ended_clear || current_entry.borrow().claimed || e.prior_serial != confirmed_serial(w) || pl.is_null() || !allowed(pl, w) {
+    // Two distinct sword passes can complete out of order, especially
+    // under time dilation. Their entries still permit exactly one claim each.
+    if !e.ended_clear || e.claimed || e.expired || pl.is_null() || !allowed(pl, w) {
+        return false;
+    }
+    if !sword(w) && (current_entry.borrow().claimed || e.prior_serial != confirmed_serial(w)) {
         return false;
     }
     let age = super::gesture_time::now() - impact.created;
@@ -950,7 +969,9 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     let mut last = state.borrow().touch.lock();
     let mut previous = state.borrow().attempt.clone();
     let now = super::gesture_time::now();
-    let cur_start = lerp(a, b_, 0.10);
+    let sword = sword(w);
+    let start_fraction = swipe::blade_start(sword, dist(a, b_));
+    let cur_start = lerp(a, b_, start_fraction);
     if !passive {
         state.borrow_mut().sweep_sample = ZERO;
     }
@@ -967,8 +988,32 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
         }
     }
     let prev_entry = previous.as_ref().and_then(|p| p.borrow().entry.clone());
+    // A sword may reverse while the previous contact still overlaps.
+    // Only the tracked hand can rearm it, never enemy or camera movement.
+    let mut turning = false;
+    let mut exiting = 0;
+    if sword && !last.is_null() {
+        if let Some(e) = &prev_entry {
+            let reversed = e.borrow_mut().turn.returned(tracked, now);
+            turning = reversed && !passive && super::melee_force::fast_enough(speed)
+                && previous.as_ref().is_some_and(|p| !p.borrow().thrust);
+            let comp = hit_representation(&last);
+            let present = bn::swept_contact(comp.instance.cast(), &[p3(&cur_start), p3(b_), p3(&cur_start), p3(b_)], None);
+            if present[3] < 0.5 {
+                e.borrow_mut().ended_clear = true;
+                state.borrow_mut().touch = WeakHandle::null();
+                if !turning {
+                    exiting = eid(&last);
+                    last = Handle::null();
+                }
+            } else if !turning && e.borrow().claimed {
+                why("same sword pass");
+                return 0;
+            }
+        }
+    }
     if let (Some(p), Some(e)) = (&previous, &prev_entry) {
-        if !e.borrow().claimed {
+        if !e.borrow().claimed && !turning {
             // a delayed effect must not eat the frames between; the probes of one crossing share one claim
             last = Handle::null();
             let created = p.borrow().created;
@@ -981,7 +1026,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             }
         }
     }
-    if !last.is_null() {
+    if !sword && !last.is_null() {
         // a reversal is not a new impact while the blade stays at the same moving contact
         let comp = hit_representation(&last);
         let present = bn::swept_contact(comp.instance.cast(), &[p3(a), p3(b_), p3(a), p3(b_)], None);
@@ -1005,11 +1050,20 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
         why("no motion");
         return 0;
     }
-    let prev_start = lerp(old_a, old_b, 0.10);
+    let prev_start = lerp(old_a, old_b, start_fraction);
     let sq = queries();
     let mut trace = Trace::zeroed();
-    if let Some(t) = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, &mut trace) {
-        let npc = trace.entity();
+    let crossing = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, &mut trace);
+    // A ray starting inside a shape can report no entry. Only reuse a
+    // known contact on a real reversal, and require a fresh native sweep
+    // against its current shapes below. Never bypass an intervening hit.
+    if crossing.is_some() || (turning && !last.is_null()) {
+        let t = crossing.unwrap_or(0.0);
+        let npc = if crossing.is_some() { trace.entity() } else { last.clone() };
+        if exiting != 0 && eid(&npc) == exiting {
+            why("same pass leaving the previous shape");
+            return 0;
+        }
         // MEL-16 (r77): a downed person (defeated, unconscious, incapacitated, not dead) is struck as well
         let active = r::is_a(&npc, "NPCPuppet") && self::b(&npc, "IsActive") && !sb("ScriptedPuppet", "IsDefeated", &[A::H(&npc)]);
         let down = if active { None } else { super::melee_force::downed(&npc) };
@@ -1024,7 +1078,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             why(&format!("the trace hit a person at {t:.2}"));
             state.borrow_mut().sweep_sample = [t, 0.0, 0.0, 1.0];
             let comp = hit_representation(&npc);
-            let overlap = bn::swept_contact(comp.instance.cast(), &[p3(&prev_start), p3(old_b), p3(&cur_start), p3(b_)], Some(&p3(a)));
+            let overlap = bn::swept_contact(comp.instance.cast(), &[p3(&prev_start), p3(old_b), p3(&cur_start), p3(b_)], Some(&p3(if sword { &cur_start } else { a })));
             if overlap[3] < 0.5 {
                 why(&format!("the trace hit the person but no hit shape crossed ({overlap:?})"));
                 if dead {
@@ -1036,7 +1090,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             let p = lerp(&prev_start, &cur_start, overlap[0]);
             let q = lerp(old_b, b_, overlap[0]);
             let point = lerp(&p, &q, overlap[1]);
-            let separated = prev_entry.as_ref().is_some_and(|e| e.borrow().ended_clear);
+            let separated = turning || prev_entry.as_ref().is_some_and(|e| e.borrow().ended_clear);
             // the newest probe may lose to a sibling: only their shared entry can reserve this crossing or retry it
             let pending = prev_entry.as_ref().is_some_and(|e| {
                 let e = e.borrow();
@@ -1049,6 +1103,10 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 return 0;
             }
             // MEL-05 (r72): a touch slower than the strike speed only touches
+            if turning {
+                begin_on_contact = true;
+                why("sword return confirmed");
+            }
             if begin_on_contact && !retry && !super::melee_force::fast_enough(speed) {
                 why("a touch under the strike speed (MEL-05)");
                 return 0;
@@ -1059,12 +1117,24 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             }
             begin_on_contact = false;
             let _ = begin_on_contact;
-            let mut direction = mul(&trace.normal(), -1.0);
+            let mut direction = if crossing.is_some() { mul(&trace.normal(), -1.0) } else { norm(&tracked) };
             direction[3] = 0.0;
             if len(&direction) < 0.50 {
                 direction = norm(&sub(&q, &p));
             }
-            let entry = if retry { prev_entry.clone().unwrap_or_else(|| sh(Entry::default())) } else { sh(Entry { prior_serial: confirmed_serial(w), ..Entry::default() }) };
+            let entry = if retry {
+                prev_entry.clone().unwrap_or_else(|| sh(Entry::default()))
+            } else {
+                // On a repeated XR sample the solved model can still move.
+                // Seed the initial direction from that contact point. Only
+                // tracked hand movement can subsequently confirm a reversal.
+                let initial = if len(&tracked) > 0.001 {
+                    tracked
+                } else {
+                    sub(&lerp(&cur_start, b_, overlap[1]), &lerp(&prev_start, old_b, overlap[1]))
+                };
+                sh(Entry { prior_serial: confirmed_serial(w), turn: swipe::Turn::begin(initial, now), ..Entry::default() })
+            };
             let axis = norm(&sub(&q, &p));
             let tip_motion = with_w(sub(b_, old_b), 0.0);
             let hand_motion = with_w(sub(a, old_a), 0.0);
@@ -1102,6 +1172,8 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 impact.rear_at_start = rpg::behind(pl, &npc);
             }
             let ended_clear = overlap[3] > 1.5;
+            let replaced = prev_entry.as_ref().filter(|_| turning);
+            let old_clear = replaced.map(|e| std::mem::replace(&mut e.borrow_mut().ended_clear, true));
             entry.borrow_mut().ended_clear = ended_clear;
             let impact = sh(impact);
             let prior_touch = state.borrow().touch.clone();
@@ -1122,6 +1194,9 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 s.last_probe = Some(impact);
                 s.sweep_sample = [overlap[0], overlap[1], overlap[2], 3.0];
                 return 1;
+            }
+            if let (Some(e), Some(clear)) = (replaced, old_clear) {
+                e.borrow_mut().ended_clear = clear;
             }
             impact.borrow_mut().cancelled = true;
             why("the ordinary contact was not made");

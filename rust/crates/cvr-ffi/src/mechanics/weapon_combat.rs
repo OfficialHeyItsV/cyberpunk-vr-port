@@ -640,7 +640,7 @@ fn solved_motion(a: &OSample, b: &OSample) -> V3 {
     }
 }
 /// contactMotion: a short stroke along the blade or across its edge, the controller moving too.
-fn contact_motion(a: &OSample, b: &OSample, axis: V3, edge: Option<V3>, reach: f64) -> bool {
+fn contact_motion(a: &OSample, b: &OSample, axis: V3, edge: Option<V3>, reach: f64, sword: bool) -> bool {
     if controller_travel(a, b, reach) < 0.022 {
         return false;
     }
@@ -651,7 +651,7 @@ fn contact_motion(a: &OSample, b: &OSample, axis: V3, edge: Option<V3>, reach: f
     }
     let along = dot(d, axis);
     let across = edge.map_or(0.0, |e| dot(d, e) - along * dot(e, axis));
-    along.max(across.abs()) >= 0.65 * magnitude
+    super::blade::swipe::short_motion(along, across, magnitude, sword)
 }
 /// trackedWorldMotion: the XR grip's motion in the world by the tracking basis.
 fn tracked_world_motion(a: &OSample, b: &OSample) -> V4 {
@@ -672,7 +672,17 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
     let old = std::mem::replace(&mut o.geometry, sample.clone());
     let travel = len(solved_motion(sample, &old));
     let edge = m::<V4>(weapon, "GetWorldForward", &[]).ok().map(v3);
-    let short = allow_short && super::blade::kind(weapon) > 0 && o.history.first().is_some_and(|first| contact_motion(sample, first, forward, edge, reach));
+    let short = allow_short && super::blade::kind(weapon) > 0 && {
+        let sword = super::blade::sword(weapon);
+        // A return may already be back at the oldest sample in the history.
+        // Test the recent path rather than the net offset of the entire pair.
+        if sword {
+            o.history.iter().rev().take_while(|p| sample.time - p.time <= 0.065)
+                .any(|p| contact_motion(sample, p, forward, edge, reach, true))
+        } else {
+            o.history.first().is_some_and(|p| contact_motion(sample, p, forward, edge, reach, false))
+        }
+    };
     let probe = travel > 0.001 && (active || short);
     let strong = probe && ((active && o.strong) || (!active && (weapon_trigger() || super::melee::post_leap_strong(player))));
     let speed = if active { o.peak } else { cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand, cvr_settings::melee_force::arm_strike_on()) };
@@ -848,13 +858,15 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     let second_last = o.history.len().checked_sub(2).map(|i| o.history[i].id);
     let extra = if repeated { o.repeat_age } else { 0.0 };
     let lever = (reach * 0.5).max(0.10);
+    let sword = super::blade::sword(weapon);
+    let min_travel = if sword { super::blade::swipe::HAND_SAMPLE } else { 0.05 };
     for old in &o.history {
         let seconds = clock - old.time;
         if seconds >= 0.004 && (seconds <= 0.05 || Some(old.id) == second_last) {
             let travel = grip_travel(&sample, old, lever);
             let value = travel / (seconds + extra);
             // a one-sample twitch rejected by its excursion, a short real stroke not averaged over standing still
-            if travel >= 0.05 && value > speed {
+            if travel >= min_travel && value > speed {
                 speed = value;
                 velocity = sub(v3(sample.control), v3(old.control));
                 if sample.line.is_some() && len(velocity) < 0.005 {
@@ -864,11 +876,11 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         }
     }
     // A fast reversal can occur entirely inside the 50 ms velocity history.
-    // Use the newest validated excursion for direction during time dilation.
+    // Use the current hand direction for swords and during time dilation.
     let slowed = super::melee_slow::slowed().is_some();
-    if slowed && !repeated && span >= 0.004 {
+    if (sword || slowed) && !repeated && span >= 0.004 {
         let travel = grip_travel(&sample, &previous, lever);
-        if travel >= 0.05 && travel / span >= SWING_SPEED {
+        if travel >= min_travel && travel / span >= SWING_SPEED {
             velocity = sub(v3(sample.control), v3(previous.control));
             if sample.line.is_some() && len(velocity) < 0.005 {
                 velocity = solved_motion(&sample, &previous);
@@ -876,7 +888,11 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             speed = speed.max(travel / span);
         }
     }
-    let can_rearm = super::gesture_time::rearmed(clock - o.last_begin, slowed);
+    let can_rearm = if sword {
+        clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS
+    } else {
+        super::gesture_time::rearmed(clock - o.last_begin, slowed)
+    };
     if speed < REARM_SPEED {
         let q = *o.quiet.get_or_insert(clock);
         if clock - q >= 0.06 {

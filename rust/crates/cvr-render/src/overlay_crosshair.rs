@@ -328,16 +328,8 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     let hit_ms = unsafe { cvr_provider_aim_hit(&mut hit) };
     let hit_age = if hit_ms != 0 && now >= hit_ms { now - hit_ms } else { 99999 };
     let hit_fresh = !launcher && CyberpunkVR_BarrelDotAtHit.load(Relaxed) != 0 && hit_age < 55;
-    let dist = {
-        let n = (mf[0] * mf[0] + mf[1] * mf[1] + mf[2] * mf[2]).sqrt();
-        dot_distance(mp, [mf[0] / n, mf[1] / n, mf[2] / n], hit, hit_fresh, distance)
-    };
-    // DOT-01: THE LASER IN THE CAMERA'S OWN AXES (x right, y forward, z up), from the head's centre: the muzzle and the barrel,
-    // TIED TO THE PICTURE (camera_link.rs). The numbers above are of three moments: this frame's camera turn, the muzzle as last
-    // said (a tick or two newer than the frame) and the head's place as last located (newer again); turning the head, walking
-    // or moving the gun, the line slid off the barrel in the picture by as much as had moved in between. So the barrel kept
-    // with THIS frame's camera turn is used: the gun exactly as it stands in the picture under the line. From the newest
-    // numbers only for the launcher, with CyberpunkVR_LaserTied 0, or when no kept tick is fresh.
+    // Pick one complete pose for both eyes first. Even a fresh depth from
+    // the previous pose must be checked against the ray we actually draw.
     let to_q = [-q[0], -q[1], -q[2], q[3]];
     let mut found = LaserFound::default();
     // SAFETY: this frame's camera and a writable answer.
@@ -357,6 +349,13 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     });
     let have_world = have_world || tied.is_some();
     let (at_cam, along_cam) = tied.unwrap_or_else(|| (rotate([mp[0] - hc[0], mp[1] - hc[1], mp[2] - hc[2]], to_q), rotate(mf, to_q)));
+    let dist = if tied.is_some() {
+        let hit_cam = rotate([hit[0] - hc[0], hit[1] - hc[1], hit[2] - hc[2]], to_q);
+        dot_distance(at_cam, along_cam, hit_cam, hit_fresh && head_real, distance)
+    } else {
+        let n = (mf[0] * mf[0] + mf[1] * mf[1] + mf[2] * mf[2]).sqrt();
+        dot_distance(mp, [mf[0] / n, mf[1] / n, mf[2] / n], hit, hit_fresh, distance)
+    };
     let project = |p: [f32; 3]| -> Option<[f32; 2]> {
         let mut out = [0.0f32; 2];
         (r.project)(p[0], p[1], p[2], display[0], display[1], &mut out).then_some(out)

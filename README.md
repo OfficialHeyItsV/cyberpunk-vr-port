@@ -4,7 +4,7 @@
 
 The public ZIP uses the 0.2.8.5 port and reads its drink textures from Classic Drinks 1.3 and Improved Bottles and Tableware 0.2. Keep those mods enabled.
 
-[**r141 development build for game 2.50**](edition/FALLS-141.md) restores immediate ragdoll physics and addresses conflicts during slow-motion falls. It keeps the [r140 interaction fixes](edition/INTERACTION-140.md) and [r139 backports](edition/BACKPORT-030.md). The published download remains r138 pending headset testing.
+[**r142 development build for game 2.50**](edition/SWIPES-142.md) improves fast sword swipes and laser tracking. It includes [r141 physics compatibility](edition/FALLS-141.md), the [r140 interaction fixes](edition/INTERACTION-140.md) and [r139 backports](edition/BACKPORT-030.md). The published download remains r138 pending headset testing.
 
 **r138** pairs the 0.2.8.5 port with selected 0.2.9 backports, 171 physical item designs, two-handed interactions and 18 optional integrations. This branch targets Cyberpunk 2077 PC **2.50**. The latest upstream release targets a different game build.
 
