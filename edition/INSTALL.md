@@ -1,6 +1,6 @@
 # Install the r138 Beta Patch
 
-The published ZIP and the tagged source below are r138. The [r144 test build](BEVERAGES-144.md) has its own drink assets. The two drink dependencies in step 3 apply only to r138.
+The published ZIP and the tagged source below are r138. For the newer 2.50 test build see [r143 build and rollback instructions](CONTACT-143.md).
 
 This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires [Cyberpunk VR Port 0.2.8.5](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5). Keep the matching loader. Game 2.51 and newer port binaries use a different build.
 
