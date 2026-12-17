@@ -1211,3 +1211,42 @@ fn leaving_shoulder_preserves_regular_drop_and_recovery() {
     assert!(backpack_frame(&mut s,0,back,true));
     assert_eq!(COUNT.get(),2);
 }
+
+#[test]
+fn injected_wrist_rotates_with_the_same_body_part() {
+    let raw=f3(reload_core::raw_hand(0).unwrap());
+    let s=seated_injector(0,0.);
+    let mut pin=s.held[0].as_ref().unwrap().contact.pin.unwrap();
+    let site=skin_site(&(),0,[0.,0.15,1.18],[0.,-1.,0.],Some(pin.part)).unwrap();
+    let centre=site.at(pin.t);
+    let local=sub(pin.pose.0,centre);
+    for degree in [1_f64,10.,30.,65.,90.,125.,180.,270.,359.] {
+        let a=degree.to_radians()/2.;
+        let q=[0.,0.,a.sin(),a.cos()];
+        reload_core::CHEST_ROT.set(q);
+        let moved=add(centre,qrot(q,sub(raw,centre)));
+        assert!(pin.follow(site,moved));
+        assert!(belt::dist(pin.pose.0,add(centre,qrot(q,local)))<1e-6);
+        assert_eq!(pin.pose.1,q);
+    }
+    reload_core::CHEST_ROT.set(Q0);
+}
+
+#[test]
+fn adjacent_pickup_targets_are_one_continuous_hover() {
+    reset_rx();CUES.set([0;2]);
+    let mut s=new(&data::MODELS[70],42,2);
+    throw(&mut s,&(),0);
+    let mut second=new(&data::MODELS[70],43,2);
+    second.held[0].as_mut().unwrap().glass.id=910;
+    throw(&mut second,&(),0);
+    s.dropped.append(&mut second.dropped);
+    s.clock+=1.;
+    for _ in 0..180 {
+        s.dropped.swap(0,1);
+        transfer_frame(&mut s,&(),[GripAction::Idle;2],false);
+        neck_frame(&mut s,&(),[GripAction::Idle;2],[true;2]);
+        s.clock+=0.012;
+    }
+    assert_eq!(CUES.get(),[1,1]);
+}

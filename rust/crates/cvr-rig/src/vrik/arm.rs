@@ -981,7 +981,9 @@ pub unsafe extern "C" fn VRIK_SolveArm(
     // to a grip: there the hand is the aim, and the forearm is the one that gives.
     {
         let mut hand_held = hand_rot;
-        if !g_hasWeaponEquipped && !grip {
+        // The injector already captured a solved wrist rotation. Applying a
+        // second elbow-dependent clamp would rotate the tip out of the wound.
+        if !g_hasWeaponEquipped && !grip && injector_target(if isLeft { 0 } else { 1 }).is_none() {
             hold_wrist_range(if isLeft { 0 } else { 1 }, foreIdx, handIdx, &new_fore_model, &mut hand_held);
         }
         write_local_rot(boneBuf, handIdx, &new_fore_model, &hand_held);
@@ -1062,6 +1064,56 @@ pub fn rel_stop_holder(side: usize) -> Option<usize> {
     REL_STOP.try_lock().ok().and_then(|g| g[side.min(1)]).filter(|r| r.sent.elapsed() < REL_STOP_FRESH).map(|r| r.holder.min(1))
 }
 
+// The healing device needs a body-relative wrist target without borrowing
+// the reload stop or consuming the other hand's physics claim. Raw input is
+// published first so withdrawing the real controller can release this pose.
+#[derive(Clone, Copy)]
+struct InjectorPose {
+    at: [f32; 3],
+    turn: [f32; 4],
+    sent: std::time::Instant,
+}
+static INJECTOR_POSES: std::sync::Mutex<[Option<InjectorPose>; 2]> =
+    std::sync::Mutex::new([None; 2]);
+static INJECTOR_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn injector_pin(side: usize, pose: Option<([f64; 3], [f64; 4])>) {
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    if side >= 2 {
+        return;
+    }
+    let bit = 1 << side;
+    if pose.is_none() && INJECTOR_MASK.load(Acquire) & bit == 0 {
+        return;
+    }
+    let mut pins = INJECTOR_POSES.lock().unwrap_or_else(|p| p.into_inner());
+    pins[side] = pose
+        .filter(|(p, q)| {
+            p.iter().all(|v| v.abs() < 4.0)
+                && (0.95..=1.05).contains(&q.iter().map(|v| v * v).sum::<f64>())
+        })
+        .map(|(p, q)| InjectorPose {
+            at: p.map(|v| v as f32),
+            turn: q.map(|v| v as f32),
+            sent: std::time::Instant::now(),
+        });
+    if pins[side].is_some() {
+        INJECTOR_MASK.fetch_or(bit, Release);
+    } else {
+        INJECTOR_MASK.fetch_and(!bit, Release);
+    }
+}
+fn injector_target(side: usize) -> Option<InjectorPose> {
+    if INJECTOR_MASK.load(std::sync::atomic::Ordering::Acquire) & (1 << side) == 0 {
+        return None;
+    }
+    INJECTOR_POSES
+        .try_lock()
+        .ok()
+        .and_then(|pins| pins[side])
+        .filter(|p| p.sent.elapsed() < std::time::Duration::from_millis(125))
+}
+
 /// HAND STOP: a hand position resolved by physics, pushed in from script (model space); index 0 LEFT, 1 RIGHT. The
 /// target before any stop is published first, and the wrist lock replaces the hand's rotation.
 #[no_mangle]
@@ -1122,6 +1174,18 @@ pub unsafe extern "C" fn VRIK_ApplyHandStop(side: i32, target: *mut f32, handRot
     }
     g_VRHandRawValid[s] = 1;
     let debug = &mut *(&raw mut CyberpunkVR_DebugHandStop[s]);
+    if !scanner && !handRot.is_null() {
+        if let Some(pin)=injector_target(s) {
+            super::physhands::pose::note_target(s,&pin.at,&pin.turn);
+            put3(target,&pin.at);
+            put4(handRot,&pin.turn);
+            debug[0..3].copy_from_slice(&pin.at);
+            debug[4..7].copy_from_slice(&pin.at);
+            debug[3]=1.0;
+            debug[7]=1.0;
+            return;
+        }
+    }
     // Keep raw tracking and the next physics target live, but never draw a slowed physics body. Explicit
     // reload/magazine ownership survives non-scanner slow motion; scanner releases all contacts.
     if slow_physics && (scanner || !claimed) {

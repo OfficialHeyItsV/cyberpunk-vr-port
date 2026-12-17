@@ -12,6 +12,8 @@ thread_local! {
     static COUNT:Cell<i32>=Cell::new(2);
     static DISCARD:Cell<i32>=Cell::new(0);
     static USES:Cell<i32>=Cell::new(0);
+    static RAW_OFFSET:Cell<V3>=Cell::new(ZERO);
+    static HEAL_RESULT:Cell<f64>=Cell::new(1.);
     static BITES:Cell<i32>=Cell::new(0);
     static LAST:Cell<bool>=Cell::new(false);
     static SAVED:Cell<i32>=Cell::new(-1);
@@ -54,8 +56,9 @@ mod reload_core{
     Some(belt::v4(p,1.))
  }
  pub fn slot_world(_: &Null,_:&str)->Option<(V3,Q)>{None}
- pub fn bone_rot(_:i32)->Option<Q>{Some(Q0)}
- pub fn raw_hand(k:usize)->Option<[f32;4]>{bone_pos(23+k as i32)}
+ thread_local!{pub static CHEST_ROT:Cell<Q>=Cell::new(Q0);}
+ pub fn bone_rot(i:i32)->Option<Q>{Some(if i==13{CHEST_ROT.get()}else{Q0})}
+ pub fn raw_hand(k:usize)->Option<[f32;4]>{Some(belt::v4(add(f3(bone_pos(23+k as i32)?),RAW_OFFSET.get()),1.))}
  pub fn pad_model(k:usize)->Option<V3>{Some([if k==0{-0.86}else{0.86},0.,1.4])}
  pub fn place_ent(_: &Handle,_:V3,_:Q)->bool{true}
 }
@@ -71,7 +74,29 @@ mod smoke_toss{
 mod reach{pub fn choice_hub_up()->bool{false}}
 mod holster{pub fn near_other_holster(_:usize,_:Option<usize>)->bool{false}pub fn grip_consumed(_:usize)->bool{false}}
 mod smoke{pub fn haptic(_:i32,_:usize){}}
-mod cvr_rig{pub mod vrik{pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod hand_claim{pub fn claim(_:i32,_:bool){}}}}
+mod cvr_rig{pub mod vrik{
+ pub mod arm {
+    /*injector_pins*/
+    #[test]
+    fn injector_pin_is_per_hand_rejects_bad_input_and_expires() {
+        let q=[0.,0.,0.,1.];
+        injector_pin(0,Some(([0.,0.,1.],q)));
+        injector_pin(1,Some(([1.,0.,0.],q)));
+        assert_eq!(injector_target(0).unwrap().at,[0.,0.,1.]);
+        assert_eq!(injector_target(1).unwrap().turn,[0.,0.,0.,1.]);
+        injector_pin(0,None);
+        assert!(injector_target(0).is_none());
+        assert!(injector_target(1).is_some());
+        injector_pin(0,Some(([f64::NAN;3],q)));
+        assert!(injector_target(0).is_none());
+        injector_pin(0,Some(([0.;3],[0.;4])));
+        assert!(injector_target(0).is_none());
+        INJECTOR_POSES.lock().unwrap()[1].as_mut().unwrap().sent-=std::time::Duration::from_millis(150);
+        assert!(injector_target(1).is_none());
+        injector_pin(1,None);
+    }
+ }
+ pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod hand_claim{pub fn claim(_:i32,_:bool){}}}}
 macro_rules! vlog {($($t:tt)*)=>{{}}}
 mod cvr_host{pub(crate) use vlog;pub(crate) use vlog as log;}
 #[derive(Default)]struct Prop{id:u64,entity:Handle,mask:u64,scale:[f32;3],dirty:bool,shown:bool,mesh:&'static str,look:&'static str}
@@ -127,7 +152,7 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
  "VRConKind"=>WORLD_KIND.get() as f64,
  "VRConCount"=>COUNT.get() as f64,
  "VRConDiscard"=>{DISCARD.set(DISCARD.get()+1);COUNT.set(COUNT.get()-1);1.},
- "VRConHealUse"=>{USES.set(USES.get()+1);1.},
+ "VRConHealUse"=>{USES.set(USES.get()+1);HEAL_RESULT.get()},
  "VRConBite"=>{if REFUSE.get(){return Some(-1.)} BITES.set(BITES.get()+1);LAST.set(matches!(a[2],A::B(true)));
  if let A::N(mask)=a[3]{SAVED.set(mask as i32)}else{panic!("Missing effect mask")}
  if LAST.get(){COUNT.set(COUNT.get()-1);0.}else{assert_eq!(SAVED.get(),0);4.}},
@@ -170,7 +195,7 @@ mod test_world{
  fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
  /*staged*/
  fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
-     pickup_target(s,side,hand).is_some_and(|k|recover(s,pl,side,k))
+     pickup_target(s,[hand;3],0.090).is_some_and(|(k,_)|recover(s,pl,side,k))
  }
  fn buttons(s:&mut State,l:f64,r:f64,grip:bool,dt:f64)->[bool;2]{
      let grips=grip_frame(s,[false,grip],false);
@@ -405,18 +430,223 @@ mod test_world{
    assert!(!c.step(input))
   }
  }
- #[test]fn injector_ignores_trigger_and_needs_recontact(){
-   HEAL_FX.set(0);let mut s=new(&INJECTOR,42,HEAL);
-   let q=con::turn(2,[0.,1.,0.],0,[1.,0.,0.]).unwrap();
-   let p=|d|sub([0.,d,1.18],qrot(q,TIP));
-   for trig in [0.,1.,0.,1.]{heal_frame(&mut s,&(),0,trig,p(0.24),q,false)}
-   assert_eq!(USES.get(),0);
-   heal_frame(&mut s,&(),0,0.,p(0.15),q,false);
-   s.clock+=1.;heal_frame(&mut s,&(),0,1.,p(0.15),q,false);
-   assert_eq!(USES.get(),1);
-   heal_frame(&mut s,&(),0,0.,p(0.25),q,false);heal_frame(&mut s,&(),0,0.,p(0.15),q,false);
-   assert_eq!(HEAL_FX.get(),2);assert_eq!(USES.get(),2)
- }
+
+fn seated_injector(side: usize, held: f64) -> State {
+    reset_rx();
+    USES.set(0);
+    HEAL_FX.set(0);
+    HEAL_RESULT.set(1.);
+    RAW_OFFSET.set(ZERO);
+    let mut s = new(&INJECTOR, 42, HEAL);
+    s.held.swap(0, side);
+    inject_at(&mut s, side, held, 0.24, false);
+    inject_at(&mut s, side, held, 0.15, false);
+    assert!(s.held[side].as_ref().unwrap().contact.pin.is_some());
+    assert_eq!(USES.get(), 0);
+    assert_eq!(LAST_PULSE.get()[side], (0.98, 72));
+    s
+}
+fn inject_at(s: &mut State, side: usize, trig: f64, d: f64, block: bool) {
+    s.clock += 0.02;
+    let q = con::turn(2, [0., 1., 0.], 0, [1., 0., 0.]).unwrap();
+    let p = sub([0., d, 1.18], qrot(q, TIP));
+    heal_frame(s, &(), side, trig, p, q, block);
+}
+#[test]
+fn injector_takes_one_fresh_trigger_per_insertion() {
+    for side in 0..2 {
+        let mut s = seated_injector(side, 1.);
+        for _ in 0..30 {
+            inject_at(&mut s, side, 1., 0.15, false);
+        }
+        assert_eq!(USES.get(), 0);
+        for v in [0., 0.5, 0.23, 1.] {
+            inject_at(&mut s, side, v, 0.15, false);
+        }
+        assert_eq!(LAST_PULSE.get()[side], (1., 145));
+        assert_eq!(HEAL_FX.get(), 1);
+        assert_eq!(USES.get(), 1);
+        for _ in 0..5 {
+            inject_at(&mut s, side, 1., 0.15, false);
+        }
+        assert!((s.held[side].as_ref().unwrap().contact.press - 1.).abs() < 1e-5);
+        for _ in 0..60 {
+            for t in [0., 1.] {
+                inject_at(&mut s, side, t, 0.15, false);
+            }
+        }
+        for _ in 0..5 {
+            inject_at(&mut s, side, 0., 0.15, false);
+        }
+        assert_eq!(USES.get(), 1);
+        assert_eq!(s.held[side].as_ref().unwrap().contact.press, 0.);
+        assert!(s.held[side].as_ref().unwrap().contact.pin.unwrap().dosed);
+        RAW_OFFSET.set([0., 0.06, 0.]);
+        inject_at(&mut s, side, 1., 0.15, false);
+        assert!(s.held[side].as_ref().unwrap().contact.pin.is_none());
+        assert_eq!(LAST_PULSE.get()[side], (0.83, 52));
+        RAW_OFFSET.set(ZERO);
+        inject_at(&mut s, side, 0., 0.25, false);
+        inject_at(&mut s, side, 0., 0.15, false);
+        assert_eq!(USES.get(), 1);
+        inject_at(&mut s, side, 1., 0.15, false);
+        assert_eq!(HEAL_FX.get(), 2);
+        assert_eq!(USES.get(), 2);
+    }
+}
+#[test]
+fn injector_withdrawal_pause_and_tracking_loss_cancel_before_trigger() {
+    for i in 0..5 {
+        let mut s = seated_injector(0, 0.);
+        RAW_OFFSET.set(match i {
+            0 => [0., 0.06, 0.],
+            1 => [0.14, 0., 0.],
+            2 => [f64::NAN; 3],
+            3 => [0., -0.22, 0.],
+            _ => ZERO,
+        });
+        inject_at(&mut s, 0, 1., 0.15, i == 4);
+        RAW_OFFSET.set(ZERO);
+        for _ in 0..50 {
+            inject_at(&mut s, 0, 1., 0.15, false);
+        }
+        assert_eq!(USES.get(), 0);
+        assert!(s.held[0].as_ref().unwrap().contact.pin.is_none());
+        assert_eq!(HEAL_FX.get(), 0);
+    }
+}
+#[test]
+fn injector_refused_charge_cannot_retry_on_held_trigger() {
+    let mut s = seated_injector(1, 0.);
+    HEAL_RESULT.set(-1.);
+    inject_at(&mut s, 1, 1., 0.15, false);
+    assert_eq!(LAST_PULSE.get()[1], (0.3, 40));
+    HEAL_RESULT.set(1.);
+    for _ in 0..70 {
+        inject_at(&mut s, 1, 1., 0.15, false);
+    }
+    assert_eq!(USES.get(), 1);
+    assert_eq!(HEAL_FX.get(), 0);
+    for t in [0., 1.] {
+        inject_at(&mut s, 1, t, 0.15, false);
+    }
+    assert_eq!(HEAL_FX.get(), 1);
+}
+#[test]
+fn seated_injector_follows_the_original_part_and_releases_on_grip_up() {
+    for side in 0..2 {
+        let mut s = seated_injector(side, 0.);
+        let pin = s.held[side].as_ref().unwrap().contact.pin.unwrap();
+        let movement = [0.025, 0.01, 0.03];
+        let mut site =
+            skin_site(&(), side, [0., 0.15, 1.18], [0., -1., 0.], Some(pin.part)).unwrap();
+        site.a = add(site.a, movement);
+        site.b = add(site.b, movement);
+        let raw = f3(reload_core::raw_hand(side).unwrap());
+        let mut shifted = pin;
+        assert!(shifted.follow(site, add(raw, movement)));
+        assert!(belt::dist(shifted.pose.0, add(pin.pose.0, movement)) < 1e-6);
+        site.part += 1;
+        assert!(!shifted.follow(site, raw));
+        s.grip[side] = true;
+        grip_step(&mut s, [false; 2], false);
+        assert!(s.held[side].is_none());
+        assert_eq!(USES.get(), 0);
+    }
+}
+#[test]
+fn injector_stays_latched_despite_minor_controller_motion() {
+    for side in 0..2 {
+        let mut s = seated_injector(side, 0.);
+        let p = s.held[side].as_ref().unwrap().contact.pin.unwrap().pose;
+        for i in 0..120 {
+            let f = i as f64;
+            RAW_OFFSET.set([0.018 * f.sin(), 0.022 * f.cos(), 0.008 * f.sin()]);
+            inject_at(&mut s, side, 0., 0.15, false);
+            assert_eq!(s.held[side].as_ref().unwrap().contact.pin.unwrap().pose, p);
+        }
+        assert_eq!(USES.get(), 0);
+    }
+}
+#[test]
+fn every_body_region_can_latch_from_either_hand_without_spending() {
+    for side in 0..2 {
+        for sign in [-1., 1.] {
+            for (x, z, radius) in [
+                (0., 1.22, 0.151),
+                (0., 0.94, 0.151),
+                (0., 1.67, 0.106),
+                (0.22, 1.40, 0.087),
+                (0.37, 1.4, 0.068),
+                (0.61, 1.4, 0.05),
+                (0.118, 0.73, 0.105),
+                (0.136, 0.29, 0.072),
+            ] {
+                let mut s = new(&INJECTOR, 42, HEAL);
+                s.held.swap(0, side);
+                let q = con::turn(2, [0., 1., 0.], 0, [1., 0., 0.]).unwrap();
+                for dy in [0.08, 0.] {
+                    heal_frame(
+                        &mut s,
+                        &(),
+                        side,
+                        0.,
+                        sub([sign * x, radius + dy, z], qrot(q, TIP)),
+                        q,
+                        false,
+                    );
+                }
+                assert!(
+                    s.held[side].as_ref().unwrap().contact.pin.is_some(),
+                    "{side} {x} {z}"
+                );
+                assert_eq!(USES.get(), 0);
+            }
+        }
+    }
+}
+#[test]
+fn dropped_hover_pulses_once_across_neck_checks_then_rearms() {
+    for side in 0..2 {
+        for hz in [20., 60., 90., 120., 240.] {
+            reset_rx();
+            let mut s = new(&data::MODELS[70], 42, 2);
+            throw(&mut s, &(), 0);
+            s.clock += 0.4;
+            CUES.set([0; 2]);
+            let tick = |s: &mut State, pt: V3| {
+                HAND.set(pt);
+                AT.set(pt);
+                AT_LEFT.set(pt);
+                s.clock += 1. / hz;
+                let mut used = transfer_frame(s, &(), [GripAction::Idle; 2], false);
+                for k in 0..2 {
+                    used[k] |= s.input.nearby[k];
+                }
+                neck_frame(s, &(), [GripAction::Idle; 2], used);
+            };
+            for _ in 0..300 {
+                tick(&mut s, ZERO);
+            }
+            assert_eq!(CUES.get()[side], 1);
+            assert_eq!(LAST_PULSE.get()[side], (0.74, 54));
+            tick(&mut s, [0.6, 0., 0.]);
+            tick(&mut s, ZERO);
+            assert_eq!(CUES.get()[side], 1);
+            for _ in 0..30 {
+                tick(&mut s, [0.6, 0., 0.]);
+            }
+            tick(&mut s, ZERO);
+            assert_eq!(CUES.get()[side], 2);
+            assert!(s.input.nearby[side]);
+            let mut grips = [GripAction::Idle; 2];
+            grips[side] = GripAction::Press;
+            assert!(transfer_frame(&mut s, &(), grips, false)[side]);
+            assert!(s.held[side].is_some());
+        }
+    }
+}
+
  #[test]fn inhaler_needs_fresh_press_near_nozzle(){
   let mut s=new(&INHALER,42,HEAL);let p=sub(mouth_world().unwrap(),OUTLET);
   for (t,at) in [(0.,ZERO),(1.,ZERO),(1.,p)]{heal_frame(&mut s,&(),0,t,at,Q0,false)}
