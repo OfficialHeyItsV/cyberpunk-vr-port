@@ -1101,3 +1101,113 @@ fn opening_film_changes_contacts_without_losing_the_held_item() {
     }
     reset_rx();
 }
+
+#[test]
+fn arrival_needs_new_stock_and_never_confuses_an_existing_stack_for_a_receipt() {
+    assert!(!received(0,None));
+    assert!(!received(0,Some(0)));
+    assert!(!received(5,Some(5)));
+    assert!(!received(5,Some(4)));
+    assert!(!received(-1,Some(0)));
+    assert!(received(0,Some(1)));
+    assert!(received(5,Some(6)));
+}
+
+#[test]
+fn pull_all_world_records_into_either_hand_then_pack_once() {
+    let mut n=0;
+    for row in include_str!("../world-records.tsv").lines().skip(1) {
+        let mut cols=row.split('\t');
+        let name=cols.next().unwrap();
+        let id=[u64::from_str_radix(cols.next().unwrap(),16).unwrap(),435];
+        let kind=cols.next().unwrap().parse::<i32>().unwrap();
+        for k in 0..2 {
+            reset_rx();
+            let mut s=State::default();
+            assert!(catch_in_hand(&mut s,&(),id,kind,k),"{name} {k}");
+            assert_eq!(s.held[k].as_ref().unwrap().id,id);
+            assert!(s.held[1-k].is_none());
+            assert!(!catch_in_hand(&mut s,&(),id,kind,1-k));
+            assert_eq!(s.input.armed_drop[k],None);
+            let pose=Some(([(k as f64-0.5)*0.48,-0.18,-0.1],[0.,1.,0.]));
+            CUES.set([0;2]);
+            for _ in 0..12 {assert!(!backpack_frame(&mut s,k,pose,false));}
+            assert_eq!(CUES.get()[k],1);
+            assert_eq!(LAST_PULSE.get()[k],(1.0,82));
+            assert_eq!(grip_frame(&mut s,[false;2],false)[k],GripAction::Idle);
+            assert!(backpack_frame(&mut s,k,pose,true));
+            assert!(!backpack_frame(&mut s,k,pose,true));
+            assert!(s.held[k].is_none());
+            assert_eq!(COUNT.get(),2);
+            assert_eq!(BITES.get(),0);
+            n+=1;
+        }
+    }
+    assert_eq!(n,338);
+}
+
+#[test]
+fn shoulder_is_yaw_relative_with_hysteresis_and_excludes_mouth_neck_and_chest() {
+    for degrees in 0..360 {
+        let a=(degrees as f64).to_radians();
+        let (x,y)=a.sin_cos();
+        for sign in [-1.,1.] {
+            let v=|s:f64,b:f64,h|[sign*s*y-b*x,-sign*s*x-b*y,h];
+            let f=[x*0.5,y*0.5,-0.8660254];
+            assert!(over_shoulder(v(0.18,0.08,0.),f,false));
+            assert!(!over_shoulder(v(0.18,0.04,0.),f,false));
+            assert!(over_shoulder(v(0.18,0.04,0.),f,true));
+            for p in [v(0.,0.,-0.1),v(0.14,-0.02,-0.1),v(0.25,0.1,-0.44),v(0.18,0.12,0.28)]{
+                assert!(!over_shoulder(p,f,true));
+            }
+        }
+    }
+    assert!(!over_shoulder([0.2,-0.1,0.],[0.,0.,1.],false));
+}
+#[test]
+fn pull_never_replaces_occupied_hand_or_refunds_spent_items() {
+    reset_rx();
+    let mut s=State::default();
+    let id=[42,18];
+    BUSY_HAND.set(Some(0));
+    assert!(!catch_in_hand(&mut s,&(),id,2,0));
+    BUSY_HAND.set(None);
+    assert!(!catch_in_hand(&mut s,&(),id,0,0));
+    assert!(!catch_in_hand(&mut s,&(),id,HEAL,0));
+    assert!(catch_in_hand(&mut s,&(),id,2,0));
+    assert!(!catch_in_hand(&mut s,&(),[43,0],1,0));
+    let pos=Some(([-0.19,-0.2,-0.1],[0.,1.,0.]));
+    for i in 0..6 {
+        let h=s.held[0].as_mut().unwrap();
+        h.bites=if i==0 {1}else{0};
+        h.served=if i==1 {1}else{0};
+        h.done=i==2;h.portion=i==3;h.extracted=i==4;
+        h.kind=if i==5 {HEAL}else{2};
+        assert!(!backpack_frame(&mut s,0,pos,true));
+        assert_eq!(s.input.backpack[0],None);
+    }
+    assert!(s.held[0].is_some());
+}
+#[test]
+fn leaving_shoulder_preserves_regular_drop_and_recovery() {
+    reset_rx();
+    let mut s=State::default();
+    let id=[42,1];
+    assert!(catch_in_hand(&mut s,&(),id,2,1));
+    let h=s.held[1].as_mut().unwrap();
+    h.local=Some((ZERO,Q0));h.path=Some(smoke_toss::Path);
+    let back=Some(([-0.18,-0.1,0.0],[0.,1.,0.]));
+    let front=Some(([-0.18,0.1,0.0],[0.,1.,0.]));
+    assert!(!backpack_frame(&mut s,1,back,false));
+    assert!(!backpack_frame(&mut s,1,front,true));
+    assert_eq!(grip_frame(&mut s,[false;2],false)[1],GripAction::Idle);
+    assert_eq!(grip_frame(&mut s,[false,true],false)[1],GripAction::Press);
+    assert_eq!(grip_frame(&mut s,[false;2],false)[1],GripAction::Drop);
+    throw(&mut s,&(),1);
+    assert_eq!(s.dropped.len(),1);
+    assert!(!catch_in_hand(&mut s,&(),id,2,0));
+    assert!(recover(&mut s,&(),0,0));
+    assert_eq!(s.held[0].as_ref().unwrap().id,id);
+    assert!(backpack_frame(&mut s,0,back,true));
+    assert_eq!(COUNT.get(),2);
+}

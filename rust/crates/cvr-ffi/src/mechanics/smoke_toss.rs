@@ -44,6 +44,10 @@ use red4ext_abi::handle::Handle;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+#[path = "drop_impacts.rs"]
+mod impacts;
+pub(super) use impacts::{has_drops,shot};
+
 const TAG: &str = "VRSmokeToss";
 
 /// A body, in its entity's own frame (+Y forward, +Z up), measured off the meshes the templates draw (WolvenKit's CMesh
@@ -67,6 +71,7 @@ pub(super) struct Body {
     flat: f64,
     inertia: f64,
     standing_half: f64,
+    half: V3,
     bounce: f64,
     friction: f64,
     drag: f64,
@@ -75,6 +80,7 @@ pub(super) struct Body {
 static BODY: [Body; 2] = [
     Body {
         name: "cigarette",
+        half: [0.0;3],
         ent: "base\\vrport\\smoking\\vrp_cigarette_thrown.ent",
         fallback: Some("base\\items\\interactive\\recreation\\int_recreation_001__cigarette_i_stick.ent"),
         look: "",
@@ -92,6 +98,7 @@ static BODY: [Body; 2] = [
     },
     Body {
         name: "lighter",
+        half: [0.0;3],
         ent: "base\\items\\interactive\\apparel\\int_apparel_001__lighter_a.ent",
         fallback: None,
         look: "item_appearance_0",
@@ -301,6 +308,8 @@ struct Hand {
 }
 /// A body in the world: its copy, flying or lying; c its middle.
 struct Flying {
+    empty: bool,
+    struck_until: f64,
     def: &'static Body,
     id: u64,
     ent: Handle,
@@ -334,6 +343,7 @@ struct Flying {
 }
 #[derive(Default)]
 struct Toss {
+    impacts: impacts::Motion,
     owner: usize,
     clock: f64,
     hands: [Hand; 2],
@@ -692,6 +702,7 @@ impl Toss {
     /// already (its world went), when there is nothing left to touch.
     fn remove(&mut self, i: usize) {
         let mut b = self.live.remove(i);
+        if b.def.half[0]>0.0 {self.check_targets();}
         if crate::spawn_system::managed(b.id) {
             quench(&mut b);
             delete_copy(b.id);
@@ -758,6 +769,7 @@ impl Toss {
         let v = [a.pv[0] + r[0] + wo[0], a.pv[1] + r[1] + wo[1], a.pv[2] + r[2] + wo[2]];
         let c = [last.p[0] + o[0], last.p[1] + o[1], last.p[2] + o[2]];
         self.live.push(Flying {
+            empty:false,struck_until:0.0,
             def,
             id: a.id,
             ent: Handle::null(),
@@ -992,6 +1004,7 @@ impl Toss {
                 }
             }
         }
+        if has_drops() {self.contacts(dt,paused);}
         self.bodies(pl, dt, paused);
     }
     /// Everything this has in the world, gone (and a fresh session sweeps the tag on its first frame, Toss::tick).
@@ -1009,6 +1022,8 @@ impl Toss {
         crate::spawn_system::delete_tagged(CName::hashed(TAG).0);
     }
     fn lost(&mut self) {
+        impacts::watch(false);
+        self.impacts=impacts::Motion::default();
         if !self.live.is_empty() || self.hands.iter().any(|h| h.armed.is_some()) {
             self.clear();
         }
@@ -1057,14 +1072,14 @@ impl Path {
 /// middle, its long axis, its thin axis when it is a slab, the probes, how high it lies, its inertia; a bottle's
 /// bounce, the lighter's friction and drag.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn body(name: &'static str, centre: V3, long: V3, thin: Option<V3>, probe: f64, arm: f64, flat: f64, inertia: f64, standing_half: f64) -> &'static Body {
-    Box::leak(Box::new(Body { name, ent: "", fallback: None, look: "", centre, long, thin, probe, arm, flat, inertia, standing_half, bounce: 0.25, friction: 0.40, drag: 0.03 }))
+pub(super) fn body(name: &'static str, centre: V3, long: V3, thin: Option<V3>, probe: f64, arm: f64, flat: f64, inertia: f64, standing_half: f64, half:V3) -> &'static Body {
+    Box::leak(Box::new(Body { name, ent: "", fallback: None, look: "", centre, long, thin, probe, arm, flat, inertia, standing_half, half, bounce: 0.25, friction: 0.40, drag: 0.03 }))
 }
 /// CON-04: the held thing itself flies -- no copy: `id` is the entity consume.rs held, let go of its slot -- with the
 /// cigarette's release (the peak of the hand's last 0.2 s, V's own travel under it, the spin of its last 0.06 s), its
 /// flight and landing. Consumables stay recoverable until V is FAR away. False
 /// when there was no path to throw it along (it is the caller's to delete then).
-pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
+pub(super) fn fly(path: Path, def: &'static Body, id: u64, empty:bool) -> bool {
     let mut g = TOSS.lock().unwrap_or_else(|p| p.into_inner());
     let s = g.get_or_insert_with(Toss::default);
     let a = path.0;
@@ -1086,6 +1101,7 @@ pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
     let c = [last.p[0] + o[0], last.p[1] + o[1], last.p[2] + o[2]];
     s.throws += 1;
     s.live.push(Flying {
+        empty,struck_until:0.0,
         def,
         id,
         ent: Handle::null(),
@@ -1114,6 +1130,7 @@ pub(super) fn fly(path: Path, def: &'static Body, id: u64) -> bool {
         floor: None,
         fx: Vec::new(),
     });
+    if def.half[0]>0.0 { impacts::watch(true); }
     // Removed lids and smoke should never evict a recoverable drink.
     while s.live.iter().filter(|x| !food(x,x.id)).count() > KEEP {
         let Some(i)=s.live.iter().position(|x|!food(x,x.id)) else {break};
@@ -1140,5 +1157,6 @@ pub(super) fn reclaim(id:u64) -> bool {
     let Some(s) = g.as_mut() else { return false };
     let Some(i) = s.live.iter().position(|b|food(b,id)) else { return false };
     s.live.remove(i);
+    s.check_targets();
     true
 }

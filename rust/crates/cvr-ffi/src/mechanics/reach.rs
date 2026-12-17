@@ -578,6 +578,18 @@ struct Edible {
     item: [u8; 16],
     drink: bool,
 }
+fn aligned_item(item: [u8;16]) -> [u64;2] {
+    [0,8].map(|at|u64::from_le_bytes(item[at..at+8].try_into().unwrap()))
+}
+fn vr_food(item:[u8;16])->bool {
+    (1..=3).contains(&super::consume::kind_of(&aligned_item(item)))
+}
+struct Receipt {
+    owner: usize,
+    id: [u64;2],
+    before: i32,
+    requested: bool,
+}
 impl Edible {
     fn how(&self) -> &'static str {
         if self.drink {
@@ -612,6 +624,7 @@ impl Thing {
 }
 /// What a hand holds to eat (S.eating).
 struct Eating {
+    receipt: Option<Receipt>,
     hand: usize,
     thing: Thing,
     start: V3,
@@ -1239,6 +1252,8 @@ fn edible_of(e: &Handle) -> Option<Option<Edible>> {
         return None;
     }
     let item = item_id(&io).ok()?;
+    let kind=super::consume::kind_of(&aligned_item(item));
+    if (1..=3).contains(&kind) {return Some(Some(Edible{item,drink:kind!=1}));}
     let action = |name: &str| {
         let f = crate::script_call::static_function("ItemActionsHelper", name)?;
         // SAFETY: a static with the ItemID in place.
@@ -1766,8 +1781,11 @@ fn fly(w: &mut World, pl: &Handle, marks: &mut [Option<Mark>; 2]) {
         if s >= 1.0 {
             let (thing, start, fq) = (f.thing.clone(), f.start, f.q);
             w.flight = None;
-            if w.hands[hand - 1].grip {
-                hold_food(w, hand, &thing, Some((start, fq)));
+            // A completed flick commits the pull. A short squeeze may
+            // already have ended during the arc. Never catch into lost tracking.
+            let supported=thing.edible.is_some_and(|f|vr_food(f.item));
+            if hand_pos.is_some() && (supported || w.hands[hand - 1].grip) {
+                hold_food(w, pl, hand, &thing, Some((start, fq)));
             } else {
                 place(&e, start, fq);
             }
@@ -1816,10 +1834,33 @@ fn haptic(hand: usize) {
     unsafe { crate::script_call::call_native::<()>("VRHapticEvent", &[Value::Int32(20), Value::Int32(hand as i32)]) };
 }
 /// holdFood: the grip holds it -- lifted from where it is now (after a flight, not where it lay).
-fn hold_food(w: &mut World, hand: usize, t: &Thing, from: Option<(V3, Q)>) {
+fn hold_food(w: &mut World, pl:&Handle, hand: usize, t: &Thing, from: Option<(V3, Q)>) {
     let now = placed_now(t);
     let (start, q) = from.or(now).unwrap_or(([0.0; 3], [0.0, 0.0, 0.0, 1.0]));
-    w.eating = Some(Eating { hand, thing: t.clone(), start, q, since: w.time, attached: false, lift: if t.item { 0.02 } else { 0.0 }, said: false, asked_at: None });
+    let mut receipt=None;
+    if let Some(food)=t.edible {
+        let id=aligned_item(food.item);
+        if vr_food(food.item) {
+            w.target=None;
+            w.snubbed.insert(t.id,w.time+SNUB);
+            // Recheck cached loot before issuing a single, addressed pickup.
+            if alive(&t.entity) && edible_of(&t.entity).flatten().is_some_and(|x|x.item==food.item) {
+                if let Some((before,requested))=super::consume::request_pull(pl,&t.entity,&id,hand-1) {
+                    receipt=Some(Receipt{owner:pl.instance as usize,id,before,requested});
+                }
+            }
+            if receipt.is_none() {
+                if alive(&t.entity) {place(&t.entity,start,q);}
+                aim(w,None);
+                return;
+            }
+        }
+    }
+    w.eating = Some(Eating { receipt,hand, thing: t.clone(), start, q, since: w.time, attached: false, lift: if t.item { 0.02 } else { 0.0 }, said: false, asked_at: None });
+    if w.eating.as_ref().is_some_and(|e|e.receipt.is_some()) {
+        eat_frame(w,pl);
+        return;
+    }
     log!("[VRReach] holding {} {} (from Rust)\n", t.edible.map(|e| e.how()).unwrap_or("?"), t.id);
     haptic(hand);
 }
@@ -1841,6 +1882,37 @@ fn let_food_go(w: &mut World, back: bool) {
 fn eat_frame(w: &mut World, pl: &Handle) {
     let Some(eat) = w.eating.as_ref() else { return };
     let (hand, e) = (eat.hand, eat.thing.entity.clone());
+    // A successful transaction can despawn the drop immediately. Check the
+    // receipt before checking entity lifetime or the pickup grip's release.
+    if let Some(r)=&eat.receipt {
+        let age=w.time-eat.since;
+        if r.owner!=pl.instance as usize || !(0.0..=1.5).contains(&age) {
+            let_food_go(w,r.owner==pl.instance as usize);
+            aim(w,None);
+        } else if r.requested {
+            if super::consume::finish_pull(pl,r.id,hand-1,r.before) {
+                w.edible.remove(&eat.thing.id);
+                let_food_go(w,true);
+                aim(w,None);
+            }
+        } else if !alive(&e) || age>0.55 {
+            let_food_go(w,true);
+            aim(w,None);
+        } else {
+            let target=eat.thing.id;
+            aim(w,where_of(&eat.thing));
+            let (owner,hub)=offers();
+            // Some freestanding drops only expose an interaction hub.
+            // A hub without a positively identified target is not enough.
+            if owner==Some(target) || (owner.is_none() && hub && looking(pl).is_some_and(|(_,id)|id==target)) {
+                if let Some(r)=w.eating.as_mut().and_then(|a|a.receipt.as_mut()) {
+                    r.requested=true;
+                    use_(w);
+                }
+            }
+        }
+        return;
+    }
     if !alive(&e) {
         w.eating = None;
         return;
@@ -2476,6 +2548,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
         }
     }
     if pl.is_null() || blocked_now(&pl).unwrap_or(false) {
+        if w.eating.as_ref().is_some_and(|e|e.receipt.is_some()) {let_food_go(w,!pl.is_null());}
         aim(w, None);
         w.target = None;
         w.hush = None;
@@ -2721,7 +2794,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
     };
     // What the grip would take: this thing, or the one beside it the game keeps its loot prompt on.
     // (Ours: pointed at, never one beside it -- the list shown would be the other's, and the outline on it, r28.)
-    let offered = if owner == Some(thing.id) || (hub && looked == Some(thing.id)) {
+    let offered = if thing.edible.is_some() || owner == Some(thing.id) || (hub && looked == Some(thing.id)) {
         Some(thing.clone())
     } else if let Some(owner) = owner.filter(|_| how != Kind::Point) {
         w.things.iter().find(|t| t.id == owner).filter(|o| o.pos.zip(thing.pos).is_some_and(|(a, b)| len(sub(a, b)) <= BESIDE)).cloned()
@@ -2729,7 +2802,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
         None
     };
     // food and far loot: the game's word waits for the take
-    let offered = offered.or_else(|| (thing.edible.is_some() || (thing.far && how != Kind::Near)).then(|| thing.clone()));
+    let offered = offered.or_else(|| (thing.far && how != Kind::Near).then(|| thing.clone()));
     let t = w.target.as_mut().expect("set above");
     t.offered = offered.clone();
     t.confirmed = offered.is_some();
@@ -2769,7 +2842,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
         // In reach: the grip closing on it takes it.
         if hd_grip && !hd_prev {
             if offered.edible.is_some() {
-                hold_food(w, hand, &offered, None);
+                hold_food(w, &pl, hand, &offered, None);
                 w.target = None;
                 return;
             }
@@ -2797,7 +2870,7 @@ fn world_update(w: &mut World, dt: f64, marks: &mut [Option<Mark>; 2]) {
                 if let Some(e) = offered.edible {
                     log!("[VRReach] pulled {} {} (from Rust)\n", e.how(), offered.id);
                 }
-                if !(offered.item && pull(w, hand, &offered)) {
+                if !(offered.item && pull(w, hand, &offered)) && !offered.edible.is_some_and(|e|vr_food(e.item)) {
                     take(w, hand, &offered);
                 }
                 return;
@@ -2872,7 +2945,7 @@ pub(in crate::mechanics) fn hold(point: V3, seconds: f64) {
 pub(in crate::mechanics) fn hand_busy(hand: usize, near_pickup: bool) -> bool {
     with(|s| {
         let w = &s.world;
-        if w.flight.as_ref().is_some_and(|f| f.hand == hand) {
+        if w.flight.as_ref().is_some_and(|f| f.hand == hand) || w.eating.as_ref().is_some_and(|e|e.hand==hand) {
             return true;
         }
         let Some(t) = w.target.as_ref().filter(|t| t.hand == hand) else { return false };

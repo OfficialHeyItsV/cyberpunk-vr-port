@@ -627,9 +627,12 @@ fn turn_to_mouth(h: &mut Held, pl: &Handle, side: usize) -> Option<f64> {
     Some(yaw)
 }
 fn begin(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model: &'static Model) -> bool {
+    begin_in(s,pl,side,id,kind,model,false)
+}
+fn begin_in(s: &mut State, pl: &Handle, side: usize, id: [u64; 2], kind: i32, model: &'static Model, caught: bool) -> bool {
     let tdbid = record(&id);
     let detached=drug(model)==226 && s.opened.get(&tdbid)==Some(&true);
-    if occupied(s,side) || wanted_side(s,model,tdbid).is_some_and(|k|k!=side){return false}
+    if occupied(s,side) || (!caught && wanted_side(s,model,tdbid).is_some_and(|k|k!=side)){return false}
     // One active portion per inventory record. Selecting it while it is in
     // the world recalls that same portion, never a second usable copy.
     if kind == HEAL {
@@ -707,7 +710,7 @@ fn body_of(s: &mut State, h: &Held) -> &'static super::smoke_toss::Body {
         let lo = mul(v3(h.bounds.0),h.scale);
         let hi = mul(v3(h.bounds.1),h.scale);
         let t = con::thrown(lo,hi);
-        super::smoke_toss::body(if model.sip && model.hold == con::UP { "upright drink" } else { "food or drink" }, t.centre, t.long, t.thin, t.probe, t.arm, t.flat, t.inertia, 0.5*(hi[2]-lo[2]))
+        super::smoke_toss::body(if model.sip && model.hold == con::UP { "upright drink" } else { "food or drink" }, t.centre, t.long, t.thin, t.probe, t.arm, t.flat, t.inertia, 0.5*(hi[2]-lo[2]),mul(sub(hi,lo),0.5))
     })
 }
 // CON-20. Keep ownership of the physical object across handoffs, flight and rest.
@@ -738,7 +741,7 @@ fn throw(s: &mut State, pl: &Handle, side: usize) {
     let def = body_of(s, &h);
     prop_detach(&mut h.glass);
     if let Some(l) = h.liquid.as_mut() { prop_detach(l); }
-    if !super::smoke_toss::fly(path,def,h.glass.id) {
+    if !super::smoke_toss::fly(path,def,h.glass.id,h.done) {
         s.held[side] = Some(h);
         put_away(s,side,"no release pose");
         return;
@@ -2044,6 +2047,7 @@ include!("consume_pours.rs");
 #[derive(Default)]
 struct Interaction {
     armed_drop: [Option<u64>;2],
+    backpack: [Option<u64>;2],
     tab_down: [bool;2],
     trigger: [bool;2],
     target: [Option<(u64,AccessKind)>;2],
@@ -2055,6 +2059,39 @@ struct Interaction {
 // starts with an empty hand. Only a new squeeze on an attached item can drop it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GripAction { Idle, Press, Drop }
+
+// Yaw only. Looking down should not lower either shoulder. The larger
+// exit envelope prevents a second buzz when tracking jitters at the edge.
+fn over_shoulder(delta: V3, forward: V3, inside: bool) -> bool {
+    let [x,y,_] = forward;
+    let len=x.hypot(y);
+    if len < 0.15 { return false; }
+    let side=((delta[0]*y-delta[1]*x)/len).abs();
+    let back=-(delta[0]*x+delta[1]*y)/len;
+    let pad=if inside {0.035} else {0.0};
+    (0.105-pad..=0.415+pad).contains(&side)
+        && (0.055-pad..=0.425+pad).contains(&back)
+        && (-0.285-pad..=0.155+pad).contains(&delta[2])
+}
+fn backpack_frame(s:&mut State, side:usize, pose:Option<(V3,V3)>, released:bool) -> bool {
+    let previous=s.input.backpack[side].take();
+    let Some((delta,forward))=pose else {return false};
+    let Some(h)=s.held[side].as_ref() else {return false};
+    let id=h.glass.id;
+    // The inventory already owns this unit. No refunds for spent portions,
+    // detached finger food, neck devices, or empties.
+    if !stocked(h) || h.portion || h.extracted || h.tdbid==0
+        || s.second.as_ref().is_some_and(|a|a.source==id && a.spec.kind.portion())
+        || !over_shoulder(delta,forward,previous==Some(id)) { return false; }
+    if previous!=Some(id) {pulse(side,1.0,82);}
+    if released {
+        s.input.armed_drop[side]=None;
+        put_away(s,side,"backpack");
+        return true;
+    }
+    s.input.backpack[side]=Some(id);
+    false
+}
 
 fn grip_frame(s: &mut State, down: [bool; 2], block: bool) -> [GripAction; 2] {
     let previous = std::mem::replace(&mut s.grip, down);
@@ -2391,9 +2428,9 @@ fn discard_lid(s:&mut State,mut x:Offhand) {
     let tossed=x.path.take().is_some_and(|path|{
         let def=*s.lid_bodies.entry((x.part.mesh,a.bits)).or_insert_with(||{
             let t=con::thrown(a.min,a.max);
-            super::smoke_toss::body("removed lid",t.centre,t.long,t.thin,t.probe,t.arm,t.flat,t.inertia,0.0)
+            super::smoke_toss::body("removed lid",t.centre,t.long,t.thin,t.probe,t.arm,t.flat,t.inertia,0.0,[0.0;3])
         });
-        super::smoke_toss::fly(path,def,x.part.id)
+        super::smoke_toss::fly(path,def,x.part.id,false)
     });
     grasp_off(s,x.hand);
     if tossed {
@@ -2730,6 +2767,7 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         if !block {loose_frame(s);}
         // The receiving grip is sampled before ownership changes. Its own
         // release must not arm a drop or draw a healing device.
+        let previous=s.grip;
         let grips=grip_frame(s,grip,block);
         let owned=[0,1].map(|k|s.held[k].is_some() || occupied(s,k));
         let grabbed=transfer_frame(s,pl,grips,block);
@@ -2738,7 +2776,19 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         let nozzle=keg_hand(s).map_or(1,|k|1-k);
         used[nozzle]|=tap_frame(s,pl,trig[nozzle],block);
         for side in 0..2 {
-            held_frame(s, pl, side, trig[side], grips[side] == GripAction::Drop, dt, block);
+            let released=previous[side] && !grip[side];
+            let pack = if block || s.held[side].is_none() { None } else {
+                sp::view_world().zip(hand_world(side)).map(|((eye,q),hand)| {
+                    // Anchor the zones to body yaw when the player turns
+                    // their head, while following seated/standing eye height.
+                    let body=m::<[f32;4]>(pl,"GetWorldOrientation",&[]).ok().map(f4)
+                        .filter(|v| (0.98..=1.02).contains(&v.iter().map(|x|x*x).sum::<f64>()));
+                    (sub(hand,eye),qrot(body.unwrap_or(q),[0.0,1.0,0.0]))
+                })
+            };
+            if !backpack_frame(s,side,pack,released) {
+                held_frame(s, pl, side, trig[side], grips[side] == GripAction::Drop, dt, block);
+            }
             used[side]|=owned[side] || s.input.nearby[side];
             if block || (!occupied(s,side) && s.held[side].is_none()){s.input.mouth[side]=Cue::default();}
         }
@@ -2764,6 +2814,24 @@ pub(super) fn lost() {
         s.grip = [false; 2];
     }
 }
+// The scripted transaction is addressed to the actual pulled entity.
+// Never synthesize stock and never select the next unrelated loot prompt.
+pub(super) fn request_pull(pl:&Handle, source:&Handle, id:&[u64;2], side:usize) -> Option<(i32,bool)> {
+    let kind=kind_of(id);
+    if blocked() || !(FOOD..=ALCOHOL).contains(&kind)
+        || !with(pl,|s|there(s) && catch_free(s,pl,id,side)) {return None;}
+    let before=stock(pl,id)?;
+    match script_num("VRConPull",&[A::H(pl),A::H(source),item(id)])? as i32 {
+        0=>Some((before,false)),
+        1=>Some((before,true)),
+        _=>None,
+    }
+}
+pub(super) fn finish_pull(pl:&Handle, id:[u64;2], side:usize, before:i32) -> bool {
+    if blocked() || !received(before,stock(pl,&id)) {return false;}
+    let kind=kind_of(&id);
+    with(pl,|s|catch_in_hand(s,pl,id,kind,side))
+}
 /// The script is in the game (the wheel makes its food and drink discs only then).
 pub(super) fn present(pl: &Handle) -> bool {
     !pl.is_null() && with(pl, there)
@@ -2776,6 +2844,28 @@ pub(super) fn kind_of(id: &[u64; 2]) -> i32 {
 pub(super) fn holding(pl: &Handle, side: usize) -> Option<(u64, i32)> {
     with(pl, |s| s.held[side.min(1)].as_ref().filter(|h| stocked(h) && h.tdbid!=0).map(|h| (h.tdbid,wheel_kind(h.tdbid,h.kind))))
 }
+fn received(before:i32, now:Option<i32>) -> bool {
+    before>=0 && now.is_some_and(|qty|qty>before)
+}
+fn catch_free(s:&State, pl:&Handle, id:&[u64;2], side:usize) -> bool {
+    let key=record(id);
+    side < 2 && key!=0 && hand_free(s,pl,side)
+        && !s.held.iter().flatten().chain(s.dropped.iter().map(|d|&d.held))
+            .any(|h|h.tdbid==key && stocked(h))
+}
+fn catch_in_hand(s:&mut State, pl:&Handle, id:[u64;2], kind:i32, side:usize) -> bool {
+    if !(FOOD..=ALCOHOL).contains(&kind) || !catch_free(s,pl,&id,side) { return false; }
+    // As with a grip swap, keep the actual receiving hand. All model, pose,
+    // accessory, opening, drink and first-bite logic is shared with the wheel.
+    if !begin_in(s,pl,side,id,kind,data::food_draw(record(&id),kind),true) {return false;}
+    s.input.armed_drop[side]=None;
+    s.input.backpack[side]=None;
+    s.grip[side]=true;
+    cvr_rig::vrik::hand_claim::claim(side as i32,true);
+    pulse(side,1.0,64);
+    true
+}
+
 /// The wheel and explicit world actions use the same hand policy and the
 /// same draw. Only a second selection on the wheel toggles a held item off.
 fn draw_hand(s: &State, pl: &Handle, first: usize) -> Option<usize> {
