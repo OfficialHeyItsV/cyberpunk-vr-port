@@ -156,6 +156,7 @@ pub unsafe extern "C" fn cvr_xr_cycle_hands(input: *const CycleHandsIn) {
             scanner_hand: &mut scanner_hand,
         };
         crate::hands::cvr_xr_locate_hands(&frame, &out);
+        let grip_stamp = crate::tracking::now_us();
         let actions = InputActions {
             session,
             local_space: local,
@@ -187,6 +188,7 @@ pub unsafe extern "C" fn cvr_xr_cycle_hands(input: *const CycleHandsIn) {
         let guard = hands.lock.lock();
         *hands.hands.get(&guard) = local_hands;
         *hands.motion.get(&guard) = local_motion;
+        crate::tracking::record_grips(&guard, &inp.base, &local_motion, grip_stamp, gameplay_active && sync_res == xr::Result::SUCCESS);
         *hands.aim_filter.get(&guard) = local_aim_filter;
         {
             // The hand sample's stamp and head (the coherent view anchor's reference).

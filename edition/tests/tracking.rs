@@ -46,6 +46,8 @@ mod tracking {
     type R<T> = Result<T, String>;
     thread_local! {
         static INPUT: Cell<[V4;5]>=const{Cell::new([[0.;4];5])};
+        static MID: Cell<(f32,[f32;3])>=const{Cell::new((-1.,[0.;3]))};
+        static PRIOR: Cell<(f32,[f32;3])>=const{Cell::new((-1.,[0.;3]))};
         pub(super) static HITS: Cell<i32>=const{Cell::new(0)};
     }
     #[derive(Default)]
@@ -65,6 +67,12 @@ mod tracking {
     }
     fn native_frame(_: &str) -> Option<[V4; 5]> {
         Some(INPUT.get())
+    }
+    fn grip_trail(_: f32) -> [(f32, [f32; 3]); 6] {
+        let mut trail = [(-1., [0.; 3]); 6];
+        trail[0] = MID.get();
+        trail[1] = PRIOR.get();
+        trail
     }
     fn fast_told(_: i32) -> Option<i32> {
         None
@@ -328,8 +336,93 @@ mod tracking {
         }
     }
     #[test]
+    fn grip_between_game_frames_must_support_this_cut() {
+        for scale in [1., 0.15, 0.40] {
+            for (name, when, x, y, tag, delta, expect) in [
+                ("aligned", 11, 0.05, 0., 1., 23, 1),
+                ("phase", 3, 0.05, 0., 1., 11, 1),
+                ("wrong start", 3, 0.05, 0., 1., 11, 0),
+                ("stale start", 3, 0.05, 0., 1., 11, 0),
+                ("no intermediate", 11, -0.44, 0., 1., 23, 0),
+                ("unrelated arc", 11, 0., 0.31, 1., 23, 0),
+                ("old", -6, 0., 0., 1., 23, 0),
+                ("future", 31, 0., 0., 1., 23, 0),
+                ("recenter", 11, 0., 0., 2., 23, 0),
+                ("impossible speed", 7, 0., 0., 1., 14, 0),
+            ] {
+                super::blade::reset();
+                HITS.set(0);
+                let p = Handle::npc();
+                let mut s = State::default();
+                let mut tick = |ms: i32, x: f32, serial: f32| {
+                    INPUT.set([
+                        [ms as f32, ms as f32, 0., 0.], [0.; 4],
+                        [x, 0., 0., serial], [0.; 4], [0., 0., 0., 1.],
+                    ]);
+                    super::gesture_time::TIME.set(ms as f64 / 1000.);
+                    for _ in 0..3 {
+                        ordinary_update(&mut s, scale * 0.022, &p, &p,
+                            [x, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                    }
+                };
+                for j in 0..=50 { tick(j * 22, -0.44, 1.); }
+                MID.set(((1100 + when) as f32, [x, y, 0.]));
+                PRIOR.set(match name {
+                    "phase" => (1089., [-0.44, 0., 0.]),
+                    "wrong start" => (1089., [0.40, 0., 0.]),
+                    "stale start" => (1060., [-0.44, 0., 0.]),
+                    _ => (-1., [0.; 3]),
+                });
+                tick(1100 + delta, 0.44, tag);
+                MID.set((-1., [0.; 3]));
+                PRIOR.set((-1., [0.; 3]));
+                tick(1100 + delta + 22, 0.44, tag);
+                assert_eq!(HITS.get(), expect, "{name} at {scale}");
+            }
+        }
+    }
+    #[test]
+    fn two_tick_cut_and_return_at_display_rate() {
+        for scale in [0.15, 0.40, 1.] {
+            for ms in [10, 11, 12, 13] {
+                for (mirror, duplicate) in [(-1., false), (1., false), (-1., true), (1., true)] {
+                    super::blade::reset();
+                    HITS.set(0);
+                    let p = Handle::npc();
+                    let mut s = State::default();
+                    let mut j = 0;
+                    let mut tick = |x: f32| {
+                        let x = x * mirror;
+                        let stamp = (j * ms) as f32;
+                        INPUT.set([
+                            [stamp, j as f32, 0., 0.], [0.; 4],
+                            [x, 0., 0., 1.], [0.; 4], [0., 0., 0., 1.],
+                        ]);
+                        super::gesture_time::TIME.set(stamp as f64 / 1000.);
+                        for _ in 0..2 {
+                            ordinary_update(&mut s, scale * ms as f64 / 1000., &p, &p,
+                                [x, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                        }
+                        j += 1;
+                    };
+                    for _ in 0..110 { tick(-0.44); }
+                    for pass in 1..=6 {
+                        let sign = if pass % 2 == 1 { 1. } else { -1. };
+                        if pass != 3 { tick(sign * 0.05); } // one observed return spans the whole arc
+                        if duplicate && pass == 1 {
+                            tick(sign * 0.05);
+                            assert_eq!(HITS.get(), 0, "repeated position alone confirmed a hit");
+                        }
+                        for _ in 0..5 { tick(sign * 0.44); }
+                        assert_eq!(HITS.get(), pass, "{scale}, {ms} ms, mirror {mirror}");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn sparse_first_cut_waits_for_follow_through() {
-        for scale in [1., 0.22] {
+        for scale in [1., 0.22, 0.15, 0.4] {
             for (next, lateral, serial, delay, expected) in [
                 (0.40, 0., 1., 1, 1),
                 (0.375, 0., 1., 1, 0),
@@ -337,6 +430,10 @@ mod tracking {
                 (0.375, 0.12, 1., 1, 0),
                 (0.40, 0., 2., 1, 0),
                 (0.40, 0., 1., 4, 0),
+                (0.40, 0., 1., 2, 0),   // too little follow-through after a repeat
+                (0.475, 0., 1., 2, 1),  // clear movement after one repeat
+                (0.475, 0., 1., 3, 0),  // two repeats exhaust the grace period
+                (-0.40, 0., 1., 2, 0),  // repeated tracking spike and snap back
             ] {
                 super::blade::reset();
                 HITS.set(0);
@@ -356,6 +453,10 @@ mod tracking {
                 for j in 0..=50 { tick(j, -0.40, 0., 1.); }
                 tick(51, 0.375, 0., 1.);
                 assert_eq!(HITS.get(), 0);
+                for j in 1..delay {
+                    tick(51+j, 0.375, 0., 1.);
+                    assert_eq!(HITS.get(), 0);
+                }
                 tick(51+delay, next, lateral, serial);
                 tick(52+delay, next, lateral, serial);
                 assert_eq!(HITS.get(), expected, "next {next}, lateral {lateral}, serial {serial}, delay {delay}");
