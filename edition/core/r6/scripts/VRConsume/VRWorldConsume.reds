@@ -33,6 +33,25 @@ public func VRConWorldTaken(player: ref<GameObject>, itemID: ItemID) -> Void {
   }
 }
 
+// Physical pull. A loose drop that exposes no transaction stock needs
+// its own native Take prompt (0). A refused transfer must never be retried
+// through a second input (-1). Success still needs a player count receipt.
+public func VRConPull(player: ref<GameObject>, source: ref<GameObject>, itemID: ItemID) -> Int32 {
+  let ts: ref<TransactionSystem>;
+  if !IsDefined(player) || !IsDefined(source) || !Equals(player, GetPlayer(source.GetGame())) ||
+     Equals(source.GetEntityID(), player.GetEntityID()) || VRConKind(itemID) == 0 {
+    return -1;
+  }
+  ts = GameInstance.GetTransactionSystem(player.GetGame());
+  if ts.GetItemQuantity(source, itemID) <= 0 {
+    return 0;
+  }
+  if ts.TransferItem(source, player, itemID, 1) {
+    return 1;
+  }
+  return -1;
+}
+
 @wrapMethod(RPGManager)
 public final static func ConsumeItem(obj: wref<GameObject>, evt: ref<InteractionChoiceEvent>) -> Bool {
   let choice: LootChoiceActionWrapper;

@@ -306,7 +306,8 @@ fn hook_can_dual_wield(call: &mut Call) {
 }
 
 fn hook_shoot_enter(call: &mut Call) {
-    if !in_range() {
+    let range=in_range();
+    if !range && !super::smoke_toss::has_drops() {
         return;
     }
     let pl = super::belt::player();
@@ -335,6 +336,8 @@ fn hook_shoot_enter(call: &mut Call) {
         return;
     }
     if let Some((origin, dir)) = muzzle_ray(&gun) {
+        super::smoke_toss::shot(origin,dir);
+        if !range {return;}
         let shotgun = is_shotgun_weapon(&gun);
         cvr_host::vlog!("[Range] shot captured origin=[{:.2},{:.2},{:.2}] dir=[{:.3},{:.3},{:.3}] shotgun={shotgun}\n", origin[0], origin[1], origin[2], dir[0], dir[1], dir[2]);
         let ray = ShotRay {

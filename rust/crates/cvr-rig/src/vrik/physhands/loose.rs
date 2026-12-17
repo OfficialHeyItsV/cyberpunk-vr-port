@@ -190,22 +190,61 @@ fn out_of(c: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+// Only copy numerical bounds out of the existing validated PhysX census.
+// The simulation thread must never wait for the render/game thread.
+pub static TRACK_DROPS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[derive(Clone, Copy, Default)]
+pub struct LooseBounds {
+    pub key: (u64, u64),
+    pub centre: [f64; 3],
+    pub half: [f64; 3],
+}
+#[derive(Default)]
+pub struct LooseFrame {
+    pub time: f64,
+    pub bounds: Vec<LooseBounds>,
+}
+static DROP_FRAME: std::sync::Mutex<LooseFrame> =
+    std::sync::Mutex::new(LooseFrame {time:0.0,bounds:Vec::new()});
+pub fn read_drop_frame(last:f64, into:&mut LooseFrame) -> bool {
+    let Ok(s)=DROP_FRAME.try_lock() else {return false};
+    if s.time <= last {return false;}
+    into.time=s.time;
+    into.bounds.clone_from(&s.bounds);
+    true
+}
+
 static mut LOOSE_SNAP: LooseShapesNear = LooseShapesNear { s: [NearShape::ZERO; MOST_LOOSE_NEAR], n: 0, at: 0 };
 /// PublishLooseNear: within 25 cm of a hand's body (as the step left it); a hand let through loose things
 /// (loose_from) has none.
 pub unsafe fn publish_loose_near(st: &Step) {
+    let mut frame=if TRACK_DROPS.load(Relaxed) {DROP_FRAME.try_lock().ok()} else {None};
+    if let Some(s)=frame.as_mut() {
+        s.time=st.when;
+        s.bounds.clear();
+        if s.bounds.capacity()<MOST_LOOSE { s.bounds.reserve(MOST_LOOSE); }
+    }
     let snap = &mut LOOSE_SNAP;
     snap.n = 0;
     let tick = tick_ms();
     let f = loose_front;
     for e in &loose[f][..loose_n[f]] {
-        if snap.n >= MOST_LOOSE_NEAR {
+        if frame.is_none() && snap.n >= MOST_LOOSE_NEAR {
             break;
         }
         if !loose_alive(e.actor, e.user) {
             continue;
         }
         let b = px::world_bounds(e.actor);
+        if let Some(s)=frame.as_mut() {
+            let half=[0,1,2].map(|i|f64::from(b.hi[i]-b.lo[i])*0.5);
+            let centre=[0,1,2].map(|i|f64::from(st.origin[i])+f64::from(b.lo[i])+half[i]);
+            if half.iter().all(|v|(0.0005..=0.6).contains(v)) && centre.iter().all(|v|v.is_finite()) {
+                // Identity only. No pointer is dereferenced outside this step.
+                s.bounds.push(LooseBounds{key:(e.user,e.actor as usize as u64),centre,half});
+            }
+            if snap.n>=MOST_LOOSE_NEAR {continue;}
+        }
         let mut close = false;
         for side in 0..2 {
             if close {

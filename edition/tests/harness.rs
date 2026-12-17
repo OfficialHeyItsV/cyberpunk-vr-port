@@ -63,9 +63,9 @@ mod smoke_toss{
  use super::*;pub struct Path;
  impl Path{pub fn start(_:usize)->Self{Path} pub fn sample(&mut self,_:&Handle,_:V3,_:Q){}}
  pub type Body=();
- pub fn body(_: &'static str,_:V3,_:V3,_:Option<V3>,_:f64,_:f64,_:f64,_:f64,_:f64)->&'static Body{&()}
+ pub fn body(_: &'static str,_:V3,_:V3,_:Option<V3>,_:f64,_:f64,_:f64,_:f64,_:f64,_:V3)->&'static Body{&()}
  pub fn reclaim(_:u64)->bool{FLYING.replace(false)}
- pub fn fly(_:Path,_:&Body,_:u64)->bool{FLYING.set(true);true}
+ pub fn fly(_:Path,_:&Body,_:u64,_:bool)->bool{FLYING.set(true);true}
  pub fn food_pose(_:u64)->Option<(V3,Q)>{FLYING.get().then_some((ZERO,Q0))}
 }
 mod reach{pub fn choice_hub_up()->bool{false}}
