@@ -45,7 +45,7 @@ def main():
     assert len(models) == 83 and len(stages) == 108
     materials = {k for k in resources if k.startswith("vr147_") and k.endswith(".mi")}
     textures = {k for k in resources if k.startswith("vr147_") and k.endswith(".xbm")}
-    assert len(materials) == 53 and len(textures) == 39
+    assert len(materials) == 51 and len(textures) == 37
     assert all(dependencies[m] & materials for m in models)
     assert materials <= set().union(*(dependencies[m] for m in models))
     assert textures <= set().union(*(dependencies[m] for m in materials))
@@ -54,6 +54,15 @@ def main():
         if plate in materials:
             assert f"vr147_plate{i}_d.xbm" in dependencies[plate]
             assert plate in dependencies[catalog[i]["meshes"][0]], i
+    cans = [r for r in catalog.values() if r["action"] == "Pop tab and sip"]
+    assert len(cans) == 24
+    for can in cans:
+        mesh, = can["meshes"]
+        assert "vr147_metal.mi" in dependencies[mesh], mesh
+    for i in (105, 106):
+        assert not any(f"hiportrait{i}" in name for name in resources)
+        for mesh in catalog[i]["meshes"]:
+            assert f"vr147_hiwrap{i}.mi" in dependencies[mesh]
     runtime = read("runtime.json")
     pours = {k for k in runtime if k.startswith("core/archive/pc/mod/vr_pour_")}
     assert len(pours) == 3

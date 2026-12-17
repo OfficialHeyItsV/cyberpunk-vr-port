@@ -1,8 +1,8 @@
 # Cyberpunk VR for game 2.50
 
-**[Install the r147 ZIP or rebuild it from source](INSTALL.md)**. This release includes the drink textures.
+**[Install the r148 ZIP or rebuild it from source](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
 
-**[r147](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r148](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -17,10 +17,10 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r147"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r148"
 ```
 
-4. Install **CyberpunkVR-2.50-r147-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-2.50-r148-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
 The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,034 item resources](resources.json) including the 39 drink textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r143 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
@@ -164,7 +164,7 @@ cargo test --locked --manifest-path rust/Cargo.toml -p cvr-host -p cvr-input -p 
 
 Blender checked all 150 Trailerbrew grain and liquid combinations against the glass. The grain and beer components share one orientation decision at each of three fill levels. The [private surface builder](held_surfaces.py) prepares 53 held props from installed assets. It preserves original game paths and creates a separate archive for the hand renderer. The custom catalog uses cooked mesh backs for opaque films and printed surfaces. Transparent shells retain their original wall geometry.
 
-The r147 offline checks covered 38 drinks, 191 meshes, 5,400 liquid orientations and 269 viewer configurations. Lighting, transparency and grip comfort still need headset testing.
+For r148 we checked 38 exported meshes and 29 texture maps, including the open and sealed geometry of all 24 cans. The viewer tests covered 320 stage and grip combinations. Lighting, transparency and grip comfort still need headset testing.
 
 The r138 audit checked all 1,707 resources and compared the 4,650 bottle fill meshes with the offline viewer. All 77 simulated interaction tests passed. Test the bottles in the headset under bright and dark lighting to assess the final glass rendering.
 

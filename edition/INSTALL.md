@@ -1,4 +1,4 @@
-# Install the r147 Beta Patch
+# Install the r148 Beta Patch
 
 The ZIP and source tag include the updated drink models and artwork.
 
@@ -9,7 +9,7 @@ This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires
 1. Back up your active profile. Confirm the game starts in VR with the 0.2.8.5 port and an active OpenXR runtime.
 2. Use 2.50-compatible versions of RED4ext, redscript, Cyber Engine Tweaks, Codeware, ArchiveXL and TweakXL. Follow each mod’s own prerequisites.
 3. Close the game. Use a clean overlay so the previous drink archive cannot remain active after an upgrade.
-4. Download **[CyberpunkVR-2.50-r147-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r147/CyberpunkVR-2.50-r147-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
+4. Download **[CyberpunkVR-2.50-r148-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r148/CyberpunkVR-2.50-r148-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
 5. In MO2, choose **Install a new mod from an archive**, choose the ZIP, and enable it at higher priority than the base port. If upgrading, use a fresh mod entry and disable the prior Beta Patch and overlapping standalone Eating and Drinking scripts. Keep one active copy of each VRConsume script.
 6. Launch through your manager. Check a can, a bottle and a lidded coffee. Open one, take a sip, set it down and recover it. The remaining drink should stay with that object.
 
@@ -22,9 +22,9 @@ To roll back, disable the overlay and restore the previous profile and mod order
 Use Windows x64, Git, Python 3.11 or later and WolvenKit CLI. The packaging pipeline uses the included native plugin. Supply a new output directory and replace the example paths below.
 
 ```powershell
-git clone --branch cp2077-2.50-r147 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
+git clone --branch cp2077-2.50-r148 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 -B edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r147-public"
+py -3 -B edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r148-public"
 ```
 
 Use `--mods "D:\MO2\mods"` to verify the original port’s files. That check looks for the folder `CyberpunkVRPort-0.2.8.5`. The packaged assets include the mod’s own models, game-derived resources for this patch, the scripts and the native plugin. Install the game and the 0.2.8.5 loader separately.

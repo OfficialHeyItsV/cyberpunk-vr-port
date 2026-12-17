@@ -44,7 +44,7 @@ The swipe test compiles the actual Rust sweep and capsule geometry with a simula
 Use [the installation prerequisites](INSTALL.md) and the `cyberpunk-2.50` branch. Build the public-format ZIP in a new directory.
 
 ```powershell
-py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r147"
+py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r148"
 ```
 
 Close the game before installing. To return to r141, restore the previous mod folder from a complete backup or restore its `cyberpunkvrport/cyberpunkvrport.dll`. The previous source revision is `29e5afb`.

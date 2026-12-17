@@ -36,7 +36,7 @@ The 2.51 underwater composite, cross-eye SSR and hidden-area tile rewrites, ray-
 Use [the installation prerequisites](INSTALL.md) and check out this branch instead of the r138 tag. The following builds the mod-manager ZIP from the included DLL and cooked resources. Set the tool and game paths to their local locations. Use a new output folder.
 
 ```powershell
-py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r147"
+py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r148"
 ```
 
 For a native build follow [the build instructions](INSTALL.md#rebuild-the-native-plugin). This build used Windows x64, MSVC, Rust 1.100.0 and the Windows SDK 10.0.26100.0. The [shader rebuild tool](../tools/asym_tests/edition_250_shaders.py) accepts the original port's shader directory and a new output directory. It checks the stock inputs against [the 2.50 hashes](../tools/asym_tests/edition_250_shaders.json).
