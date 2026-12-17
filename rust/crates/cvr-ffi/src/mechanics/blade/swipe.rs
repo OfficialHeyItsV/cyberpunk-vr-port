@@ -5,6 +5,13 @@ pub(in crate::mechanics) const RETURN_SECONDS: f64 = 0.045;
 pub(in crate::mechanics) const HAND_SAMPLE: f64 = 0.018;
 pub(in crate::mechanics) const EDGE: f32 = 0.20;
 
+/// Only after a katana swipe has supporting XR history. Allow for sample
+/// timing jitter of one 90 Hz sample. The longer window still has to
+/// pass the speed check and a single return cannot exceed 85 cm.
+pub(in crate::mechanics) fn tracked_limit(seconds: f64) -> f64 {
+    ((seconds + 1.0 / 90.0) * 42.0).min(0.85)
+}
+
 // w_katana__common in hand_collision/weapon_shapes.json. Use the centre of
 // the last mesh section when the attachment is missing or still at the grip.
 pub(super) const KATANA_TIP: [f32; 4] = [0.0, -0.0551, 0.9177, 0.0];
@@ -80,7 +87,11 @@ impl Turn {
         let norm2 = x * x + y * y + z * z;
         // A validated XR interval can cover more than 45 cm at the outer station.
         let timed = (0.004..=0.100).contains(&seconds);
-        let limit = if timed { (seconds as f32 * 36.).clamp(0.45, 1.85) } else { 0.45 };
+        let limit = if timed {
+            (seconds as f32 * 36.).clamp(0.45, 1.85).max(tracked_limit(seconds) as f32)
+        } else {
+            0.45
+        };
         if !norm2.is_finite() || norm2 > limit * limit || now < self.since {
             *self = Self::default();
             return false;
