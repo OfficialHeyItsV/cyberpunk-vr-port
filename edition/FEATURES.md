@@ -166,7 +166,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-03 | v285-r120 | Replace consumed geometry or lower the liquid level after each portion. |
 | CON-04 | v285-r120 | Stow via wheel or press grip to drop a carried item. A recoverable item retains its remaining portions. |
 | CON-05 | v285-r120 | Food and drink from vendors and bars, and what a scene gives V, come into V's hand. |
-| CON-06 | v285-r120 | Draw a healing device at the neck with grip. Activate an inhaler at the mouth with trigger, or press the tip of an injector against the body. |
+| CON-06 | v285-r120 | Draw a healing device at the neck with grip. Activate an inhaler at the mouth with trigger, or seat the injector and squeeze trigger as described in CON-58. |
 | WHL-04 | v285-r120 | The VR wheel's arc has food and drinks between the cigarette and the computer, each opening a second arc of what V carries. |
 | NEU-01 | v285-r120 | A draw on the VR cigarette asks the Neuralware add-on for neural capacity. |
 | CON-08 | v285-r121 | Food that is eaten looks bitten into and eaten down, never smaller. |
@@ -178,7 +178,7 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-16 | v285-r123 | Containers have a separate liquid surface and the liquid level decreases with every sip. Clear glass, ice, a snake pick and a lime wedge. Larger, more translucent ice in the three cocktails. |
 | CON-17 | v285-r123 | Expose food as packaging opens. Reduce the serving after each bite and leave an empty tray or container when appropriate. See [credits](CREDITS.md). |
 | CON-18 | v285-r123 | Take both prototype pills or all three other pills together with one final item action. Items 201, 202, 203 and 206. |
-| CON-19 | v285-r123 | Updates CON-06. Grip at neck, grasp the barrel. Inhaler needs a fresh trigger near the mouth. Injector only activates on a new tip-first press against the player. Game charges, cooldown and restrictions still apply. |
+| CON-19 | v285-r123 | Updates CON-06. Grip at neck, grasp the barrel. Inhaler needs a fresh trigger near the mouth. A tip-first press seats the injector. See CON-58 for the new trigger action. Game charges, cooldown and restrictions still apply. |
 | CON-20 | v285-r123 | Recover a dropped item with a compatible free hand. Keep its stage and effects. Unfinished items leave inventory on expiry. |
 | CON-07 | r120–r124 | VRConsume bridges inventory actions, vendor events and staged consumption. |
 | CON-21 | r124 | Confirm entry with one pulse per target. Use trigger to open or take food, grip to take the syringe and grip again to release a carried item. |
@@ -218,3 +218,5 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-55 | r147 | Ship 38 updated drinks with their labels, glass, openings and liquid stages. The patch supplies all 39 replacement textures. |
 | CON-56 | r148 | Riveted pull tabs on 24 cans, a hinged drinking panel and a recessed finger rest. |
 | CON-57 | r148 | Refresh 30 labels including four NiColas, both Spunky Monkey flavors and both Broseph wraps. |
+| CON-58 | r150 | Seat the healing injector, press trigger for one dose, then pull away to remove it. The thumb follows the press. |
+| CON-59 | r150 | Give one short pulse per hand on entering pickup range. Leave and return to feel it again. |

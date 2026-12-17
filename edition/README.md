@@ -1,6 +1,8 @@
 # Cyberpunk VR for game 2.50
 
-**[Install the r148 ZIP or rebuild it from source](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
+**[Local r150 controls](INJECTOR-150.md)** · [Pulling and stowing items](PICKUP-149.md)
+
+**[Install the public r148 ZIP](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
 
 **[r148](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
@@ -58,7 +60,7 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Sushi | Hold the tray on the left. Point the right hand at an uneaten piece and press right trigger. Eat all six in any order. |
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. The first accepted bite or sip spends one inventory unit and applies the normal game effects. Later portions only change that physical object. |
 | Set down or resume | Squeeze and release grip on a carried item, or use another trigger cycle for a detached lid or portion. Press grip near the resting object to recover it in either free hand. The item retains its opening and remaining portions even when inventory reaches zero. A second copy starts full. It stays available nearby without a timer. Leaving the area by more than 40 m, losing an unused inventory unit or unloading the world can retire it. |
-| Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth or press the injector tip against the body or arm after clearing it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
+| Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth. For an injector, seat the tip against the body or arm, squeeze trigger once, then pull back to remove it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
 | Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press trigger. Successful use plays the game’s inhaler sound and health monitor effect. Each medication retains its own effect and leaves healing charges alone. Squeeze and release grip to drop the spent device. |
 | Health Booster | The case rests on the left palm. Take and discard the cover with two right trigger cycles. Press right trigger at the syringe and release to hold it. You can set down the case. Clear the tip, then touch the body or an arm to inject. Squeeze and release grip to drop the syringe. |
 | Capacity Booster, RAM Jolt, Stamina Booster | Take the lid with right trigger and repeat to discard it. Press right trigger again near the pills to take the handful. |

@@ -32,8 +32,8 @@
 //! dialogue's choices are up.
 //!
 //! THE HEALING ITEM (CON-06): the grip pressed with an empty hand at the front of the neck (NECK) takes V's inhaler or
-//! injector into that hand until another squeeze and release. CON-19: trigger at the
-//! inhaler's mouthpiece, or a fresh end-first press of an injector on V.
+//! injector into that hand until grip release. Trigger at the inhaler outlet,
+//! or seat the healing injector against V and then press its rear button.
 //! Both use VRConHealUse for charges and restrictions. No cyberware.
 use super::belt::{f3, f4, m, native, qmul, qrot, Q, V3};
 use super::consume_data::{self as data, Model, Stage};
@@ -833,6 +833,7 @@ fn carry_distance(h:&Held, p:V3,q:Q, probes:[V3;3])->f64 {
 fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[bool;2] {
     let mut used=[false;2];
     let old=std::mem::take(&mut s.input.nearby);
+    let mut hover=[false;2];
     if block {return used}
     for dst in 0..2 {
         let src=1-dst;
@@ -842,18 +843,17 @@ fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[boo
         let points=reach_probes(pl,dst,hand);
         let limit=if old[dst] {0.112} else {0.090};
         let mut grab=None;
-        if let Some(h)=s.held[src].as_ref().filter(|h|h.glass.shown) {
+        if let Some(h)=s.held[src].as_ref().filter(|h|h.glass.shown && h.contact.pin.is_none()) {
             if let (Some((lp,lq)),Some((p,q)))=(h.local,slot_pose(pl,src)) {
                 let gap=carry_distance(h,add(p,qrot(q,lp)),qmul(q,lq),points);
                 if gap<limit {grab=Some((gap,h.glass.id,None));}
             }
         }
         if !nozzle {
-            for (k,d) in s.dropped.iter().enumerate() {
-                if s.clock-d.held.since < 0.18 {continue}
-                let Some((p,q))=super::smoke_toss::food_pose(d.held.glass.id)else{continue};
-                let gap=carry_distance(&d.held,p,q,points);
-                if gap<limit && grab.is_none_or(|(best,_,_)|gap<best){grab=Some((gap,d.held.glass.id,Some(k)));}
+            if let Some((k,gap))=pickup_target(s,points,limit) {
+                if grab.is_none_or(|(best,_,_)| gap<best) {
+                    grab=Some((gap,s.dropped[k].held.glass.id,Some(k)));
+                }
             }
         }
         // A detached cover or bite can be handed over once the other hand is free.
@@ -867,7 +867,7 @@ fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[boo
                         .fold(f64::INFINITY,f64::min);
                     if gap<limit && grab.is_none_or(|(d,_,_)|gap<=d) {
                         s.input.nearby[dst]=true;
-                        s.input.pickup[dst].near(x.part.id,dst,0.,0.,0.);
+                        hover[dst]=true;
                         if grips[dst]!=GripAction::Press || super::holster::grip_consumed(dst) {continue}
                         prop_show(&mut x.part,false);
                         prop_detach(&mut x.part);
@@ -901,7 +901,7 @@ fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[boo
             if let Some((j,_))=loose {
                 let id=s.loose[j].part.id;
                 s.input.nearby[dst]=true;
-                s.input.pickup[dst].near(id,dst,0.,0.,0.);
+                hover[dst]=true;
                 if grips[dst]==GripAction::Press && !super::holster::grip_consumed(dst) && super::smoke_toss::reclaim(id) {
                     let mut x=s.loose.swap_remove(j);
                     x.hand=dst;
@@ -916,10 +916,10 @@ fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[boo
                 continue;
             }
         }
-        let Some((_,id,world))=grab else {continue};
+        let Some((_,_,world))=grab else {continue};
         s.input.nearby[dst]=true;
         if world.is_some() || accessory(s.held[src].as_ref().unwrap().model).is_none() {
-            s.input.pickup[dst].near(id,dst,0.,0.,0.);
+            hover[dst]=true;
         }
         if grips[dst]!=GripAction::Press || super::holster::grip_consumed(dst) {continue}
         if let Some(index)=world {
@@ -947,20 +947,54 @@ fn transfer_frame(s:&mut State,pl:&Handle,grips:[GripAction;2],block:bool)->[boo
         pulse(dst,0.96,68);
         break;
     }
+    for k in 0..2 {s.input.hover[k].update(k,hover[k] && !used[k],s.clock);}
     used
 }
-fn pickup_target(s:&State,_side:usize,hand:V3)->Option<usize> {
-    // Use the visible bounds of the current stage.
-    let closest = s.dropped.iter().enumerate().filter_map(|(k,d)| {
-        let h = &d.held;
-        if s.clock - h.since < 0.18 { return None; }
-        let (p,q) = super::smoke_toss::food_pose(h.glass.id)?;
-        let gap = con::mouth_dist(con::BAR,v3(h.bounds.0),v3(h.bounds.1),h.scale,p,q,hand);
-        (gap < 0.105).then_some((k,gap))
-    }).min_by(|a,b| a.1.total_cmp(&b.1));
-    closest.map(|(k,_)| k)
+// One query for both hover and pickup. Keep the old raw-controller reach
+// and add the palm and finger probes, using a wider exit radius.
+fn pickup_target(s: &State, points: [V3; 3], limit: f64) -> Option<(usize, f64)> {
+    s.dropped
+        .iter()
+        .enumerate()
+        .filter_map(|(k, d)| {
+            if s.clock - d.held.since < 0.18 {
+                return None;
+            }
+            let h = &d.held;
+            let (p, q) = super::smoke_toss::food_pose(h.glass.id)?;
+            let gap = carry_distance(h, p, q, points);
+            (gap < limit || (gap < 0.105 && carry_distance(h, p, q, [points[0]; 3]) < 0.105))
+                .then_some((k, gap))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+// The neck cue is cleared whenever this hand is busy. Keep proximity
+// feedback independent so that clearing it cannot buzz the hand every frame.
+// Treat overlapping objects as one region until the hand actually exits.
+#[derive(Default)]
+struct Hover {
+    inside: bool,
+    outside_since: Option<f64>,
+}
+impl Hover {
+    fn update(&mut self, side: usize, near: bool, clock: f64) {
+        if let Some(left) = self.outside_since {
+            if clock - left >= 0.08 || clock < left {
+                self.inside = false;
+            }
+        }
+        if near {
+            self.outside_since = None;
+            if !self.inside {
+                pulse(side, 0.74, 54);
+            }
+            self.inside = true;
+        } else if self.inside {
+            self.outside_since.get_or_insert(clock);
+        }
+    }
+}
 
 // CON-19. Lengths in metres, from the LOD0 meshes in the game's component frame.
 // The inhaler's outlet projects from the bottom in +Y. The injector has four
@@ -1044,6 +1078,10 @@ fn inhaler_press(ready: &mut bool, trig: f64, at_mouth: bool) -> bool {
 
 #[derive(Default)]
 struct Contact {
+    pin:Option<Pierce>,
+    press:f64,
+    pressed_until:f64,
+    last:f64,
     clear: bool,
     prev: Option<f64>,
 }
@@ -1078,78 +1116,136 @@ impl Contact {
 // arms and both legs, including when V crouches or leans. Slots are the
 // fallback for a body rig whose joint indices are not published yet.
 fn skin(pl: &Handle, side: usize, tip_w: V3, axis_w: V3) -> Option<(f64, f64)> {
-    use crate::vrik_state_exports as rig;
+    skin_site(pl, side, tip_w, axis_w, None).map(InjectionSite::sense)
+}
+include!("consume_injector.rs");
+fn skin_site(
+    pl: &Handle,
+    side: usize,
+    tip_w: V3,
+    axis_w: V3,
+    locked: Option<usize>,
+) -> Option<InjectionSite> {
     use super::reload_core as rc;
+    use crate::vrik_state_exports as rig;
     let to_model = |p: V3| {
         let v = super::belt::v4(p, 1.0);
-        native::<[f32; 4]>("VRWorldToModel", &[Value::Ptr(v.as_ptr().cast())]).filter(|p|p[3]>0.5).map(f3)
+        native::<[f32; 4]>("VRWorldToModel", &[Value::Ptr(v.as_ptr().cast())])
+            .filter(|p| p[3] > 0.5)
+            .map(f3)
     };
     let tip = to_model(tip_w)?;
     let direction = super::belt::v4(axis_w, 0.0);
-    let axis = sp::norm(f3(native::<[f32; 4]>("VRWorldDirToModel", &[Value::Ptr(direction.as_ptr().cast())]).filter(|p|p[3]>0.5)?));
-    if sp::dot(axis,axis) < 0.95 || sp::dot(tip,tip) > 16.0 { return None; }
+    let axis = sp::norm(f3(native::<[f32; 4]>(
+        "VRWorldDirToModel",
+        &[Value::Ptr(direction.as_ptr().cast())],
+    )
+    .filter(|p| p[3] > 0.5)?));
+    if !((0.95..=1.05).contains(&sp::dot(axis, axis)) && sp::dot(tip, tip) < 16.0) {
+        return None;
+    }
     let skel = slots(pl);
-    let joint = |idx:i32,name:&str| {
-        (0..2048).contains(&idx).then(||rc::bone_pos(idx)).flatten()
-            .filter(|v| v[3] > 0.5).map(f3)
-            .or_else(|| if skel.is_null() { None } else { to_model(rc::slot_world(&skel,name)?.0) })
-            .filter(|p| sp::dot(*p,*p) < 16.0)
+    let joint = |idx: i32, name: &str| {
+        (0..2048)
+            .contains(&idx)
+            .then(|| rc::bone_pos(idx))
+            .flatten()
+            .filter(|v| v[3] > 0.5)
+            .map(f3)
+            .or_else(|| {
+                if skel.is_null() {
+                    None
+                } else {
+                    to_model(rc::slot_world(&skel, name)?.0)
+                }
+            })
+            .filter(|p| sp::dot(*p, *p) < 16.0)
     };
     // SAFETY: snapshot the same integer indices read by the rig on the pose
     // pass. All indices are checked again before querying model positions.
-    let (hips_i,neck_i,head_i,arm_i,elbow_i,wrist_i,thigh_i,knee_i,foot_i) = unsafe {
-        (rig::g_VRHipsIdx,rig::g_VRNeckIdx,rig::g_VRHeadBoneIdx,
-         [rig::g_VRLeftUpperArmIdx,rig::g_VRRightUpperArmIdx],
-         [rig::g_VRLeftForeArmIdx,rig::g_VRRightForeArmIdx],
-         [rig::g_VRLeftBoneIdx,rig::g_VRRightBoneIdx],
-         [rig::g_VRLeftUpLegIdx,rig::g_VRRightUpLegIdx],
-         [rig::g_VRLeftLegIdx,rig::g_VRRightLegIdx],
-         [rig::g_VRLeftFootIdx,rig::g_VRRightFootIdx])
+    let (hips_i, neck_i, head_i, arm_i, elbow_i, wrist_i, thigh_i, knee_i, foot_i) = unsafe {
+        (
+            rig::g_VRHipsIdx,
+            rig::g_VRNeckIdx,
+            rig::g_VRHeadBoneIdx,
+            [rig::g_VRLeftUpperArmIdx, rig::g_VRRightUpperArmIdx],
+            [rig::g_VRLeftForeArmIdx, rig::g_VRRightForeArmIdx],
+            [rig::g_VRLeftBoneIdx, rig::g_VRRightBoneIdx],
+            [rig::g_VRLeftUpLegIdx, rig::g_VRRightUpLegIdx],
+            [rig::g_VRLeftLegIdx, rig::g_VRRightLegIdx],
+            [rig::g_VRLeftFootIdx, rig::g_VRRightFootIdx],
+        )
     };
-    let mut best: Option<(f64, f64)> = None;
-    let mut part = |a: Option<V3>, b: Option<V3>, r: f64| {
+    let mut best: Option<InjectionSite> = None;
+    let mut next = 0;
+    let mut part = |bone: i32, a: Option<V3>, b: Option<V3>, r: f64| {
+        let index = next;
+        next += 1;
+        if locked.is_some_and(|i| i != index) {
+            return;
+        }
         let (Some(x), Some(y)) = (a, b) else { return };
-        if super::belt::dist(x,y) > 0.85 { return; }
+        if super::belt::dist(x, y) > 0.85 {
+            return;
+        }
         let hit = surface(tip, axis, x, y, r);
-        if best.is_none_or(|old| hit.0 < old.0) { best = Some(hit); }
+        if hit.0.is_finite() && hit.1.is_finite() && best.is_none_or(|old| hit.0 < old.gap) {
+            best = Some(InjectionSite {
+                part: index,
+                bone,
+                wrist: wrist_i[side],
+                a: x,
+                b: y,
+                tip,
+                axis,
+                gap: hit.0,
+                facing: hit.1,
+            });
+        }
     };
-    let hips = joint(hips_i,"Hips");
-    let chest = joint(13,"Chest"); // Spine3, as in the rig's calibration table
-    let neck = joint(neck_i,"Neck");
-    let head = joint(head_i,"Head");
-    part(hips,chest,0.151);
-    part(hips,hips,0.141);
-    part(chest,chest,0.155);
-    part(chest,neck,0.089);
-    part(neck,head,0.072);
-    part(head,head,0.106);
+    let hips = joint(hips_i, "Hips");
+    let chest = joint(13, "Chest"); // Spine3, as in the rig's calibration table
+    let neck = joint(neck_i, "Neck");
+    let head = joint(head_i, "Head");
+    part(13, hips, chest, 0.151);
+    part(hips_i, hips, hips, 0.141);
+    part(13, chest, chest, 0.155);
+    part(13, chest, neck, 0.089);
+    part(neck_i, neck, head, 0.072);
+    part(head_i, head, head, 0.106);
     for k in 0..2 {
-        let arm = joint(arm_i[k],["LeftArm","RightArm"][k]);
-        let elbow = joint(elbow_i[k],["LeftForeArm","RightForeArm"][k]);
-        let wrist = joint(wrist_i[k],["LeftHand","RightHand"][k]);
-        part(chest,arm,0.087);
-        part(arm,elbow,0.068);
+        let arm = joint(arm_i[k], ["LeftArm", "RightArm"][k]);
+        let elbow = joint(elbow_i[k], ["LeftForeArm", "RightForeArm"][k]);
+        let wrist = joint(wrist_i[k], ["LeftHand", "RightHand"][k]);
+        part(13, chest, arm, 0.087);
+        part(arm_i[k], arm, elbow, 0.068);
         // Exclude only the gripping fist and its wrist cuff. Counting the
         // grip itself as contact can continuously block a new approach.
         if k == side {
-            let cuff = wrist.zip(elbow).map(|(w,e)| add(w,mul(sp::norm(sub(e,w)),0.064)));
-            part(elbow,cuff,0.049);
+            let cuff = wrist
+                .zip(elbow)
+                .map(|(w, e)| add(w, mul(sp::norm(sub(e, w)), 0.064)));
+            part(elbow_i[k], elbow, cuff, 0.049);
         } else {
-            part(elbow,wrist,0.053);
-            let hand = rc::raw_hand(k).filter(|p|p[3]>0.5).map(f3);
-            part(wrist,hand,0.049);
-            part(hand,hand,0.052);
-            part(hand,rc::pad_model(k),0.042);
+            part(elbow_i[k], elbow, wrist, 0.053);
+            let hand = rc::raw_hand(k).filter(|p| p[3] > 0.5).map(f3);
+            part(wrist_i[k], wrist, hand, 0.049);
+            part(wrist_i[k], hand, hand, 0.052);
+            part(wrist_i[k], hand, rc::pad_model(k), 0.042);
         }
-        let thigh = joint(thigh_i[k],["LeftUpLeg","RightUpLeg"][k]);
-        let knee = joint(knee_i[k],["LegLeft","LegRight"][k]);
-        let foot = joint(foot_i[k],["LeftFoot","RightFoot"][k]);
-        part(hips,thigh,0.116);
-        part(thigh.or(hips),knee,0.105);
-        part(knee,foot,0.072);
-        let toes = (0..2048).contains(&foot_i[k]).then(||rc::bone_rot(foot_i[k])).flatten()
-            .zip(foot).map(|(q,f)| add(f,qrot(q,[0.0,0.115,-0.035])));
-        part(foot,toes,0.064);
+        let thigh = joint(thigh_i[k], ["LeftUpLeg", "RightUpLeg"][k]);
+        let knee = joint(knee_i[k], ["LegLeft", "LegRight"][k]);
+        let foot = joint(foot_i[k], ["LeftFoot", "RightFoot"][k]);
+        part(hips_i, hips, thigh, 0.116);
+        part(thigh_i[k], thigh.or(hips), knee, 0.105);
+        part(knee_i[k], knee, foot, 0.072);
+        let toes = (0..2048)
+            .contains(&foot_i[k])
+            .then(|| rc::bone_rot(foot_i[k]))
+            .flatten()
+            .zip(foot)
+            .map(|(q, f)| add(f, qrot(q, [0.0, 0.115, -0.035])));
+        part(foot_i[k], foot, toes, 0.064);
     }
     best
 }
@@ -1157,17 +1253,14 @@ fn skin(pl: &Handle, side: usize, tip_w: V3, axis_w: V3) -> Option<(f64, f64)> {
 fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q, block: bool) {
     let h = s.held[side].as_mut().unwrap();
     if block || !h.glass.shown || hand_world(side).is_none() {
-        h.contact = Contact::default();
+        clear_injector(h,side);
         h.ready = false;
         return;
     }
     let injector = std::ptr::eq(h.model, &INJECTOR);
     let activate = if injector {
         if s.clock - h.since < 0.20 { return; }
-        let tip = add(wp, qrot(wq, TIP));
-        let sample=skin(pl, side, tip, qrot(wq,[0.0,0.0,-1.0]));
-        s.input.mouth[side].skin(h.glass.id,side,sample);
-        h.contact.step(sample)
+        injection_input(h,pl,side,trig,wp,wq,s.clock,&mut s.input.mouth[side])
     } else {
         let nozzle = add(wp, qrot(wq,OUTLET));
         let gap=mouth_world().map_or(f64::INFINITY,|mw|super::belt::dist(nozzle,mw));
@@ -1175,7 +1268,11 @@ fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q,
         let near=gap<=USE_NEAR;
         inhaler_press(&mut h.ready, trig, near)
     };
-    if !activate || s.clock - h.used < USE_GAP || s.clock < s.next_heal { return; }
+    if !activate {return;}
+    if s.clock - h.used < USE_GAP || s.clock < s.next_heal {
+        if injector {pulse(side,0.3,40);}
+        return;
+    }
     if script_item("VRConHealItem",pl).is_none_or(|id| record(&id) != h.tdbid) {
         put_away(s,side,"healing item changed");
         return;
@@ -1184,14 +1281,17 @@ fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q,
     let r = script_num("VRConHealUse", &[A::H(pl)]).map_or(0, |v| v as i32);
     if r == 1 {
         s.next_heal = s.clock + USE_GAP;
-        if injector { health_monitor(pl); }
+        if injector {
+            if let Some(pin)=h.contact.pin.as_mut(){pin.dosed=true;}
+            health_monitor(pl);
+        }
         pulse(side, 1.0, 145);
         super::smoke::haptic(PULSE_TAKE, side);
     } else {
         pulse(side, 0.3, 40);
         super::smoke::haptic(PULSE_GO, side);
     }
-    let how = if injector { "injector tip pressed against V (CON-19)" } else { "inhaler trigger at mouthpiece (CON-19)" };
+    let how = if injector { "seated injector button pressed" } else { "inhaler trigger at mouthpiece (CON-19)" };
     say(s,&format!("{how}: response {r}"));
 }
 
@@ -1365,7 +1465,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
         let spent=h.done;
         let grips_device=h.syringe || matches!(device,1|2|217);
         grasp_set(s, side, &t, sp_, sq);
-        if let Some(f)=fit {apply_fit(side,f);}
+        if let Some(f)=fit {if device==2 {injector_thumb(side,0.);}else{apply_fit(side,f);}}
         else if device==226 && grips_device {syringe_grip(side,spent);}
         else if grips_device {set_digits(side,(lp,lq),device_contacts(device,spent));}
         if fit.is_none() && device==226 && !grips_device {cradle_case(side);}
@@ -1382,7 +1482,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
     cvr_rig::vrik::hand_claim::claim(side as i32, true);
     let Some((lp, lq)) = h.local else { return };
     let Some((spos, sq)) = slot_pose(pl, side) else {
-        h.contact = Contact::default();
+        clear_injector(h,side);
         h.ready = false;
         return;
     };
@@ -2053,6 +2153,7 @@ struct Interaction {
     target: [Option<(u64,AccessKind)>;2],
     mouth: [Cue;2],
     pickup: [Cue;2],
+    hover: [Hover;2],
     nearby: [bool;2],
 }
 // CON-23. Use the same button for both cycles. A grip which picks something up
@@ -2628,11 +2729,6 @@ fn neck_frame(s: &mut State, pl: &Handle, grips: [GripAction; 2], used:[bool;2])
             s.input.pickup[side]=Cue::default();
             continue;
         };
-        if let Some(i)=pickup_target(s,side,hand) {
-            s.input.pickup[side].near(s.dropped[i].held.glass.id,side,0.,0.,0.);
-            if fresh && !super::holster::grip_consumed(side) {recover(s,pl,side,i);}
-            continue;
-        }
         let d=neck().map_or(f64::INFINITY,|p|super::belt::dist(p,hand));
         if d>NECK+0.025 || super::holster::near_other_holster(side,None) {
             s.input.pickup[side]=Cue::default();
@@ -2707,6 +2803,7 @@ fn there(s: &mut State) -> bool {
     s.there
 }
 fn clear(s: &mut State) {
+    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None);}
     output_feedback(0.,true);
     for x in s.loose.drain(..) {super::smoke_toss::reclaim(x.part.id);}
     for d in s.dropped.drain(..) {
@@ -2789,6 +2886,8 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
             if !backpack_frame(s,side,pack,released) {
                 held_frame(s, pl, side, trig[side], grips[side] == GripAction::Drop, dt, block);
             }
+            let pin=s.held[side].as_ref().and_then(|h|h.contact.pin).map(|c|c.pose);
+            cvr_rig::vrik::arm::injector_pin(side,pin);
             used[side]|=owned[side] || s.input.nearby[side];
             if block || (!occupied(s,side) && s.held[side].is_none()){s.input.mouth[side]=Cue::default();}
         }
@@ -2805,6 +2904,7 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
 }
 /// No player (a save loading, the main menu): what was held goes with the world it was in.
 pub(super) fn lost() {
+    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None);}
     let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(s) = g.as_mut() {
         if s.second.is_some() || !s.loose.is_empty() || !s.dropped.is_empty() || s.held.iter().any(Option::is_some) || s.grasp.iter().any(Option::is_some) {
