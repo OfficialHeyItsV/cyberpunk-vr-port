@@ -177,6 +177,192 @@ mod tracking {
         }
     }
     #[test]
+    fn fast_alternating_cuts_with_one_pose_of_solver_lag() {
+        // The sim advances the grip before the solved transform arrives.
+        // At low source rates an entire cut can fit into that one interval.
+        for hz in [30, 45, 60, 72, 90, 120, 144, 240] {
+            for scale in [1., 0.22, 0.03] {
+                for (copies, pause) in [(1, 2), (2, 2), (4, 2), (1, 0), (2, 0)] {
+                    for (speed, wrist) in [(7., false), (15., false), (23., false), (7., true), (15., true), (23., true)] {
+                        super::blade::reset();
+                        HITS.set(0);
+                        let player = Handle::npc();
+                        let mut s = State::default();
+                        let steps = (0.40_f32 * hz as f32 / speed).ceil() as i32;
+                        let mut j = 0;
+                        let mut solved = -0.2_f32;
+                        let mut tick = |ctrl: f32| {
+                            let t = j as f64 / hz as f64;
+                            let q = if wrist { ctrl / (2. * 0.45) } else { 0. };
+                            let angle = if wrist { solved / 0.45 } else { 0. };
+                            let grip = |x| if wrist { 0. } else { x };
+                            INPUT.set([
+                                [(t*1000.).round() as f32, j as f32, 0., 0.],
+                                [0.; 4], [grip(ctrl), 0., 0., 1.], [0.; 4], [0., 0., -q.sin(), q.cos()],
+                            ]);
+                            for _ in 0..copies {
+                                super::gesture_time::TIME.set(t);
+                                ordinary_update(&mut s, scale / hz as f64, &player, &player,
+                                    [grip(solved), 0., 0., 1.], [angle.sin(), 0., angle.cos(), 0.], [0.; 3]).unwrap();
+                            }
+                            j += 1;
+                            solved = ctrl;
+                        };
+                        for _ in 0..=hz { tick(-0.2); }
+                        for pass in 0..6 {
+                            let side = if pass % 2 == 0 { 1. } else { -1. };
+                            for k in 1..=steps {
+                                tick(side * (0.4 * k as f32 / steps as f32 - 0.2));
+                            }
+                            for _ in 0..pause { tick(side * 0.2); }
+                            if pause > 0 {
+                                assert_eq!(HITS.get(), pass + 1, "hz {hz} x{copies}, scale {scale}, speed {speed}, wrist {wrist}, pass {pass}");
+                            }
+                        }
+                        tick(-0.2);
+                        assert_eq!(HITS.get(), 6, "hz {hz} x{copies}, pause {pause}, scale {scale}, speed {speed}, wrist {wrist}");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn delayed_segments_require_fresh_unspent_motion() {
+        // No late hit for a body step, a held pose, a tracking jump, a
+        // controller moving away from the cut, or a second solver rebound.
+        for (name, command, before, landing, delay, expected) in [
+            ("cut", 0.20, -0.20, 0.20, 1, 1),
+            ("no motion", -0.20, -0.20, 0.20, 1, 0),
+            ("opposite", -0.46, -0.20, 0.20, 1, 0),
+            ("jump", 0.95, -0.20, 0.20, 1, 0),
+            ("stale", 0.20, -0.20, 0.20, 3, 0),
+            ("short", -0.198, -0.20, 0.20, 1, 0),
+            ("miss", 0.20, -0.20, -0.15, 1, 0),
+            ("rebound", 0.20, 0.20, -0.20, 1, 1),
+        ] {
+            super::blade::reset();
+            HITS.set(0);
+            let p = Handle::npc();
+            let mut s = State::default();
+            let mut tick = |j: i32, grip: f32, solved: f32| {
+                INPUT.set([
+                    [(j * 25) as f32, j as f32, 0., 0.],
+                    [0.; 4], [grip, 0., 0., 1.], [0.; 4], [0., 0., 0., 1.],
+                ]);
+                super::gesture_time::TIME.set(j as f64 * 0.025);
+                ordinary_update(&mut s, 0.025, &p, &p,
+                    [solved, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+            };
+            for j in 0..=40 { tick(j, -0.20, -0.20); }
+            for j in 41..41+delay { tick(j, command, before); }
+            tick(41+delay, command, landing);
+            assert_eq!(HITS.get(), expected, "{name}");
+        }
+    }
+    #[test]
+    fn oversized_sample_needs_a_continuous_katana_path() {
+        for scale in [1., 0.22] {
+            for (lead, next, origin, expected) in [
+                (-0.27, 0.28, 1., 1),  // 55 cm of the same fast swipe in 14 ms
+                (-0.40, 0.28, 1., 0),  // isolated displacement
+                (-0.27, 0.28, 2., 0),  // tracking space reset mid-cut
+                (-0.27, 0.87, 1., 0),  // implausible jump even with a lead-in
+                (-0.47, 0.12, 1., 0),  // previous motion went the other way
+            ] {
+                super::blade::reset();
+                HITS.set(0);
+                let p = Handle::npc();
+                let mut s = State::default();
+                let mut tick = |j: i32, x: f32, serial: f32| {
+                    INPUT.set([
+                        [(j * 14) as f32, j as f32, 0., 0.], [0.; 4],
+                        [x, 0., 0., serial], [0.; 4], [0., 0., 0., 1.],
+                    ]);
+                    super::gesture_time::TIME.set(j as f64 * 0.014);
+                    ordinary_update(&mut s, scale * 0.014, &p, &p,
+                        [x, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                };
+                for j in 0..=75 { tick(j, -0.40, 1.); }
+                tick(76, lead, 1.);
+                tick(77, next, origin);
+                assert_eq!(HITS.get(), expected, "lead {lead}, next {next}, serial {origin}");
+            }
+        }
+    }
+    #[test]
+    fn one_frame_backhands_after_a_clear_crossing() {
+        for scale in [1., 0.22] {
+            for (copies, millis) in [(1, 22), (2, 22), (4, 22), (1, 12), (2, 12)] {
+                super::blade::reset();
+                HITS.set(0);
+                let p = Handle::npc();
+                let mut s = State::default();
+                let mut j = 0;
+                let mut tick = |x: f32| {
+                    INPUT.set([
+                        [(j * millis) as f32, j as f32, 0., 0.], [0.; 4],
+                        [x, 0., 0., 1.], [0.; 4], [0., 0., 0., 1.],
+                    ]);
+                    let dt = millis as f64 / 1000.;
+                    super::gesture_time::TIME.set(j as f64 * dt);
+                    for _ in 0..copies {
+                        ordinary_update(&mut s, scale * dt, &p, &p,
+                            [x, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                    }
+                    j += 1;
+                };
+                for _ in 0..90 { tick(-0.4); }
+                tick(-0.08);
+                tick(0.12);
+                tick(0.4);
+                for pass in 1..=6 {
+                    let end = if pass % 2 == 1 { 0.4 } else { -0.4 };
+                    for _ in 0..(50 / millis) { tick(end); }
+                    assert_eq!(HITS.get(), pass);
+                    if pass < 6 { tick(-end); }
+                }
+                for _ in 0..12 { tick(-0.4); }
+                tick(0.4);
+                assert_eq!(HITS.get(), 6, "stale return");
+            }
+        }
+    }
+    #[test]
+    fn sparse_first_cut_waits_for_follow_through() {
+        for scale in [1., 0.22] {
+            for (next, lateral, serial, delay, expected) in [
+                (0.40, 0., 1., 1, 1),
+                (0.375, 0., 1., 1, 0),
+                (-0.40, 0., 1., 1, 0),
+                (0.375, 0.12, 1., 1, 0),
+                (0.40, 0., 2., 1, 0),
+                (0.40, 0., 1., 4, 0),
+            ] {
+                super::blade::reset();
+                HITS.set(0);
+                let p = Handle::npc();
+                let mut s = State::default();
+                let mut tick = |j: i32, x: f32, y: f32, origin: f32| {
+                    INPUT.set([
+                        [(j * 22) as f32, j as f32, 0., 0.], [0.; 4],
+                        [x, y, 0., origin], [0.; 4], [0., 0., 0., 1.],
+                    ]);
+                    for _ in 0..3 {
+                        super::gesture_time::TIME.set(j as f64 * 0.022);
+                        ordinary_update(&mut s, scale * 0.022, &p, &p,
+                            [x, 0., y, 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                    }
+                };
+                for j in 0..=50 { tick(j, -0.40, 0., 1.); }
+                tick(51, 0.375, 0., 1.);
+                assert_eq!(HITS.get(), 0);
+                tick(51+delay, next, lateral, serial);
+                tick(52+delay, next, lateral, serial);
+                assert_eq!(HITS.get(), expected, "next {next}, lateral {lateral}, serial {serial}, delay {delay}");
+            }
+        }
+    }
+    #[test]
     fn no_tracking_motion_no_hit() {
         for wrist in [false, true] {
             assert_eq!(replay(90, 3, 0.05, wrist, false, 16.), 0);

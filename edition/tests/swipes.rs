@@ -481,6 +481,8 @@ mod mechanics {
             assert!(!t.returned_sample([-0.003, 0., 0., 0.], 1.01, 0.01));
             assert!(t.returned_sample([-0.08, 0., 0., 0.], 1.03, 0.02));
             assert!(swipe::Turn::begin([0.05, 0., 0., 0.], 1.).returned_sample([-0.70, 0., 0., 0.], 1.04, 0.04));
+            assert!(swipe::Turn::begin([0.05, 0., 0., 0.], 1.).returned_sample([-0.78, 0., 0., 0.], 1.06, 0.019));
+            assert!(!swipe::Turn::begin([0.05, 0., 0., 0.], 1.).returned_sample([-1.1, 0., 0., 0.], 1.06, 0.019));
         }
 
         #[test]

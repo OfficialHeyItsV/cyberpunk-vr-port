@@ -209,6 +209,8 @@ struct OSample {
     time: f64,
 }
 struct Ordinary {
+    /// One uncorroborated fast katana pose, held only until the next XR sample.
+    pending_cut: Option<OSample>,
     sample: OSample,
     geometry: OSample,
     history: Vec<OSample>,
@@ -661,13 +663,92 @@ fn contact_motion(a: &OSample, b: &OSample, axis: V3, edge: Option<V3>, reach: f
 }
 /// trackedWorldMotion: the XR grip's motion in the world by the tracking basis.
 fn tracked_world_motion(a: &OSample, b: &OSample) -> V4 {
-    let d = sub(v3(a.control), v3(b.control));
+    tracking_vector(sub(v3(a.control), v3(b.control)))
+}
+
+fn tracking_vector(d: V3) -> V4 {
     let basis = crate::blade_natives::tracking_basis();
     if basis[3] < 0.5 {
         return [0.0; 4];
     }
     let (bx, by) = (f64::from(basis[0]), f64::from(basis[1]));
     [(bx * d[0] + by * d[2]) as f32, (by * d[0] - bx * d[2]) as f32, d[1] as f32, 0.0]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+}
+
+/// Expected tip displacement from the XR wrist turn, without grip translation.
+fn wrist_delta(a: &OSample, b: &OSample, axis: V3) -> V3 {
+    // delta = a * conjugate(b). Express its imaginary part in the blade's basis.
+    let (u, v) = (v3(a.rotation), v3(b.rotation));
+    let (s, t) = (f64::from(a.rotation[3]), f64::from(b.rotation[3]));
+    let q = v3(tracking_vector(sub(sub(scaled(u, t), scaled(v, s)), cross(u, v))));
+    let w = s*t + dot(u, v);
+    let r = cross(q, axis);
+    scaled(sub(cross(q, r), scaled(r, -w)), 2.)
+}
+/// Match one late solved segment to the preceding XR interval. A fast cut
+/// can start and finish at the controller before the model moves at all.
+/// Do not spend the same travel twice, or turn a hit reaction into a swing.
+fn delayed_cut(o: &Ordinary, sample: &OSample, old: &OSample, dt: f64, reach: f64, trailing: bool) -> Option<(super::blade::swipe::Motion, f64)> {
+    use super::blade::swipe::Motion;
+    if o.lost || !(0.004..=0.050).contains(&dt) || o.history.len() < 3 || o.history.last()?.id != sample.id {
+        return None;
+    }
+    let before = &o.history[o.history.len() - 3];
+    let seconds = old.time - before.time;
+    if before.time < o.mute || !(0.004..=0.050).contains(&seconds)
+        || o.history[o.history.len() - 2].id != old.id || before.line.is_some() != old.line.is_some()
+    {
+        return None;
+    }
+    let hand = tracked_world_motion(old, before);
+    let displacement = v3(hand);
+    let translation = len(displacement);
+    let rotation = angle(old.rotation, before.rotation);
+    let movement = solved_motion(sample, old);
+    let travel = len(movement);
+    let arm = translation >= 0.22 * rotation && translation >= 0.001;
+    let (intent, spent) = if arm {
+        // A backward kick of the solved blade cannot spend a forward swipe.
+        if dot(displacement, movement) < 0.5 * translation * travel {
+            return None;
+        }
+        // When each cut fits into one sample the solver can still be
+        // completing the outbound stroke as the hand starts its return.
+        let spent = dot(displacement, solved_motion(old, before)) / translation;
+        (translation, spent.max(0.))
+    } else {
+        // A wrist-led cut needs an actual change of blade axis. Pure roll,
+        // translation of V and hand recoil alone cannot supply this arc.
+        let axis = |p: &OSample| sub(p.relative_tip, p.relative_grip);
+        let arc = sub(axis(sample), axis(old));
+        let expected = wrist_delta(old, before, axis(old));
+        let length = len(expected);
+        if length < 0.025 || dot(expected, arc) < 0.5 * length * travel || rotation > 1.6 {
+            return None;
+        }
+        let spent = dot(expected, sub(axis(old), axis(before))) / length;
+        ((rotation * (reach * 0.7).min(0.65)).min(length), spent.max(0.))
+    };
+    let remaining = intent - spent;
+    let distance = remaining.min(travel);
+    let speed = distance / seconds.max(dt);
+    if distance >= 0.025 && speed >= SWING_SPEED {
+        let turn = if arm {
+            v4w(scaled(displacement, distance / translation), 0.)
+        } else {
+            v4w(scaled(movement, distance / travel), 0.)
+        };
+        Some((Motion { hand, turn, seconds: dt.max(seconds) }, speed))
+    } else if trailing && intent >= 0.025 && travel >= 0.008 && travel / dt >= 1.0 && seconds + dt <= 0.060 {
+        // Preserve the last segment of an ongoing pass, without rearming
+        // a second strike on motion already spent by the previous pose.
+        Some((Motion { hand: [0.; 4], turn: [0.; 4], seconds: dt }, 0.))
+    } else {
+        None
+    }
 }
 /// Probe a live episode or a short tracked interval. A katana can be
 /// driven by wrist rotation regardless of how the model is rolled.
@@ -677,13 +758,10 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
     let travel = len(solved_motion(sample, &old));
     let katana = super::blade::katana(weapon);
     let driven = stroke_distance(sample, &old, (reach * 0.5).max(0.10), katana);
-    // The solved weapon may trail the input by a render tick. A fast pass
-    // ending on that tick used to discard the last physical segment. Use
-    // only recent tracked motion, never a stale pose or body translation.
-    let trailing = katana && active && driven <= 0.001 && travel >= 0.008
-        && dt > 0.0 && dt <= 0.060 && travel / dt >= 1.0
-        && o.history.iter().rev().take_while(|p| sample.time - p.time <= 0.060)
-            .any(|p| controller_travel(sample, p, reach) >= 0.025);
+    let delayed = if katana && travel >= 0.008 && (driven < 0.003 || dot(v3(motion), solved_motion(sample, &old)) < 0.) {
+        delayed_cut(o, sample, &old, dt, reach, active && driven < 0.003)
+    } else { None };
+    let recovered_speed = delayed.map_or(0., |(_, speed)| speed);
     let short = if katana {
         allow_short && super::blade::swipe::moving(driven, dt)
     } else if allow_short && super::blade::kind(weapon) > 0 {
@@ -698,10 +776,16 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
             o.history.first().is_some_and(|p| contact_motion(sample, p, forward, edge, reach, false))
         }
     } else { false };
-    let probe = travel > 0.001 && (active || short) && (!katana || driven > 0.001 || trailing);
+    let probe = travel > 0.001 && (delayed.is_some() || ((active || short) && (!katana || driven > 0.001)));
     let strong = probe && ((active && o.strong) || (!active && (weapon_trigger() || super::melee::post_leap_strong(player))));
-    let speed = if active { o.peak } else { cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand, cvr_settings::melee_force::arm_strike_on()) };
-    let tracked = if katana {
+    let speed = if active {
+        o.peak.max(recovered_speed)
+    } else {
+        cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand.max(recovered_speed), cvr_settings::melee_force::arm_strike_on())
+    };
+    let tracked = if let Some((tracked, _)) = delayed {
+        tracked
+    } else if katana {
         // The turn uses player-relative motion. Keep the separate hand delta for thrust intent.
         let solved = solved_motion(sample, &old);
         // A contact can kick the solved blade backwards for a tick. For
@@ -724,6 +808,57 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
     if hit > 0 && active {
         o.began_on_hit = true;
     }
+}
+/// A sparse pose can span the middle of a cut or almost an entire
+/// backhand. Keep the normal jump rejection unless recent motion in the
+/// same tracking space corroborates that specific path.
+fn continuous_cut(o: &Ordinary, sample: &OSample, span: f64, moved: f64) -> bool {
+    let previous = &o.sample;
+    if o.lost || o.history.len() < 2 || !(0.004..=0.05).contains(&span)
+        || moved > super::blade::swipe::tracked_limit(span)
+        || sample.line.is_some() != previous.line.is_some()
+    {
+        return false;
+    }
+    let step = sub(v3(sample.control), v3(previous.control));
+    for before in o.history.iter().rev().skip(1) {
+        let dt = previous.time - before.time;
+        if dt > 0.110 || before.time < o.mute || before.control[3] != previous.control[3] {
+            break;
+        }
+        let lead = sub(v3(previous.control), v3(before.control));
+        let length = len(lead);
+        if dt < 0.004 || length < 0.018 || length / dt < 1.0 || length + moved > 39.0 * (dt + span) {
+            continue;
+        }
+        let alignment = dot(lead, step) / (length * moved);
+        if dt <= 0.050 && alignment >= 0.70 {
+            return true;
+        }
+        // A short flick or unrelated motion cannot justify a large jump.
+        // Require an actual outbound blade movement and a return along it.
+        if alignment <= -0.80 && length >= 0.50 * moved && len(solved_motion(previous, before)) >= 0.15 {
+            return true;
+        }
+    }
+    false
+}
+/// A cut starting from rest has no lead-in. Require a second, distinct
+/// tracking update in the same direction before sweeping the combined path.
+/// A tracking spike, a frozen controller or a snap back all fail closed.
+fn follows_cut(old: &OSample, first: &OSample, end: &OSample, span: f64) -> bool {
+    let dt = age(end.stamp, first.stamp);
+    if !(0.004..=0.05).contains(&dt) || span > 0.080 || end.line.is_some() != first.line.is_some() {
+        return false;
+    }
+    let lead = sub(v3(first.control), v3(old.control));
+    let tail = sub(v3(end.control), v3(first.control));
+    let total = len(lead) + len(tail);
+    let along = v3(tracked_world_motion(end, old));
+    let solved = solved_motion(end, old);
+    (0.012..=0.35).contains(&len(tail)) && total <= 1.0 && total <= span * 39.0
+        && dot(lead, tail) >= 0.80 * len(lead) * len(tail)
+        && dot(along, solved) >= 0.5 * total * len(solved) && len(solved) >= 0.12
 }
 /// ordinary_melee.lua's M.update: the solved item's swept points, the tracking confirming the player's motion;
 /// the XR grip's sample for the blade's pose (before any virtual resistance).
@@ -786,6 +921,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         o.repeat_age += dt;
         if len(sub(origin, o.geometry.origin)) > 0.6 {
             if leap_move {
+                o.pending_cut = None;
                 o.geometry = sample.clone();
                 o.sample = sample.clone();
                 o.history = vec![sample];
@@ -808,19 +944,41 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     } else if previous.is_some() && span < 0.004 {
         return Ok(tracking);
     }
-    s.ordinary_clock += span.min(0.25);
-    let clock = s.ordinary_clock;
+    let clock = s.ordinary_clock + span.min(0.25);
     sample.time = clock;
     let mut leap_reset = false;
     // MEL-38 (r113): a jump, a long gap or lost tracking mid-play starts over muted 0.05 s and armed, not as an equip
     let mut jump_reset = false;
-    if let Some(o) = s.ordinary.as_mut() {
-        o.lost = false;
-    }
     if let Some(p) = &previous {
         let origin_jump = len(sub(origin, p.origin)) > 0.6;
         let moved = len(sub(v3(sample.control), v3(p.control)));
-        let bad_track = span > 0.1 || p.control[3] != sample.control[3] || moved > JUMP_MIN.max(span * JUMP_SPEED);
+        let changed = p.control[3] != sample.control[3];
+        let mut jump = moved > JUMP_MIN.max(span * JUMP_SPEED);
+        let mut continuous = false;
+        if let Some(o) = s.ordinary.as_mut().filter(|_| katana && !origin_jump && !changed) {
+            if let Some(first) = o.pending_cut.as_ref() {
+                if first.epoch == sample.epoch {
+                    return Ok(tracking);
+                }
+                jump = true;
+                continuous = !o.lost && follows_cut(p, first, &sample, span);
+                o.pending_cut = None;
+            } else if jump {
+                continuous = continuous_cut(o, &sample, span, moved);
+                if !continuous && !o.lost && p.time >= o.mute && span <= 0.05
+                    && moved <= super::blade::swipe::tracked_limit(span)
+                    && p.line.is_some() == sample.line.is_some()
+                {
+                    // Leave both geometry and clock at the last trusted sample.
+                    o.pending_cut = Some(sample);
+                    return Ok(tracking);
+                }
+            }
+        }
+        let bad_track = span > 0.1 || changed || (jump && !continuous);
+        if trace() && katana && jump {
+            log!("[melee-trace] fast sample {moved:.3} m in {span:.3} s, continuous {continuous}, rejected {}\n", bad_track || origin_jump);
+        }
         if bad_track || origin_jump {
             leap_reset = leap_move && origin_jump && !bad_track;
             jump_reset = bad_track && !origin_jump;
@@ -843,8 +1001,10 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             }
         }
     }
+    s.ordinary_clock = clock;
     let (Some(o), Some(mut previous)) = (s.ordinary.as_mut(), previous) else {
         s.ordinary = Some(Ordinary {
+            pending_cut: None,
             sample: sample.clone(),
             geometry: sample.clone(),
             history: vec![sample],
@@ -970,6 +1130,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         super::melee_collide::note_motion(weapon, motion, span, f3);
     }
     o_sweep(o, player, weapon, &sample, f3, reach, active, short, motion, if repeated { dt } else { span }, speed);
+    o.lost = false;
     o.sample = sample;
     Ok(tracking)
 }
