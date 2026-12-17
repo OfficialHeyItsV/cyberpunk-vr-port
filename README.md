@@ -1,8 +1,8 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**[Download the r147 mod-manager ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r147/CyberpunkVR-2.50-r147-MO2.zip)** · [Install instructions and required mods](edition/INSTALL.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
+**[Download the r148 mod-manager ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r148/CyberpunkVR-2.50-r148-MO2.zip)** · [Install instructions and required mods](edition/INSTALL.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-**r147** updates 38 drinks, including Naranjita Classic and Zero. Their models, labels and liquid stages ship together. No extra drink mods are required.
+**r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.
 
 [**r143 for game 2.50**](edition/CONTACT-143.md) updates katana contact and body reactions. The patch keeps [r142 laser tracking](edition/SWIPES-142.md). It includes [r141 physics compatibility](edition/FALLS-141.md), the [r140 interaction fixes](edition/INTERACTION-140.md) and [r139 backports](edition/BACKPORT-030.md).
 

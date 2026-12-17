@@ -30,7 +30,7 @@ py -3 -B edition/tests/digits.py
 Follow [the installation prerequisites](INSTALL.md) and [the native build notes](BACKPORT-030.md). Build the mod-manager ZIP with the r140 checkout and a new output directory.
 
 ```powershell
-py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r147"
+py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r148"
 ```
 
 Keep your old mod folder or a full ZIP. To roll back, close the game and restore that complete folder using Replace in MO2. Merging can leave the two new scripts active with an older DLL. The previous source revision is `f72f407`.

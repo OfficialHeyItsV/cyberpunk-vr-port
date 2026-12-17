@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r147. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r148. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r148](INSTALL.md) | Rebuild 24 can lids, revise 30 labels and integrate both Broseph portraits into one wrap per bottle. |
 | [r147](INSTALL.md) | Bundle the new artwork for 38 drinks and update their models and liquid stages. |
 | [r143](CONTACT-143.md) | Check the katana through its swing arc at every roll angle and add local recoil to confirmed blade contacts. |
 | [r142](SWIPES-142.md) | Register fast return swipes, improve full-length sword contact and refresh the laser after the game updates the weapon. |

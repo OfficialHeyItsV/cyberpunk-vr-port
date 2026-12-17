@@ -216,3 +216,5 @@ The first 176 entries come from the r123 native build checklist. The remaining e
 | CON-53 | r137 | Separate liquid color from shell tint for Bolshevik and Ab-Synth. Use opaque fills with smooth glass at every sip and while set down. |
 | CON-54 | r138 | Remove patterned reflections from 31 translucent liquid materials and from the inside walls of 24 matching bottles. Preserve the exterior glass color and printed artwork. |
 | CON-55 | r147 | Ship 38 updated drinks with their labels, glass, openings and liquid stages. The patch supplies all 39 replacement textures. |
+| CON-56 | r148 | Riveted pull tabs on 24 cans, a hinged drinking panel and a recessed finger rest. |
+| CON-57 | r148 | Refresh 30 labels including four NiColas, both Spunky Monkey flavors and both Broseph wraps. |
