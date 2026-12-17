@@ -543,6 +543,14 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
         }
         dir = norm(sub(target, start));
         radius = f64::from(super::blade::box_half_extent());
+        if i.edge_stroke == 0 && i.parent_serial == 0 && !i.thrust && super::blade::katana(&swing.weapon) {
+            // Start outside a grazing contact, even if a fast return began
+            // inside the target. Only the validated target and its original
+            // segment can claim this query in the damage hook.
+            start = sub(start, mul(dir, 0.045));
+            target = add(target, mul(dir, 0.045));
+            radius = radius.max(f64::from(super::blade::swipe::CONTACT_SKIN) + 0.012);
+        }
         i.swing = Some((side, swing.clone()));
     }
     // A MECH'S HIT SHAPES ARE BOXES lying deeper than its armour's surface: a sweep with the blade's few centimetres

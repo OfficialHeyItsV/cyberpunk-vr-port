@@ -1633,7 +1633,10 @@ mod physical_crouch {
     }
     /// A static helper called for its effect, whatever it returns.
     fn static_call(class: &str, name: &str, values: &[Value]) -> Result<(), String> {
-        let f = static_function(class, name).ok_or_else(|| format!("no {class}.{name}"))?;
+        // ApplyStatusEffect also has overloads with a required instigator.
+        // The two-argument call needs the variant with an optional delay.
+        let f = crate::script_call::static_function_for(class, name, values)
+            .ok_or_else(|| format!("no {class}.{name}"))?;
         // SAFETY: a static function (no context); the values as its parameters take them.
         unsafe { invoke::<()>(core::ptr::null_mut(), f, values) }.ok_or_else(|| format!("{class}.{name} failed"))
     }

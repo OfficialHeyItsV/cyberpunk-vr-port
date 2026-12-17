@@ -1,5 +1,6 @@
 //! Controller rules for handheld swords. Distances in metres, time on the input clock.
 //! These only allow a new probe. The engine still has to return a valid contact.
+pub(in crate::mechanics) const CONTACT_SKIN: f32 = 0.038;
 pub(in crate::mechanics) const RETURN_SECONDS: f64 = 0.045;
 pub(in crate::mechanics) const HAND_SAMPLE: f64 = 0.018;
 pub(in crate::mechanics) const EDGE: f32 = 0.20;
@@ -42,6 +43,15 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    // A hit on the arm and a second contact on the chest a frame later
+    // belong to one pass. A crossed and cleared return needs no time gate.
+    pub(super) fn continuing(&self, motion: V4, now: f64) -> bool {
+        let [a,b,c] = self.direction;
+        let [x,y,z,_] = motion;
+        (0.0..0.16).contains(&(now - self.since))
+            && a*x + b*y + c*z >= -(0.15 * (x*x + y*y + z*z).sqrt()).max(0.003)
+    }
+
     pub(super) fn begin(delta: [f32; 4], now: f64) -> Self {
         let [x, y, z, _] = delta;
         let n = (x * x + y * y + z * z).sqrt();
@@ -174,4 +184,18 @@ impl Arc {
             0.
         }
     }
+}
+
+/// Distance to the swept blade, including the ends of the active interval.
+/// Adjacent samples are at most 10 mm apart for a normal swipe. The closest
+/// measured distance is conservative, even at the subdivision limit.
+pub(super) fn surface_gap(point: &V4, a: &V4, b: &V4, c: &V4, d: &V4) -> f32 {
+    let n = ((dist(a,c).max(dist(b,d)) * 100.0).ceil() as u32).clamp(1, 96);
+    let mut gap = f32::INFINITY;
+    for j in 0..=n {
+        let t = j as f32 / n as f32;
+        let (root, tip) = (lerp(a,c,t), lerp(b,d,t));
+        gap = gap.min(dist(point, &super::closest(point, &root, &tip)));
+    }
+    gap
 }

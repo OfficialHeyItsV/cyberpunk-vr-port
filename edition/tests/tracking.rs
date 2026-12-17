@@ -145,6 +145,38 @@ mod tracking {
         }
     }
     #[test]
+    fn solved_rebound_does_not_rearm_the_hand() {
+        for scale in [1., 0.22] {
+            super::blade::reset();
+            HITS.set(0);
+            let player = Handle::npc();
+            let mut s = State::default();
+            let mut tick = |j: i32, ctrl: f32, solved: f32| {
+                INPUT.set([
+                    [(j * 11) as f32, j as f32, 0., 0.],
+                    [0.; 4],
+                    [ctrl, 0., 0., 1.],
+                    [0.; 4],
+                    [0., 0., 0., 1.],
+                ]);
+                super::gesture_time::TIME.set(j as f64 * 0.011);
+                ordinary_update(&mut s, scale * 0.011, &player, &player,
+                    [solved, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+            };
+            for j in 0..=90 { tick(j, -0.25, -0.25); }
+            // Physical grip goes right throughout. The solver bounces left
+            // through the same target, then catches up with the controller.
+            for (i, x) in [-0.15, -0.07, 0.02, 0.08, 0.14, 0.08, 0.02, 0.13, 0.22].into_iter().enumerate() {
+                tick(91+i as i32, -0.19 + 0.055*i as f32, x);
+            }
+            assert_eq!(HITS.get(), 1);
+            for (i, x) in [0.16, 0.10, 0.04, -0.03, -0.10, -0.17].into_iter().enumerate() {
+                tick(100+i as i32, x, x);
+            }
+            assert_eq!(HITS.get(), 2);
+        }
+    }
+    #[test]
     fn no_tracking_motion_no_hit() {
         for wrist in [false, true] {
             assert_eq!(replay(90, 3, 0.05, wrist, false, 16.), 0);

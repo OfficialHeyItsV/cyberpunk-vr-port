@@ -117,7 +117,7 @@ def main():
         make_world(tool, game, tmp, core, wk, require)
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)
-        name = "CyberpunkVR-2.50-r150-MO2.zip"
+        name = "CyberpunkVR-2.50-r151-MO2.zip"
         write_zip(core, out / name)
         for name in chosen:
             folder = tmp / name

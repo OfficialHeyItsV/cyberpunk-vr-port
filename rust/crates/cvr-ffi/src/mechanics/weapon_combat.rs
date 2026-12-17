@@ -677,6 +677,13 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
     let travel = len(solved_motion(sample, &old));
     let katana = super::blade::katana(weapon);
     let driven = stroke_distance(sample, &old, (reach * 0.5).max(0.10), katana);
+    // The solved weapon may trail the input by a render tick. A fast pass
+    // ending on that tick used to discard the last physical segment. Use
+    // only recent tracked motion, never a stale pose or body translation.
+    let trailing = katana && active && driven <= 0.001 && travel >= 0.008
+        && dt > 0.0 && dt <= 0.060 && travel / dt >= 1.0
+        && o.history.iter().rev().take_while(|p| sample.time - p.time <= 0.060)
+            .any(|p| controller_travel(sample, p, reach) >= 0.025);
     let short = if katana {
         allow_short && super::blade::swipe::moving(driven, dt)
     } else if allow_short && super::blade::kind(weapon) > 0 {
@@ -691,13 +698,21 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
             o.history.first().is_some_and(|p| contact_motion(sample, p, forward, edge, reach, false))
         }
     } else { false };
-    let probe = travel > 0.001 && (active || short) && (!katana || driven > 0.001);
+    let probe = travel > 0.001 && (active || short) && (!katana || driven > 0.001 || trailing);
     let strong = probe && ((active && o.strong) || (!active && (weapon_trigger() || super::melee::post_leap_strong(player))));
     let speed = if active { o.peak } else { cvr_settings::melee_force::short_stroke_speed(travel / dt.max(1e-6), hand, cvr_settings::melee_force::arm_strike_on()) };
     let tracked = if katana {
         // The turn uses player-relative motion. Keep the separate hand delta for thrust intent.
         let solved = solved_motion(sample, &old);
-        let turn = if travel > 1e-6 { v4w(scaled(solved, driven / travel), 0.0) } else { [0.;4] };
+        // A contact can kick the solved blade backwards for a tick. For
+        // arm swings take the direction from the actual tracked hand, not
+        // that kick. Wrist-led cuts still follow the tip around the grip.
+        let translation = len(v3(motion));
+        let turn = if translation >= 0.001 && translation >= 0.22 * angle(sample.rotation, old.rotation) {
+            motion
+        } else if travel > 1e-6 {
+            v4w(scaled(solved, driven / travel), 0.0)
+        } else { [0.;4] };
         super::blade::swipe::Motion { hand: motion, turn, seconds: dt }
     } else { motion.into() };
     let hit = super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, tracked, !(active && o.began_on_hit), strong, speed);

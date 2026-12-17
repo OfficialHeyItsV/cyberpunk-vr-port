@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**[Local r150 controls](INJECTOR-150.md)** · [Pulling and stowing items](PICKUP-149.md)
+**[Local r151 fixes and testing](CONTACT-151.md)** · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
 **[Install the public r148 ZIP](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
 

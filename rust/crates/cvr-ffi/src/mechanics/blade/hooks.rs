@@ -135,10 +135,20 @@ fn process_pipeline(call: &mut Call) {
     if edge != 0 {
         impact_rc.borrow_mut().cut_proof = [candidates.len() as f32, 0.0, 0.0, 0.0];
     }
+    // The native query reports entry on the leading corner of its box,
+    // which need not be the station we probed. Compare with the actual
+    // swept surface for a standard slash; leave cuts and thrusts alone.
+    let surface = if parent == 0 && edge == 0 && !w.is_null() && katana(&w) {
+        let i = impact_rc.borrow();
+        (!i.thrust).then_some((i.previous_a, i.previous_b, i.end_a, i.end_b))
+    } else { None };
     for (i, shape) in list.iter().enumerate() {
         let point = shape.enter();
         let mut gap = dist(&point, &closest(&point, &a, &b_));
         let mut row_cut = None;
+        if let Some((aa, ab, ba, bb)) = &surface {
+            gap = gap.min(swipe::surface_gap(&point, aa, ab, ba, bb));
+        }
         if sweep_from[3] > 0.5 {
             gap = gap.min(dist(&point, &closest(&point, &sweep_from, &sweep_to)));
         }
@@ -182,7 +192,16 @@ fn process_pipeline(call: &mut Call) {
     }
     impact_rc.borrow_mut().last_distance = nearest;
     // a widened sweep (a mech's boxes) meets its shape up to the widening away from the blade
-    let reach = if impact_rc.borrow().wide { 0.06 + super::melee::WIDE_HALF as f32 } else { 0.06 };
+    // ProcessPipeline reports the outside of the query box. Include
+    // the same skin as the initial sweep, only for an ordinary katana
+    // contact with this specific NPC. Keep cuts and punctures exact.
+    let reach = if impact_rc.borrow().wide {
+        0.06 + super::melee::WIDE_HALF as f32
+    } else if surface.is_some() {
+        0.06 + swipe::CONTACT_SKIN
+    } else {
+        0.06
+    };
     if nearest > reach {
         why(&format!("a blade impact: the nearest of {} shape(s) {nearest:.3} m from the blade", list.len()));
         return skip(call);
