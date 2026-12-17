@@ -209,8 +209,8 @@ struct OSample {
     time: f64,
 }
 struct Ordinary {
-    /// One uncorroborated fast katana pose, held only until the next XR sample.
-    pending_cut: Option<OSample>,
+    /// Unconfirmed fast grip and the epoch of at most one stationary XR tick.
+    pending_cut: Option<(OSample, Option<f32>)>,
     sample: OSample,
     geometry: OSample,
     history: Vec<OSample>,
@@ -610,6 +610,12 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
 fn weapon_trigger() -> bool {
     shared(if native::<bool>("VRWeaponInLeftHand", &[]) == Some(true) { 154 } else { 160 }) > 0.5
 }
+fn grip_trail(tag: f32) -> [(f32, [f32; 3]); 6] {
+    // Same active weapon hand as the last controller in VRMeleeInputFrame.
+    let left = unsafe { cvr_rig::vrik::weapon_arm::cvr_anim_weapon_in_left_hand() };
+    cvr_xr::tracking::recent_grips(left, tag)
+}
+
 /// controllerTravel: the grip's travel, the line's turn at the lever, the turn's chord at the item's end.
 fn controller_travel(a: &OSample, b: &OSample, reach: f64) -> f64 {
     let mut travel = len(sub(v3(a.control), v3(b.control)));
@@ -793,7 +799,10 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
         // that kick. Wrist-led cuts still follow the tip around the grip.
         let translation = len(v3(motion));
         let turn = if translation >= 0.001 && translation >= 0.22 * angle(sample.rotation, old.rotation) {
-            motion
+            // A verified path spanning multiple XR ticks may be longer than
+            // the reversal detector's single-sample limit. Bound only its
+            // direction signal. The actual sweep and thrust keep full travel.
+            if translation > 0.84 { v4w(scaled(v3(motion), 0.84 / translation), 0.0) } else { motion }
         } else if travel > 1e-6 {
             v4w(scaled(solved, driven / travel), 0.0)
         } else { [0.;4] };
@@ -815,7 +824,7 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
 fn continuous_cut(o: &Ordinary, sample: &OSample, span: f64, moved: f64) -> bool {
     let previous = &o.sample;
     if o.lost || o.history.len() < 2 || !(0.004..=0.05).contains(&span)
-        || moved > super::blade::swipe::tracked_limit(span)
+        || moved > 0.95
         || sample.line.is_some() != previous.line.is_some()
     {
         return false;
@@ -832,6 +841,17 @@ fn continuous_cut(o: &Ordinary, sample: &OSample, span: f64, moved: f64) -> bool
             continue;
         }
         let alignment = dot(lead, step) / (length * moved);
+        if moved > super::blade::swipe::tracked_limit(span) {
+            // An entire return can arrive in one game tick. Only allow
+            // this larger excursion back to a recent, proven endpoint.
+            if span >= 0.008 && dt <= 0.080 && alignment <= -0.96
+                && len(sub(v3(sample.control), v3(before.control))) < 0.09
+                && len(solved_motion(previous, before)) >= 0.5 * moved
+            {
+                return true;
+            }
+            continue;
+        }
         if dt <= 0.050 && alignment >= 0.70 {
             return true;
         }
@@ -842,6 +862,54 @@ fn continuous_cut(o: &Ordinary, sample: &OSample, span: f64, moved: f64) -> bool
         }
     }
     false
+}
+/// A game frame may skip an XR grip, especially with frame generation.
+/// A real intermediate position can confirm the missing part of the arc.
+/// Never interpolate evidence, bridge a tracking reset or replay damage.
+fn sampled_cut(old: &OSample, end: &OSample, span: f64, moved: f64) -> bool {
+    if !(0.008..=0.050).contains(&span) || !(0.45..=0.95).contains(&moved)
+        || old.line.is_some() != end.line.is_some()
+    {
+        return false;
+    }
+    let start = v3(old.control);
+    let delta = sub(v3(end.control), start);
+    let trail = grip_trail(end.control[3]);
+    if trace() {
+        log!("[melee-trace] intermediate grip check: {} to {}, from {start:?} along {delta:?}, XR {trail:?}\n", old.stamp, end.stamp);
+    }
+    // When game and display ticks straddle the same controller update,
+    // measure from the last matching XR start just before the game sample.
+    // An isolated endpoint cannot supply the required intermediate grip.
+    let mut start_stamp = old.stamp;
+    if span < 0.014 || moved > 39.0 * (span + 0.004) {
+        let Some((initial, _)) = trail.iter().find(|(stamp, pos)| {
+            *stamp >= 0.0 && age(old.stamp, *stamp) <= 0.014
+                && age(end.stamp, *stamp) >= 0.014 && moved <= 39.0 * (age(end.stamp, *stamp) + 0.004)
+                && len(sub(pos.map(f64::from), start)) <= 0.015
+        }) else { return false };
+        start_stamp = *initial;
+    }
+    let span = age(end.stamp, start_stamp);
+    let mut found = false;
+    for (stamp, pos) in trail {
+        if stamp < 0.0 { break; }
+        let t = age(stamp, start_stamp);
+        if t < 0.001 || t > span { continue; }
+        let step = sub(pos.map(f64::from), start);
+        let fraction = dot(step, delta) / (moved * moved);
+        let offset = len(sub(step, scaled(delta, fraction)));
+        if !(-0.08..=1.08).contains(&fraction) || offset > 0.035 + 0.08 * moved {
+            return false;
+        }
+        if (0.12..=0.88).contains(&fraction)
+            && len(step) <= super::blade::swipe::tracked_limit(t)
+            && len(sub(delta, step)) <= super::blade::swipe::tracked_limit(span - t)
+        {
+            found = true;
+        }
+    }
+    found
 }
 /// A cut starting from rest has no lead-in. Require a second, distinct
 /// tracking update in the same direction before sweeping the combined path.
@@ -856,7 +924,11 @@ fn follows_cut(old: &OSample, first: &OSample, end: &OSample, span: f64) -> bool
     let total = len(lead) + len(tail);
     let along = v3(tracked_world_motion(end, old));
     let solved = solved_motion(end, old);
-    (0.012..=0.35).contains(&len(tail)) && total <= 1.0 && total <= span * 39.0
+    // 88 cm in two 90 Hz poses measures 22 ms (sometimes 20) after
+    // publication jitter and millisecond truncation. Use the same small
+    // timing allowance as an independently confirmed XR midpoint.
+    (0.012..=0.55).contains(&len(tail)) && len(tail) <= super::blade::swipe::tracked_limit(dt)
+        && total <= 1.0 && total <= (span + 0.004) * 39.0
         && dot(lead, tail) >= 0.80 * len(lead) * len(tail)
         && dot(along, solved) >= 0.5 * total * len(solved) && len(solved) >= 0.12
 }
@@ -956,21 +1028,45 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         let mut jump = moved > JUMP_MIN.max(span * JUMP_SPEED);
         let mut continuous = false;
         if let Some(o) = s.ordinary.as_mut().filter(|_| katana && !origin_jump && !changed) {
-            if let Some(first) = o.pending_cut.as_ref() {
-                if first.epoch == sample.epoch {
+            if let Some((first, waited)) = o.pending_cut.as_mut() {
+                if first.epoch == sample.epoch || *waited == Some(sample.epoch) {
+                    return Ok(tracking);
+                }
+                let tail = len(sub(v3(sample.control), v3(first.control)));
+                // A new XR packet can still carry the exact same pose. It
+                // neither confirms nor invalidates a rapid cut. Allow just
+                // one such packet, then require substantial follow-through.
+                if waited.is_none() && !o.lost && tail < 0.001 && age(sample.stamp, first.stamp) <= 0.025
+                    && span <= 0.050 && first.line.is_some() == sample.line.is_some()
+                    && angle(sample.rotation, first.rotation) < 0.025
+                {
+                    *waited = Some(sample.epoch);
+                    if trace() {
+                        log!("[melee-trace] waiting through one repeated grip position\n");
+                    }
                     return Ok(tracking);
                 }
                 jump = true;
-                continuous = !o.lost && follows_cut(p, first, &sample, span);
+                continuous = !o.lost && (waited.is_none() || tail >= 0.060) && follows_cut(p, first, &sample, span);
+                if trace() {
+                    log!("[melee-trace] follow-through: lead {:.3}, tail {:.3}, span {span:.3}, accepted {continuous}\n",
+                        len(sub(v3(first.control), v3(p.control))), len(sub(v3(sample.control), v3(first.control))));
+                }
                 o.pending_cut = None;
             } else if jump {
                 continuous = continuous_cut(o, &sample, span, moved);
+                if !continuous && !o.lost && p.time >= o.mute && sampled_cut(p, &sample, span, moved) {
+                    continuous = true;
+                    if trace() {
+                        log!("[melee-trace] katana crossing verified by intermediate XR grip\n");
+                    }
+                }
                 if !continuous && !o.lost && p.time >= o.mute && span <= 0.05
                     && moved <= super::blade::swipe::tracked_limit(span)
                     && p.line.is_some() == sample.line.is_some()
                 {
                     // Leave both geometry and clock at the last trusted sample.
-                    o.pending_cut = Some(sample);
+                    o.pending_cut = Some((sample, None));
                     return Ok(tracking);
                 }
             }

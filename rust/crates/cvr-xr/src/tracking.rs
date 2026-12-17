@@ -394,6 +394,37 @@ pub static HANDS: HandsShared = HandsShared {
     yaw_rel: [AtomicF32::zero(), AtomicF32::zero()],
     yaw_valid: [AtomicBool::new(false), AtomicBool::new(false)],
 };
+// Blade tests run on the game thread. A display tick between game updates
+// can contain the only observation of the middle of a fast cut. Keep it
+// under HANDS.lock without changing the shared C layout or the visual hand.
+type GripTrail = [(f32, [f32; 3]); 6];
+const EMPTY_TRAIL: GripTrail = [(-1., [0.; 3]); 6];
+static GRIPS: Guarded<[(u64, GripTrail); 2]> = Guarded::new([(0, EMPTY_TRAIL); 2]);
+
+pub(crate) fn record_grips(guard: &crate::srw::SrwGuard<'_>, base: &Pose, motion: &[HandMotion; 2], stamp: u64, active: bool) {
+    let trails = GRIPS.get(guard);
+    for ((origin, points), m) in trails.iter_mut().zip(motion) {
+        if !active || !m.valid || *origin != m.origin {
+            *origin = m.origin;
+            *points = EMPTY_TRAIL;
+            continue;
+        }
+        let p = crate::published::relative_pose(base, &m.prev_pose).position;
+        points.rotate_right(1);
+        points[0] = (((stamp / 1000) & 0xffffff) as f32, [p.x, p.y, p.z]);
+    }
+}
+
+/// Same recenter tag and modular millisecond clock as VRMeleeInputFrame.
+pub fn recent_grips(left: bool, tag: f32) -> GripTrail {
+    let guard = HANDS.lock.lock();
+    let (origin, points) = &GRIPS.get(&guard)[usize::from(!left)];
+    if *origin != origin_serial() || ((*origin & 0xffffff) + 1) as f32 != tag {
+        return EMPTY_TRAIL;
+    }
+    *points
+}
+
 #[no_mangle]
 pub extern "C" fn cvr_xr_hands_shared() -> *const HandsShared {
     &HANDS
