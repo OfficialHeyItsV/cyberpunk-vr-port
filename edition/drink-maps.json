@@ -1,0 +1,197 @@
+{
+  "chromanticore_carnival.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_carnival.xbm",
+    "sha256": "183D6D1A91813922BBBC80507E4F3E20039F61E8B4C7C1E42487BEA663A3252C"
+  },
+  "chromanticore_classic.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_classic.xbm",
+    "sha256": "E0DCCF74DF014A57104A7652F0797F85F800469EE72BBCC6A03B10578196C805"
+  },
+  "chromanticore_lime.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_lime.xbm",
+    "sha256": "2EE06D0CA2E723D54DBCF5AC3347D9423B21AE8CA27D10AB5DCE52BE4A67315F"
+  },
+  "chromanticore_m.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_m.xbm",
+    "sha256": "38BCB4F9CA16C3FAA5E57604C104627A495E91EF0C90F0E57978F02FC5288839"
+  },
+  "chromanticore_n.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_n.xbm",
+    "sha256": "B862D187F8E37544E4BF883943ECB4E91560A7DDA59748C5D11FF4EFFAA5E434"
+  },
+  "chromanticore_r.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\chromanticore_r.xbm",
+    "sha256": "A66542CAEE9EFA167A6CC491CE8375A841E045418A085CFBA280BD3C2ECEC01B"
+  },
+  "cirruscola_bloodbreeze.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\cirruscola_bloodbreeze.xbm",
+    "sha256": "23D7700289556252AF04A9AB5A9965EAAF32D5B68F9C4134CF70565342B133D7"
+  },
+  "cirruscola_classic.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\cirruscola_classic.xbm",
+    "sha256": "8A00AB306363B48F6CE6F62BC31B174B2DC0B42FF52DC2CC2728312D83511B3D"
+  },
+  "cirruscola_cornandlemon.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\cirruscola_cornandlemon.xbm",
+    "sha256": "7C8CAC01B5AE1521556B5FC55A3E9D4C1FBBA2C1D183B0092EA16A8DC646B7A9"
+  },
+  "drink_bottle_01_d.xbm": {
+    "pack": "tableware",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\drink_bottle_01_d.xbm",
+    "sha256": "8F964144633F9A4EF915E3280161DE02B554B444AD66345CD517EB98110B3A24"
+  },
+  "drink_bottle_02_d.xbm": {
+    "pack": "tableware",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\drink_bottle_02_d.xbm",
+    "sha256": "92D75D8BF8F44166AE503565C63393FCB11530F8105C76D7783D53BF007DD64F"
+  },
+  "matapang_coffee.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\matapang_coffee.xbm",
+    "sha256": "317B0B7B59813A1DFDED2629ED56E178DBB81FE653BF841767A26EA7A4F99097"
+  },
+  "matapang_coffee_decaf.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\matapang_coffee_decaf.xbm",
+    "sha256": "BBCA21E04E543520C6907A8E25210729F1FF4BD7BF69337037A6E828EADF0F3C"
+  },
+  "matapang_coffee_horse.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\matapang_coffee_horse.xbm",
+    "sha256": "2D09561E9EED0467AB1972680347F60FEE5CA5C9B749762C8CCED7EA7746F2C6"
+  },
+  "matapang_n.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\matapang_n.xbm",
+    "sha256": "B862D187F8E37544E4BF883943ECB4E91560A7DDA59748C5D11FF4EFFAA5E434"
+  },
+  "matapang_r.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\matapang_r.xbm",
+    "sha256": "307595C5E93374226B881C4F3F1C155343C42B4B411B63DAE9DA75D78C241B23"
+  },
+  "naranjita_classic.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\naranjita_classic.xbm",
+    "sha256": "8DDE84BD19CE8C682ABAC200172AE216FCCA9577B1298BF8C6CA479D3B13B5A6"
+  },
+  "naranjita_m.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\naranjita_m.xbm",
+    "sha256": "59441935A9C35BEB91A049DE48A51B3A13A2234E5CF78FCC37EB08F4429B7000"
+  },
+  "naranjita_n.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\naranjita_n.xbm",
+    "sha256": "B862D187F8E37544E4BF883943ECB4E91560A7DDA59748C5D11FF4EFFAA5E434"
+  },
+  "naranjita_r.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\naranjita_r.xbm",
+    "sha256": "63482E3A911555F434BA25D7588F6E198F9E4D336BE402819466C89DC50F5F43"
+  },
+  "naranjita_zero.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\naranjita_zero.xbm",
+    "sha256": "FE129EC4936537A6AAC8FA58410A41E376E6EF7A94F500B308CE442D485597E3"
+  },
+  "nicola_blue.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_blue.xbm",
+    "sha256": "ECD25A68FA594C14A3149665DB47D6FFF5250915F4B51650A334CB609F8E76C5"
+  },
+  "nicola_classic.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_classic.xbm",
+    "sha256": "D27F483246F23FE2F5374D29431B6DB25339936BB60EA4C9D33309D33F42F68A"
+  },
+  "nicola_fire.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_fire.xbm",
+    "sha256": "DB6C3638CEF3A839EE7D1BEEC0CDB77B76FE48CD591E2A47751A32BC53138113"
+  },
+  "nicola_m.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_m.xbm",
+    "sha256": "E2BA6A003C5F272E421E825427BCA467AA7F1340960157EF646759F5A191375E"
+  },
+  "nicola_n.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_n.xbm",
+    "sha256": "9F8B90608FAC1B83DF0FC0790D351256E13ED11247B0C382382B859A4B16BB33"
+  },
+  "nicola_r.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_r.xbm",
+    "sha256": "FC05FBD1964A40F7EE72F77B9B92E7722ADBC755C33CF12ADEF5B04FE617CBE3"
+  },
+  "nicola_sakura.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\nicola_sakura.xbm",
+    "sha256": "A277F21BBE1846275D32D7722BC4F85FB35EEB3173AF983FAEBB30E5E1D6A2E4"
+  },
+  "realwater_sparkling.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\realwater_sparkling.xbm",
+    "sha256": "86E879C1D8608D6AE64DF92568167E7BDDA54814058DD13CD48F3488865C821A"
+  },
+  "realwater_still.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\realwater_still.xbm",
+    "sha256": "7899109CD3FA1026B5476F159D53D0D9E6184DAC2EEDCE2E3A3608E5D2C3A4EA"
+  },
+  "spunkymonkey.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\spunkymonkey.xbm",
+    "sha256": "6543BA082533112C930EF1659BC5B482CC1A986E0CEEDEFBB68C05BE4777C137"
+  },
+  "spunkymonkey_m.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\spunkymonkey_m.xbm",
+    "sha256": "CEDAC08585F2D4CE9CF4AB5EC5C12499A77326A3D3627F111C53824754990059"
+  },
+  "spunkymonkey_mint.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\spunkymonkey_mint.xbm",
+    "sha256": "64A4994F920E265399EDB49941FB4839CE24606DBA58EC711BA565AD08A1F87D"
+  },
+  "spunkymonkey_r.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\spunkymonkey_r.xbm",
+    "sha256": "B6A99455132CCED72B30F144DC761B8929294B841E60041E1E3FF4EE9E04F375"
+  },
+  "tiancha_classic.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\tiancha_classic.xbm",
+    "sha256": "5D75D94A175C7E871265D40E837A70C998FD6B4421E376EC9738E8874F3BC529"
+  },
+  "tiancha_kumquat.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\tiancha_kumquat.xbm",
+    "sha256": "BBCF5F6253077BBB0FA47998E1ED8A11BCC452D58C6556B7F902D4912C3CE5EC"
+  },
+  "tiancha_pomegranate.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\tiancha_pomegranate.xbm",
+    "sha256": "544E53F763539E4107E7E72AD987F7251B653A84770A8333B79381914C134270"
+  },
+  "tiancha_pomelo.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\tiancha_pomelo.xbm",
+    "sha256": "73ECECDAD3006960AA25658778C0587122B5B42E85D6F57863A7DC40E6B8B304"
+  },
+  "vitamine.xbm": {
+    "pack": "classic",
+    "path": "base\\environment\\decoration\\food\\drinks\\textures\\vitamine.xbm",
+    "sha256": "FD86A606CF8CEAD44228F2BB8089F4825CF3331BD47910C1C7C79E2126834486"
+  }
+}

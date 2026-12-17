@@ -1,8 +1,8 @@
 # Cyberpunk VR for game 2.50
 
-The [published r138 download](INSTALL.md) needs both drink mods. The [r144 test build](BEVERAGES-144.md) on this branch includes its own beverage assets.
+**[Install the public ZIP or rebuild it from source](INSTALL.md)**. The public version needs both drink mods enabled. The package instructions below create a private copy for local use.
 
-**[r144 development build](BEVERAGES-144.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r143 development build](CONTACT-143.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -11,19 +11,19 @@ The [published r138 download](INSTALL.md) needs both drink mods. The [r144 test 
 Install the upstream port for game 2.50 and verify it works first. Install [Python 3.11 or later](https://www.python.org/downloads/windows/), [WolvenKit CLI](https://github.com/WolvenKit/WolvenKit/releases) and [Git for Windows](https://gitforwindows.org/). The package was tested with Python 3.12 and WolvenKit 9.1.1. Use a short folder name on Windows.
 
 1. In MO2 install the original 0.2.8.5 release as `CyberpunkVRPort-0.2.8.5`. Keep the port's `cyberpunkvrport` directory at mod root. With Root Builder, the loader files go under `root/bin/x64`. Keep a backup of your working installation.
-2. Enable ArchiveXL and TweakXL for the item factory and appearance assignments. Use the game-compatible versions of redscript, Codeware and Cyber Engine Tweaks for the script bridge and Lua integrations. Additional dependencies belong to the optional mods below.
+2. Enable ArchiveXL and TweakXL for the item factory and appearance assignments. Use the game-compatible versions of redscript, Codeware and Cyber Engine Tweaks for the script bridge and Lua integrations. Additional dependencies belong to the optional mods below. For the corresponding high-resolution can, cup and bottle textures, extract the .archive files from [Classic Drinks 1.3](https://www.nexusmods.com/cyberpunk2077/mods/12968) and [Improved Bottles and Tableware 0.2](https://www.nexusmods.com/cyberpunk2077/mods/14672). The packager reads the two local source archives and checks [39 texture hashes](drink-maps.json). It makes a private archive with only the required maps. The source mods can stay disabled. If the archives are each present once in the MO2 mods directory, the packager can find them there automatically.
 3. Run the following in PowerShell. Substitute your own paths and use a new output directory.
 
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r144"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --classic-drinks "D:\Sources\######HD Drinks.archive" --tableware "D:\Sources\0ImprovedBottlesAndTableware.archive" --out "D:\VR-pack-r143"
 ```
 
-4. Install **CyberpunkVR-2.50-r144-MO2.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the six item archives (`vr_cellar_r123`, `vr_hand_surfaces`, `vr_pour_r126`, `vr_pour_r130_01`, `vr_pour_r130_02` and `vr_world_items`), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
+4. Install **Beta patch UPDATED.zip** through MO2. Enable it at higher priority than the original VR port so the new plugin wins. The package contains both `VRConsume.reds` and `VRWorldConsume.reds` under `r6/scripts/VRConsume`. Disable an older standalone Eating and Drinking patch if it overrides that script. Keep a single winning copy at that path. Keep the plugin, the seven item archives (`vr_cellar_r123`, `vr_drink_maps`, `vr_hand_surfaces`, `vr_pour_r126`, `vr_pour_r130_01`, `vr_pour_r130_02` and `vr_world_items`), the matching archive.xl and YAML files and all six VRConsume recordings together. The liquid archive keeps its old filename so an upgrade replaces the earlier copy.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,019 core item resources](resources.json) including 32 new beverage prints and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r143 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [978 core item resources](resources.json) and 39 drink textures and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r143 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
@@ -90,7 +90,7 @@ When you take, recover or transfer a drink, the port projects the direction to t
 
 The printed sleeves align with the opening on all 24 can designs. Matapang and Coffee now have contoured sip lids matching the shape on Decaf. The point used to check a sip follows the opening on cans, lidded cups and the offset neck of Tequila Especial. The stout uses translucent amber glass over an opaque dark brown beer surface. Its motion and volume samples stay the same at each fill level.
 
-The r144 [packager](package.py) bundles the new prints in `vr_cellar_r123.archive`. It reads every packed file back and verifies the SHA-256 manifest. Keep the matching three liquid archives with the new item archive. The [artist tools](beverages/README.md) rebuild the new models, prints and volumes independently.
+The old drink materials requested 37 maps missing from a game-only installation, even when the preview had the artwork. The [packager](drink_maps.py) now extracts those maps and two bottle atlases into `betapatch\vr_drinks`. It unpacks the resulting archive, checks each texture hash and verifies that a material requests each private path. If a held drink is black, check that `vr_drink_maps.archive` and `vr_cellar_r123.archive` are from the same release and both reach the game.
 
 ### Opening and bite sounds
 

@@ -56,10 +56,8 @@ Each license below applies to its photograph and the adapted texture from that p
 
 ## Release materials
 
-The public pack uses new procedural colour textures for the fried fish, chips and salmon. These replace the photographic test samples. The historical r138 ZIP references 37 can and cup maps and two bottle atlases through their original paths in the two required mods. Only the old private build copied these maps into a separate local archive. The remaining stock bottle atlas comes from the game. The original mod archives are separate dependencies. Classic Drinks 1.3 supplied can and cup studies and Improved Bottles and Tableware 0.2 supplied bottle and glass references. The game icons informed packaging proportions, colour and typography. The new geometry, textures and scripts are for this mod. Existing third-party credits and individual asset licenses still apply.
+The public pack uses new procedural colour textures for the fried fish, chips and salmon. These replace the photographic test samples. The public ZIP references 37 can and cup maps and two bottle atlases through their original paths in the two required mods. Only the private build copies these maps into a separate local archive. The remaining stock bottle atlas comes from the game. The original mod archives are separate dependencies. Classic Drinks 1.3 supplied can and cup studies and Improved Bottles and Tableware 0.2 supplied bottle and glass references. The game icons informed packaging proportions, colour and typography. The new geometry, textures and scripts are for this mod. Existing third-party credits and individual asset licenses still apply.
 
 ## Opening audio
 
 The project owner supplied and approved the six recordings used for the soda can, stopper, crown cap, screw cap, plastic tear and chip crunch. The runtime copies are processed WAV files. The chip sound uses only the first crunch.
-
-The [r144 beverage work](BEVERAGES-144.md) replaces the former drink dependencies with original Blender geometry, new vector prints and custom materials inspired by the game inventory art. It keeps the VR interaction design and the earlier contributors’ credits. Classic Drinks and Improved Bottles and Tableware supplied references for earlier versions. Their archives and texture maps are absent from the r144 package.
