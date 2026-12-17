@@ -218,8 +218,17 @@ pub(super) fn swept_trace(sq: &Handle, old_a: &V4, old_b: &V4, a: &V4, b: &V4, p
             if squared > 0.000_001 && raycast(sq, &lookup, &end, "Melee", false, &mut hit) {
                 let when = (dot(&sub(&hit.position(), &start), &delta) / squared).clamp(0.0, 1.0);
                 if when < t {
+                    // The first station is often inside V's or the enemy's
+                    // equipped gear. It must not mask the independently
+                    // unobstructed rest of a katana. Each ray still stops at
+                    // its own first obstruction. Keep the old path for fists.
+                    if katana {
+                        let owner = hit.entity();
+                        if owner.is_null() || !r::is_a(&owner, "NPCPuppet") { continue; }
+                    }
                     t = when;
                     *trace = hit;
+                    if katana && t == 0.0 { break; }
                 }
             }
         }
@@ -755,11 +764,17 @@ pub(super) fn kind(w: &Handle) -> i32 {
 /// fresh draw), else a short local segment (16 cm for a knife, 35 cm otherwise) -- never the machine's lunge range.
 pub(super) fn local_end(w: &Handle) -> V4 {
     let _g = lock();
+    let family = kind(w);
     let state = weapon(w);
     let (measured, attempts, retry_at, end) = {
         let s = state.borrow();
         (s.measured, s.probe_attempts, s.retry_at, s.end)
     };
+    if state.borrow().katana && end[2] < swipe::KATANA_TIP[2] && (measured || attempts >= 16 || attempts > 0 && sim_time() < retry_at) {
+        // The marker can become available before its weapon record. Never
+        // let a cached 75 cm Impact slot truncate a resolved katana.
+        return swipe::KATANA_TIP;
+    }
     if measured || attempts >= 16 {
         return end;
     }
@@ -785,7 +800,6 @@ pub(super) fn local_end(w: &Handle) -> V4 {
             }
         }
     }
-    let family = kind(w);
     let mut s = state.borrow_mut();
     match found.filter(|p| !s.katana || p[2] >= swipe::KATANA_TIP[2]) {
         Some(p) => {
@@ -984,6 +998,10 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     let now = super::gesture_time::now();
     let sword = sword(w);
     let katana = katana(w);
+    // Human hit shapes are narrower than the character proxy. Use a
+    // bounded radial tolerance without changing blade length, target
+    // selection, or the exact surface used by the puncture and cut tests.
+    let skin = if katana { swipe::CONTACT_SKIN } else { 0.0 };
     let motion = tracked.into();
     let tracked = motion.hand;
     let start_fraction = if katana { 0.0254 / dist(a, b_).max(0.0254) } else { swipe::blade_start(sword, dist(a, b_)) };
@@ -1018,7 +1036,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             turning = reversed && !passive && super::melee_force::fast_enough(speed)
                 && previous.as_ref().is_some_and(|p| !p.borrow().thrust);
             let comp = hit_representation(&last);
-            let present = bn::swept_contact(comp.instance.cast(), &[p3(&cur_start), p3(b_), p3(&cur_start), p3(b_)], None);
+            let present = bn::blade_contact(comp.instance.cast(), &[p3(&cur_start), p3(b_), p3(&cur_start), p3(b_)], None, skin);
             if present[3] < 0.5 {
                 e.borrow_mut().ended_clear = true;
                 state.borrow_mut().touch = WeakHandle::null();
@@ -1049,7 +1067,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     if !sword && !last.is_null() {
         // a reversal is not a new impact while the blade stays at the same moving contact
         let comp = hit_representation(&last);
-        let present = bn::swept_contact(comp.instance.cast(), &[p3(a), p3(b_), p3(a), p3(b_)], None);
+        let present = bn::blade_contact(comp.instance.cast(), &[p3(a), p3(b_), p3(a), p3(b_)], None, skin);
         if present[3] < 0.5 {
             let mut s = state.borrow_mut();
             s.touch = WeakHandle::null();
@@ -1072,13 +1090,57 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     }
     let prev_start = lerp(old_a, old_b, start_fraction);
     let sq = queries();
+    if katana && std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+        cvr_host::log!("[melee-trace] segment {prev_start:?} {old_b:?} {cur_start:?} {b_:?}\n");
+    }
     let arc = swipe::Arc::new(prev_start, *old_b, cur_start, *b_, katana);
     for step in 0..arc.count {
         let (prev_start, old_tip) = arc.at(step);
         let (cur_start, tip) = arc.at(step + 1);
         let (old_b, b_) = (&old_tip, &tip);
         let mut trace = Trace::zeroed();
-        let crossing = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, katana, &mut trace);
+        let mut crossing = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, katana, &mut trace);
+        // At grappling distance the hand and every short motion ray can start
+        // inside the broad collision volume. Locate the entry from outside,
+        // never displacing the segment used to test the actual hit shapes.
+        // Do not substitute this for a blocker or for a known reversal.
+        let mut enclosing = false;
+        if katana && crossing.is_none() && !turning {
+            for fraction in [0.20, 0.50, 0.80, 0.0, 1.0] {
+                let to = lerp(&cur_start, b_, fraction);
+                let from = lerp(&prev_start, old_b, fraction);
+                let delta = sub(&to, &from);
+                let travel = len(&delta);
+                if travel <= 0.001 { continue; }
+                // Do not discover a target through a nearer obstruction.
+                if raycast(&sq, &from, &to, "Melee", false, &mut trace) { continue; }
+                let outside = sub(&from, &mul(&delta, 0.60 / travel));
+                if raycast(&sq, &outside, &to, "Melee", false, &mut trace) {
+                    let candidate = trace.entity();
+                    if !candidate.is_null() && r::is_a(&candidate, "NPCPuppet") {
+                        crossing = Some(0.0);
+                        enclosing = true;
+                        why("candidate from outside the motion sample");
+                        break;
+                    }
+                }
+            }
+        }
+        if katana && crossing.is_none() && !turning {
+            // A close horizontal swing can start with the entire lower
+            // blade embedded in a proxy. Approach from the hilt side, never
+            // from behind the target. This ray only identifies a candidate.
+            let axis = norm(&sub(b_, &cur_start));
+            let start = sub(&cur_start, &mul(&axis, 0.42));
+            if raycast(&sq, &start, b_, "Melee", false, &mut trace) {
+                let candidate = trace.entity();
+                if !candidate.is_null() && r::is_a(&candidate, "NPCPuppet") {
+                    crossing = Some(0.0);
+                    enclosing = true;
+                    why("candidate from hilt side");
+                }
+            }
+        }
         // A ray starting inside a shape can report no entry. Only reuse a
         // known contact on a real reversal, and require a fresh native sweep
         // against its current shapes below. Never bypass an intervening hit.
@@ -1095,6 +1157,10 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             // MEL-17 (r78): a dead body is struck as well (the game takes the hit without damage: its blood, a blade's cut),
             // and pushed along the stroke as before (MEL-01, below)
             let dead = !active && down.is_none() && super::melee_force::corpse(&npc);
+            if dead && enclosing {
+                // A discovery ray alone must never push a corpse.
+                continue;
+            }
             if dead {
                 let tip = [b_[0] - old_b[0], b_[1] - old_b[1], b_[2] - old_b[2], 0.0];
                 super::melee_force::touch_body(&npc, trace.position(), tip, speed, w);
@@ -1103,7 +1169,13 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 why(&format!("the trace hit a person at {t:.2}"));
                 state.borrow_mut().sweep_sample = [t, 0.0, 0.0, 1.0];
                 let comp = hit_representation(&npc);
-                let overlap = bn::swept_contact(comp.instance.cast(), &[p3(&prev_start), p3(old_b), p3(&cur_start), p3(b_)], Some(&p3(if sword { &cur_start } else { a })));
+                let ends = [p3(&prev_start), p3(old_b), p3(&cur_start), p3(b_)];
+                let grip = p3(if sword { &cur_start } else { a });
+                let mut overlap = bn::swept_contact(comp.instance.cast(), &ends, Some(&grip));
+                // Keep the exact impact time and anatomical hit zone whenever possible.
+                if katana && overlap[3] < 0.5 {
+                    overlap = bn::blade_contact(comp.instance.cast(), &ends, Some(&grip), skin);
+                }
                 if overlap[3] < 0.5 {
                     why(&format!("the trace hit the person but no hit shape crossed ({overlap:?})"));
                     if dead {
@@ -1122,7 +1194,25 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                     !e.claimed && !e.expired
                 });
                 let npc_id = eid(&npc);
-                let retry = pending && previous.as_ref().is_some_and(|p| p.borrow().target == npc_id) && !separated;
+                // Physical release can clear attempt between two neighbouring
+                // shapes. Keep a single reservation for all probes on one pass.
+                let ongoing = if katana && !turning {
+                    state.borrow().last_probe.as_ref().and_then(|p| {
+                        let p = p.borrow();
+                        if p.target != npc_id || p.cancelled { return None; }
+                        let entry = p.entry.as_ref()?.clone();
+                        // A repeated pose can finish the first contact,
+                        // but solved recoil cannot start a second one.
+                        let same = entry.borrow().turn.continuing(motion.turn, now);
+                        same.then_some(entry)
+                    })
+                } else { None };
+                if ongoing.as_ref().is_some_and(|e| e.borrow().claimed) {
+                    why("continuation of the same katana stroke");
+                    continue;
+                }
+                let retry = pending && previous.as_ref().is_some_and(|p| p.borrow().target == npc_id)
+                    && (!separated || ongoing.is_some());
                 if pending && !retry && !separated {
                     why("a pending probe");
                     return 0;
@@ -1142,7 +1232,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 }
                 begin_on_contact = false;
                 let _ = begin_on_contact;
-                let mut direction = if crossing.is_some() { mul(&trace.normal(), -1.0) } else { norm(&tracked) };
+                let mut direction = if crossing.is_some() && !enclosing { mul(&trace.normal(), -1.0) } else { norm(&tracked) };
                 direction[3] = 0.0;
                 if len(&direction) < 0.50 {
                     direction = norm(&sub(&q, &p));
@@ -1207,7 +1297,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                     overlap[3] > 1.5
                 } else {
                     let (x, y) = arc.at(arc.count);
-                    bn::swept_contact(comp.instance.cast(), &[p3(&x), p3(&y), p3(&x), p3(&y)], None)[3] < 0.5
+                    bn::blade_contact(comp.instance.cast(), &[p3(&x), p3(&y), p3(&x), p3(&y)], None, skin)[3] < 0.5
                 };
                 let replaced = prev_entry.as_ref().filter(|_| turning);
                 let old_clear = replaced.map(|e| std::mem::replace(&mut e.borrow_mut().ended_clear, true));

@@ -34,6 +34,7 @@ code = code.replace(
         [
             part("pub(super) type Sh", "pub(super) fn p4"),
             part("#[derive(Default)]\npub(super) struct Entry", "/// VrBladeSlotAttachment"),
+            function("closest"),
             function("swept_trace"),
             function("can_claim_entry"),
             function("sweep"),

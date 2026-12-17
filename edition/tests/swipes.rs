@@ -188,9 +188,12 @@ mod mechanics {
             pub fn slot_frame(_: *mut (), _: u64) -> Option<()> {
                 None
             }
-            pub fn swept_contact(_: *mut (), ends: &[V3; 4], grip: Option<&V3>) -> V4 {
+            pub fn swept_contact(c: *mut (), ends: &[V3; 4], grip: Option<&V3>) -> V4 {
+                blade_contact(c, ends, grip, 0.)
+            }
+            pub fn blade_contact(_: *mut (), ends: &[V3; 4], grip: Option<&V3>, skin: f32) -> V4 {
                 let [a, b, c, d] = *ends;
-                let hit = |a, b, c, d| geo::sweep_capsule(a, b, c, d, &[0., 0., STATION.get()], &[0., 1., 0.], 0.06, 0.075);
+                let hit = |a, b, c, d| geo::sweep_capsule(a, b, c, d, &[0., 0., STATION.get()], &[0., 1., 0.], 0.06 + skin, 0.075);
                 let first = hit(&a, &b, &c, &d);
                 if first.depth <= 0. {
                     return ZERO;
@@ -241,6 +244,22 @@ mod mechanics {
             )
         }
         #[test]
+        fn close_range_lookup_still_requires_a_real_crossing() {
+            // The short samples start inside the proxy, so its entry ray
+            // can only be found from outside. Test both swipe directions.
+            for sign in [-1., 1.] {
+                reset();
+                STATION.set(0.46);
+                assert_eq!(step(0., -0.02 * sign, 0.03 * sign, 0.05 * sign, true), 1);
+                assert_eq!(step(0.010, 0.03 * sign, 0.08 * sign, 0.05 * sign, true), 0);
+                reset();
+                STATION.set(0.46);
+                // The extended lookup passes through the proxy. The real
+                // blade is clear, so this cannot deal damage.
+                assert_eq!(step(0., 0.16 * sign, 0.22 * sign, 0.06 * sign, true), 0);
+            }
+        }
+        #[test]
         fn crossings_at_base_middle_and_tip() {
             for station in [0.035, 0.24, 0.46, 0.7, 0.91] {
                 reset();
@@ -254,6 +273,28 @@ mod mechanics {
             reset();
             STATION.set(1.02);
             assert_eq!(step(0., -0.16, 0.16, 0.32, true), 0);
+        }
+        #[test]
+        fn leading_corner_on_a_fast_sweep_and_outside_edge() {
+            let a = [-0.31,0.,0.,1.];
+            let b = [-0.31,0.,0.91,1.];
+            let c = [0.14,0.,0.,1.];
+            let d = [0.14,0.,0.91,1.];
+            for z in [0.01,0.31,0.90] {
+                let gap = |y| swipe::surface_gap(&[-0.20,y,z,1.],&a,&b,&c,&d);
+                assert!(gap(0.024)<0.026);
+                assert!(gap(0.13)>0.12);
+            }
+        }
+        #[test]
+        fn released_receipt_between_limbs_does_not_reset_the_stroke() {
+            reset();
+            assert_eq!(step(0., -0.16, 0.16, 0.32, true), 1);
+            // The game's reaction may release a receipt before the sword
+            // has finished clearing another body part of that same NPC.
+            weapon(&Handle::npc()).borrow_mut().attempt = None;
+            assert_eq!(step(0.022, -0.16, 0.16, 0.32, true), 0);
+            assert_eq!(step(0.044, 0.16, -0.16, -0.32, true), 1);
         }
         #[test]
         fn return_from_inside_without_a_new_entry_ray() {

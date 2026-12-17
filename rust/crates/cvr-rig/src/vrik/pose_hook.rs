@@ -1415,7 +1415,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             }
             // our r44: the controller's own wrist, without the turn onto the rifles' line (weapon_grip::align_plain). The
             // holster's zones, the wheel and the menus' pointer are measured from the player's hand, not from the gun's.
-            let (plain_target_r, plain_rot_r) = super::weapon_grip::align_plain(1, &target, &hand_rot);
+            let (plain_target_r, _) = super::weapon_grip::align_plain(1, &target, &hand_rot);
             rh_wrist_model = plain_target_r;
             // SHAKE, MEASURED AT FIVE LEVELS (second differences of consecutive fresh solves).
             {
@@ -1451,6 +1451,9 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 VRIK_NoteShake(1, 2, target.as_ptr());
             }
             cvr_anim_wheel_store_target(0, plain_target_r.as_ptr());
+            // Remove both grip alignment and the weapon-specific wrist preset.
+            // A held sword must point at the same wheel cell as a bare hand.
+            let plain_rot_r = qmul_n(&qmul_n(&hand_rot, &quat_conj(&wrist_r)), &wrist_r_base);
             VRIK_NoteHandAim(0, plain_target_r.as_ptr(), plain_rot_r.as_ptr());
             if left_firearm && solved_support && !arm_to_anim_r {
                 apply_firearm_support_stop(1, &mut target, &mut hand_rot);
@@ -1671,10 +1674,13 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             }
             // our r44: the controller's own wrist, without the turn onto the rifles' line (weapon_grip::align_plain). The
             // holster's zones, the wheel and the menus' pointer are measured from the player's hand, not from the gun's.
-            let (plain_target_l, plain_rot_l) = super::weapon_grip::align_plain(0, &target, &hand_rot);
+            let (plain_target_l, _) = super::weapon_grip::align_plain(0, &target, &hand_rot);
             lh_wrist_model = plain_target_l;
             lh_wrist_valid = true;
             cvr_anim_wheel_store_target(1, plain_target_l.as_ptr());
+            // Remove both grip alignment and the weapon-specific wrist preset.
+            // A held sword must point at the same wheel cell as a bare hand.
+            let plain_rot_l = qmul_n(&qmul_n(&hand_rot, &quat_conj(&wrist_l)), &wrist_l_base);
             VRIK_NoteHandAim(1, plain_target_l.as_ptr(), plain_rot_l.as_ptr());
             if !left_firearm && solved_support && !arm_to_anim_l {
                 apply_firearm_support_stop(0, &mut target, &mut hand_rot);

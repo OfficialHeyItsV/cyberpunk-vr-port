@@ -758,9 +758,12 @@ unsafe fn pointer(center: Vector4, right: Vector4, up: Vector4, size: Vector4, s
         }
         let aim = match scene_camera.as_ref() {
             Some(camera) => scene_ray(camera, side, &along),
-            None => m2w.and_then(|m2w| aim_world(m2w, side, &along))
-                .filter(|(origin, dir)| origin.iter().all(|v| v.is_finite()) && (0.8..1.2).contains(&dot(dir, dir)))
-                .or_else(|| fallback.as_ref().and_then(|camera| scene_pointer_ray(camera, side))),
+            // Only the weapon wheel supplies the live view here. Use its
+            // controller ray before the rig so weapon animations, recoil and
+            // a hand pose left over from a menu cannot shift the chosen slice.
+            None => fallback.as_ref().and_then(|camera| scene_pointer_ray(camera, side))
+                .or_else(|| m2w.and_then(|m2w| aim_world(m2w, side, &along))
+                    .filter(|(origin, dir)| origin.iter().all(|v| v.is_finite()) && (0.8..1.2).contains(&dot(dir, dir)))),
         };
         {
             if let Some((o, d)) = aim {

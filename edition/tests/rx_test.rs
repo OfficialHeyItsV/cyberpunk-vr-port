@@ -135,6 +135,32 @@ fn open_rx(i:u16)->State{
    }
  }}}
 }
+#[test]
+fn attached_nozzle_stows_with_unspent_keg_on_either_shoulder() {
+    let m=data::MODELS.iter().find(|m|keg(m)).unwrap();
+    for sign in [-1.,1.] {
+        for bites in 0..=3 {
+            reset_rx();
+            let mut s=new(m,42,3);
+            let h=s.held[0].as_mut().unwrap();
+            h.local=Some((ZERO,Q0));
+            h.path=None;
+            assert!(tap_frame(&mut s,&(),0.,false));
+            assert!(s.tap.is_some() && s.held[0].as_ref().unwrap().portion);
+            s.held[0].as_mut().unwrap().bites=bites;
+            let pose=Some(([sign*0.22,-0.18,-0.07],[0.,1.,0.]));
+            CUES.set([0;2]);
+            let stock=COUNT.get();
+            for _ in 0..10 {assert!(!backpack_frame(&mut s,0,pose,false));}
+            assert_eq!(CUES.get()[0],if bites==0 {1} else {0});
+            assert_eq!(backpack_frame(&mut s,0,pose,true),bites==0);
+            assert_eq!(s.held[0].is_none(),bites==0);
+            assert_eq!(s.tap.is_none(),bites==0);
+            assert_eq!(COUNT.get(),stock);
+        }
+    }
+}
+
 #[test]fn keg_requires_three_distinct_presses_and_redocks_on_drop(){
  reset_rx();let m=data::MODELS.iter().find(|m|keg(m)).unwrap();let mut s=new(m,42,3);
  assert_eq!(fixed_side(m),Some(0));

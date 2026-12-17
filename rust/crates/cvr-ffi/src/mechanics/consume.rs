@@ -2181,7 +2181,7 @@ fn backpack_frame(s:&mut State, side:usize, pose:Option<(V3,V3)>, released:bool)
     let id=h.glass.id;
     // The inventory already owns this unit. No refunds for spent portions,
     // detached finger food, neck devices, or empties.
-    if !stocked(h) || h.portion || h.extracted || h.tdbid==0
+    if !stocked(h) || (h.portion && !keg(h.model)) || h.extracted || h.tdbid==0
         || s.second.as_ref().is_some_and(|a|a.source==id && a.spec.kind.portion())
         || !over_shoulder(delta,forward,previous==Some(id)) { return false; }
     if previous!=Some(id) {pulse(side,1.0,82);}

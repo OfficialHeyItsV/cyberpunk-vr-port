@@ -86,3 +86,47 @@ public final static func ConsumeItem(obj: wref<GameObject>, evt: ref<Interaction
   }
   return true;
 }
+
+// The base game's OnItemAddedToInventory calls ConsumeItem(..., true)
+// immediately for a permanent upgrade. Defer only that nested call while
+// the VR reader is live. Retain all other inventory callbacks, the vendor
+// and world draw paths, and the game's own permanent-bonus calculation.
+@addField(PlayerPuppet)
+private let m_vrConGrant: ItemID;
+
+@wrapMethod(PlayerPuppet)
+protected cb func OnItemAddedToInventory(evt: ref<ItemAddedEvent>) -> Bool {
+  let previous: ItemID = this.m_vrConGrant;
+  let result: Bool;
+  let record: TweakDBID;
+  let now: Float;
+  this.m_vrConGrant = ItemID.None();
+  if IsDefined(evt) && ItemID.IsValid(evt.itemID) {
+    record = ItemID.GetTDBID(evt.itemID);
+    if Equals(record, t"Items.PermanentHealthFood") ||
+       Equals(record, t"Items.PermanentMemoryRegenFood") ||
+       Equals(record, t"Items.PermanentStaminaRegenFood") {
+      now = VRConNow(this.GetGame());
+      if this.m_vrConReaderUntil > now && this.m_vrConReaderUntil <= now + 2.0 {
+        this.m_vrConGrant = evt.itemID;
+      }
+    }
+  }
+  result = wrappedMethod(evt);
+  this.m_vrConGrant = previous;
+  return result;
+}
+
+@addMethod(PlayerPuppet)
+public final func VRConDefersGrant(id: ItemID) -> Bool {
+  return ItemID.IsValid(this.m_vrConGrant) && this.m_vrConGrant == id;
+}
+
+@wrapMethod(ItemActionsHelper)
+public final static func ConsumeItem(executor: wref<GameObject>, itemID: ItemID, fromInventory: Bool) -> Void {
+  let player: ref<PlayerPuppet> = executor as PlayerPuppet;
+  if fromInventory && IsDefined(player) && player.VRConDefersGrant(itemID) {
+    return;
+  }
+  wrappedMethod(executor, itemID, fromInventory);
+}

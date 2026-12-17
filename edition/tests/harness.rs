@@ -166,7 +166,7 @@ mod test_world{
  fn body_of(_:&mut State,_:&Held)->&'static (){&()}
  fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none() && BUSY_HAND.get()!=Some(k)}
  fn say(_:&mut State,_:&str){}
- fn put_away(s:&mut State,k:usize,_:&str){s.held[k]=None}
+
  fn turn_to_mouth(_:&mut Held,_:&Handle,_:usize)->Option<f64>{None}
  fn slot_busy(_:&Handle,_:usize)->bool{false}
  fn slot_pose(_:&Handle,k:usize)->Option<(V3,Q)>{Some((if k==1{AT.get()}else{AT_LEFT.get()},Q0))}
