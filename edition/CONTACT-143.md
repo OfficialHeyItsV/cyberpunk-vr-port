@@ -22,7 +22,7 @@ For live verification, compare frame generation off and on at matched game rates
 Use [the build prerequisites](README.md) on the `cyberpunk-2.50` branch. Run the package command in a new directory.
 
 ```powershell
-py -3 -B edition/package.py --external-drinks --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r143"
+py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r147"
 ```
 
 Close the game before installing. Restore the complete previous installation or its `cyberpunkvrport/cyberpunkvrport.dll` to revert from r143 to r142 (`4187de8`).

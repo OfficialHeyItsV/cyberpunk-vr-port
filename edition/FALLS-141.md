@@ -39,10 +39,10 @@ Use the same save at normal speed, during Sandevistan and during Kerenzikov. Wat
 
 ## Build and rollback
 
-Follow the [installation prerequisites](INSTALL.md) and use a fresh output folder on the `cyberpunk-2.50` branch. The public package uses the external drink mods listed in that guide.
+Follow the [installation prerequisites](INSTALL.md) and use a fresh output folder on the `cyberpunk-2.50` branch.
 
 ```powershell
-py -3 -B edition/package.py --external-drinks --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r141"
+py -3 -B edition/package.py --wk "D:/Tools/WolvenKit.CLI.exe" --game "D:/Games/Cyberpunk 2077" --out "D:/Builds/r147"
 ```
 
 Close the game before changing builds. Keep a complete backup of the previous mod. To revert from r141 to r140, restore the r140 ZIP using Replace in MO2 or restore just `r6/scripts/VRInteraction/VRFall.reds` from the same r140 installation. The previous source revision is `5c01b02`.
