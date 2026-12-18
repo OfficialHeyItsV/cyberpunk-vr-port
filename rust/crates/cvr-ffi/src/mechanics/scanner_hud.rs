@@ -256,6 +256,7 @@ fn item_selected(call: &mut Call) {
     if r.is_null() || data.is_null() || item.is_null() {
         return;
     }
+    cvr_host::vlog!("[scanner-gaze] quickhack row {} owner {}\n", call.arg_int(0).unwrap_or(-1), action_owner(&data));
     let block = find_by_name(&r, name_hash("description_text_container"), 0);
     if !super::menu_rt::is_a(&block, "inkCompoundWidget") {
         return;
@@ -525,10 +526,44 @@ fn scanned_changed(call: &mut Call) {
     }
 }
 
+fn action_owner(data: &Handle) -> u64 {
+    rt::field(data, "m_actionOwner").map(|v| super::menu_rt::Id16::of(&v).tdbid()).unwrap_or(0)
+}
+fn guard_upload(call: &mut Call) {
+    let panel = call.this();
+    let data = rt::field(&panel, "m_selectedData").map(|v| v.handle()).unwrap_or_else(Handle::null);
+    if data.is_null() {
+        return;
+    }
+    let owner = action_owner(&data);
+    if !super::scanner_gaze::can_upload(owner) {
+        cvr_host::vlog!("[scanner-gaze] ignored stale quickhack row for {owner}\n");
+        call.set_result_bool(false);
+    }
+}
+
+// Mirror the native UI_MoveUp / UI_MoveDown checks, including the editor and minigame.
+fn page_list(up: bool) {
+    let panel = with(|s| if s.editing { Handle::null() } else { lock(&s.panel) });
+    if panel.is_null() || rt::field(&panel, "m_isUILocked").is_some_and(|v| v.bool()) {
+        return;
+    }
+    let hud = super::belt::h(&player_of(&panel), "GetHudManager", &[]);
+    if !matches!(super::belt::m::<bool>(&hud, "IsHackingMinigameActive", &[]), Ok(false)) {
+        return;
+    }
+    let Some(list) = rt::field(&panel, "m_listController").map(|v| v.handle()).filter(|h| !h.is_null()) else { return };
+    // No scanner mutex spans Next/Prior. The list synchronously calls OnItemSelected.
+    let _ = super::belt::m::<()>(&panel, "PlaySound", &[super::belt::cn("QuickHackMenu"), super::belt::cn("OnHover")]);
+    let _ = super::belt::m::<()>(&list, if up { "Prior" } else { "Next" }, &[]);
+}
+
 /// The hooks, in reds_hooks' table.
-pub(super) const HOOKS: [(&str, &str, crate::script_hooks::Kind, crate::script_hooks::HookFn); 12] = {
+pub(super) const HOOKS: [(&str, &str, crate::script_hooks::Kind, crate::script_hooks::HookFn); 14] = {
     use crate::script_hooks::Kind::{After, Override};
     [
+        ("HUDManager", "OnScannerTargetChanged", crate::script_hooks::Kind::Before, super::scanner_gaze::scanner_changed),
+        ("QuickhacksListGameController", "ApplyQuickHack", Override, guard_upload),
         ("scannerGameController", "OnInitialize", After, frame_root),
         ("scannerGameController", "OnScannerHudSpawned", After, frame_root),
         ("scannerDetailsGameController", "OnInitialize", After, details_init),
@@ -546,6 +581,13 @@ pub(super) const HOOKS: [(&str, &str, crate::script_hooks::Kind, crate::script_h
 
 /// Every frame: the pending re-applies, and the self-test.
 pub(super) fn tick(dt: f64) {
+    // SAFETY: a monotonic OS clock.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if let Some(up) = scan::selection::take_page(now) {
+        if scan::selection::trigger(now).is_some() && scan::quickhack_panel(now) == Some(true) {
+            page_list(up);
+        }
+    }
     let due = with(|s| {
         if s.reapply.is_empty() {
             return false;
