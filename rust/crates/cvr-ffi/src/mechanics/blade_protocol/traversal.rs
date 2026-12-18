@@ -4,7 +4,7 @@
 //! - Native 360° Backflip camera (`2π u² (3 - 2u)` Hermite curve directly into `cvr_rig::vrik::patch_camera::set_backflip_pitch_rad`!),
 //! - Aerial Dive / Plunge (`idle -> aim -> dive -> land`), gated off during `melee::is_leap_movement` and `vr_perks::finisher_action_active()`.
 //!
-//! Consumes the shared per-hand `WorldContact` raycast from `mod.rs` (zero redundant raycasts).
+//! Consumes the shared per-hand `WorldContact` raycast from `mod.rs`. Recheck the surface during sliding and at ledges.
 
 use super::{
     dot3, len3, norm3, play_haptic, play_sound, sub3, v3_add, v3_mul, BladeGeom, Config,
@@ -18,10 +18,13 @@ use red4ext_abi::handle::{Handle, WeakHandle};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 const WALL_MAX_NORMAL_Z: f32 = 0.42; // reject floors/ceilings (must be mostly vertical wall)
-const WALL_CLING_RELEASE_DIST: f32 = 0.55;
+// The visible tip extends beyond the hand. Measure excess reach relative to the
+// planted wrist rather than measuring from the controller to the impact.
+const WALL_CLING_RELEASE_DIST: f32 = 0.54;
 const WALL_RUN_MAX_SECS: f32 = 2.10;
 const WALL_RUN_COOLDOWN: f64 = 0.55;
 const WALL_JUMP_SPEED: f32 = 6.2;
@@ -110,9 +113,118 @@ pub enum ClimbMode {
 struct HandAnchor {
     anchored: bool,
     wall_pos: [f32; 3],
+    wrist: [f32; 3],
+    rotation: [f32; 4],
     wall_normal: [f32; 3],
     prev_hand_track: [f32; 3],
     scrape_haptic_at: f64,
+    motion: ReleaseMotion,
+    wall_seen: f64,
+}
+
+// The grip edge and the final moving tracking sample often land on different
+// game ticks. Keep a short displacement window instead of the last derivative.
+#[derive(Clone, Copy, Default)]
+struct ReleaseMotion {
+    history: [([f32; 3], f64); 24],
+    index: usize,
+    count: usize,
+    push: Option<([f32; 3], f64, f32)>,
+}
+impl ReleaseMotion {
+    fn track(&mut self, pos: [f32; 3]) -> f32 {
+        // Resolve the last few tracking samples at sub-frame precision.
+        static CLOCK: OnceLock<Instant> = OnceLock::new();
+        self.sample(pos, CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64())
+    }
+
+    fn sample(&mut self, pos: [f32; 3], now: f64) -> f32 {
+        let mut speed = 0.0f32;
+        for &(p, t) in &self.history[..self.count] {
+            let age = (now - t) as f32;
+            if !(0.035..=0.105).contains(&age) {
+                continue;
+            }
+            let d = len3(sub3(pos, p));
+            let v = d / age;
+            if d >= 0.095 && v < 11.0 {
+                speed = speed.max(v);
+            }
+        }
+        // The grip release can be delivered one or two render ticks after the
+        // controller stops. Preserve a recent push only near its endpoint.
+        // Duplicate tracking poses never refresh this deadline.
+        let measured = speed;
+        if let Some((end, stamp, peak)) = self.push {
+            if (0.0..=0.090).contains(&(now - stamp)) && len3(sub3(pos, end)) <= 0.060 {
+                speed = speed.max(peak);
+            } else {
+                self.push = None;
+            }
+        }
+        if self.count > 0 && measured >= 1.65 {
+            let previous = self.history[(self.index + self.history.len() - 1) % self.history.len()];
+            let step = len3(sub3(pos, previous.0));
+            let dt = (now - previous.1) as f32;
+            if dt > 0.0 && step >= 0.005 && step / dt >= 1.4 && step / dt < 11.0 {
+                self.push = Some((pos, now, measured));
+            }
+        }
+        self.history[self.index] = (pos, now);
+        self.index = (self.index + 1) % self.history.len();
+        self.count = (self.count + 1).min(self.history.len());
+        speed
+    }
+}
+
+fn mantle_step(delta: [f32; 3], dir: [f32; 3]) -> Option<[f32; 3]> {
+    let forward = dot3(dir, delta);
+    if delta[2] > 0.025 {
+        return Some([0., 0., (delta[2] * 15.).clamp(0.5, 4.2)]);
+    }
+    if forward <= 0.045 {
+        return None;
+    }
+    let mut velocity = v3_mul(dir, (forward * 14.).clamp(0.55, 3.7));
+    velocity[2] = (delta[2] * 8.0).clamp(-0.3, 0.3);
+    Some(velocity)
+}
+
+// The movement override and the player blackboard can report different
+// ground states for a frame. Stop driving the player down at a solid floor.
+fn floor_under_feet(feet: [f32; 3]) -> bool {
+    let sq = crate::mechanics::game_system("GetSpatialQueriesSystem");
+    let a = v3_add(feet, [0., 0., 0.15]);
+    let b = sub3(feet, [0., 0., 0.045]);
+    let mut hit = super::TraceHit::default();
+    super::raycast_method(&sq, a, b, "Static", false, false, &mut hit, "SyncRaycastByCollisionGroup") && hit.normal[2] >= 0.45
+}
+
+fn wall_at(pos: [f32; 3], n: [f32; 3]) -> bool {
+    let sq = crate::mechanics::game_system("GetSpatialQueriesSystem");
+    let a = v3_add(pos, v3_mul(n, 0.22));
+    let b = sub3(pos, v3_mul(n, 0.22));
+    let mut tr = super::TraceHit::default();
+    super::raycast_method(&sq, a, b, "Static", false, false, &mut tr, "SyncRaycastByCollisionGroup") && dot3(n, tr.normal) > 0.75
+}
+
+// Preserve wrist roll and angle the blade into the surface, with a slight
+// upward rake. Keep corrections small for glancing contacts and short arms.
+fn seated_wrist(hand: [f32; 3], blade: &BladeGeom, hit: &WorldContact) -> ([f32; 3], [f32; 4]) {
+    let n = hit.normal;
+    let u = norm3(sub3(blade.tip, blade.base));
+    let v = norm3(v3_add(v3_mul(n, -1.0), [0., 0., 0.21]));
+    let axis = super::cross3(u, v);
+    let angle = len3(axis).atan2(dot3(u, v)).min(0.48);
+    let half = angle * 0.5;
+    let a = v3_mul(norm3(axis), half.sin());
+    let rot = [a[0], a[1], a[2], half.cos()];
+    let offset = super::qrot(rot, sub3(blade.tip, hand));
+    let ideal = sub3(sub3(hit.pos, v3_mul(n, 0.045)), offset);
+    let delta = sub3(ideal, hand);
+    let limit = if blade.is_hybrid { 0.25 } else { 0.095 };
+    let wrist = v3_add(hand, v3_mul(delta, limit / len3(delta).max(limit)));
+    (wrist, rot)
 }
 
 struct DiveState {
@@ -137,20 +249,39 @@ impl Default for DiveState {
     }
 }
 
+fn can_resume_hold(tracked: bool, open: bool, grip: f32, distance: f32) -> bool {
+    tracked && open && grip >= 0.55 && distance <= WALL_CLING_RELEASE_DIST
+}
+
+fn hold_pose(side: usize, anchor: &HandAnchor, native: bool) {
+    if native {
+        let tip = sub3(anchor.wall_pos, v3_mul(anchor.wall_normal, 0.04));
+        cvr_rig::vrik::cyberware::plant_mantis(side, Some(tip));
+    }
+    cvr_rig::vrik::blade_pose::set_hold_world_delta_rot(side, anchor.wrist, Some(anchor.rotation), 1.0, 1.0, true, 90);
+}
+
 pub struct TraversalState {
     pub mode: ClimbMode,
     anchors: [HandAnchor; 2],
     wall_normal: [f32; 3],
     wall_run_elapsed: f32,
+    slide_until: f64,
     wall_run_cooldown_until: f64,
     wall_run_dir: [f32; 3],
     mantle_remaining: f32,
+    mantle_goal: [f32; 3],
     mantle_dir: [f32; 3],
     backflip_elapsed: f32,
     backflip_vel: [f32; 3],
     no_fall_until: f64,
     dive: DiveState,
     pub climb_count: u32,
+    pub slide_count: u32,
+    pub run_count: u32,
+    pub mantle_count: u32,
+    pub jump_count: u32,
+    pub impact_count: u32,
     pub backflip_count: u32,
     pub dive_count: u32,
 }
@@ -162,15 +293,22 @@ impl Default for TraversalState {
             anchors: [HandAnchor::default(), HandAnchor::default()],
             wall_normal: [0.0, 1.0, 0.0],
             wall_run_elapsed: 0.0,
+            slide_until: 0.0,
             wall_run_cooldown_until: 0.0,
             wall_run_dir: [0.0; 3],
             mantle_remaining: 0.0,
+            mantle_goal: [0.; 3],
             mantle_dir: [0.0; 3],
             backflip_elapsed: 0.0,
             backflip_vel: [0.0; 3],
             no_fall_until: 0.0,
             dive: DiveState::default(),
             climb_count: 0,
+            slide_count: 0,
+            run_count: 0,
+            mantle_count: 0,
+            jump_count: 0,
+            impact_count: 0,
             backflip_count: 0,
             dive_count: 0,
         }
@@ -190,11 +328,56 @@ impl TraversalState {
         *self = Self::default();
     }
 
+    // Never extrapolate hand motion across a gap in rendered frames.
+    // Resume a previously planted blade only on the exact same wall.
+    pub(super) fn resume_hold(&mut self, snap: &HandWorldSnapshot, grips: [f32; 2], open: [bool; 2], now: f64) -> bool {
+        if !snap.valid || !matches!(self.mode, ClimbMode::Cling | ClimbMode::Slide | ClimbMode::WallRun) {
+            return false;
+        }
+        let mut held = false;
+        for (side, anchor) in self.anchors.iter_mut().enumerate() {
+            if !anchor.anchored {
+                continue;
+            }
+            let distance = len3(sub3(snap.hand_world_pos[side], anchor.wrist));
+            if !can_resume_hold(snap.hand_valid[side], open[side], grips[side], distance)
+                || !wall_at(anchor.wall_pos, anchor.wall_normal)
+            {
+                anchor.anchored = false;
+                CLIMBING[side].store(false, Ordering::Release);
+                cvr_rig::vrik::cyberware::plant_mantis(side, None);
+                cvr_rig::vrik::blade_pose::clear_hold(side, 110);
+                continue;
+            }
+            anchor.motion = ReleaseMotion::default();
+            anchor.prev_hand_track = snap.hand_track_pos[side];
+            anchor.wall_seen = now;
+            hold_pose(side, anchor, true);
+            held = true;
+        }
+        if held {
+            self.mode = ClimbMode::Cling;
+            self.wall_run_elapsed = 0.;
+            self.slide_until = 0.;
+            self.no_fall_until = now + 1.25;
+            cvr_rig::vrik::roomscale_move::set_blade_traversal([0.; 3], true, true, 90);
+        }
+        held
+    }
+
+    pub(super) fn interrupt(&mut self) {
+        if self.mode != ClimbMode::None || self.no_fall_until > 0.0 || WALL_AIR_RESET.load(Ordering::Acquire) {
+            self.reset();
+        }
+    }
+
     fn release_all_holds(&mut self) {
         for s in 0..2 {
             if self.anchors[s].anchored {
+                cvr_rig::vrik::cyberware::plant_mantis(s, None);
                 cvr_rig::vrik::blade_pose::clear_hold(s, 110);
                 self.anchors[s].anchored = false;
+                CLIMBING[s].store(false, Ordering::Release);
             }
         }
     }
@@ -232,6 +415,11 @@ impl TraversalState {
     ) -> [f32; 2] {
         let mut heat_gain = [0.0f32; 2];
 
+        if !snap.valid {
+            self.interrupt();
+            return heat_gain;
+        }
+
         // 1. Active 360-degree Backflip pitch curve (runs to completion smoothly).
         if self.mode == ClimbMode::Backflip {
             self.backflip_elapsed += dt;
@@ -259,17 +447,13 @@ impl TraversalState {
 
         // 2. Active Ledge Mantle vault.
         if self.mode == ClimbMode::Mantle {
-            let step = dt.min(self.mantle_remaining);
-            self.mantle_remaining -= step;
-            cvr_rig::vrik::roomscale_move::set_blade_traversal(
-                [self.mantle_dir[0] * 2.6, self.mantle_dir[1] * 2.6, 3.8],
-                true,
-                true,
-                80,
-            );
-            NO_FALL_FX.store(true, Ordering::Release);
-            TRAVERSAL_ACTIVE.store(true, Ordering::Release);
-            if self.mantle_remaining <= 0.0 {
+            self.mantle_remaining -= dt;
+            let delta = sub3(self.mantle_goal, snap.body_origin);
+            if let Some(vel) = mantle_step(delta, self.mantle_dir).filter(|_| self.mantle_remaining > 0.0 && len3(delta) < 3.2) {
+                cvr_rig::vrik::roomscale_move::set_blade_traversal(vel, true, true, 80);
+                NO_FALL_FX.store(true, Ordering::Release);
+                TRAVERSAL_ACTIVE.store(true, Ordering::Release);
+            } else {
                 cvr_rig::vrik::roomscale_move::clear_blade_traversal();
                 self.mode = ClimbMode::None;
                 TRAVERSAL_ACTIVE.store(false, Ordering::Release);
@@ -299,7 +483,7 @@ impl TraversalState {
         // 4. Evaluate per-hand wall anchor (Grip held + Mantis/Hybrid open + vertical wall contact).
         let mut anchored_count = 0usize;
         let mut pull_vel = [0.0f32; 3];
-        let mut last_release_vel = [0.0f32; 3];
+        let mut push_speed = 0.0f32;
         let mut released_any = false;
         let mut avg_wall_n = [0.0f32; 3];
 
@@ -310,16 +494,43 @@ impl TraversalState {
 
             if self.anchors[side].anchored {
                 let hand_world = snap.hand_world_pos[side];
-                let anchor_dist = len3(sub3(hand_world, self.anchors[side].wall_pos));
+                let anchor_dist = len3(sub3(hand_world, self.anchors[side].wrist));
                 let cur_track = snap.hand_track_pos[side];
                 let d_track = sub3(cur_track, self.anchors[side].prev_hand_track);
                 let hand_v = if dt > 1e-4 && dt <= 0.12 { v3_mul(d_track, 1.0 / dt) } else { [0.0; 3] };
 
-                if !grip_held || !blade_ok || anchor_dist > WALL_CLING_RELEASE_DIST {
+                let speed = self.anchors[side].motion.track(cur_track);
+                let moving = matches!(self.mode, ClimbMode::WallRun | ClimbMode::Slide);
+                let anchor = &mut self.anchors[side];
+                if moving && now - anchor.wall_seen > 0.025 {
+                    let projected = sub3(
+                        hand_world,
+                        v3_mul(anchor.wall_normal, dot3(sub3(hand_world, anchor.wall_pos), anchor.wall_normal)),
+                    );
+                    if wall_at(projected, anchor.wall_normal) {
+                        anchor.wall_seen = now;
+                    }
+                } else if !moving {
+                    anchor.wall_seen = now;
+                }
+                let lost_wall = moving && now - anchor.wall_seen > 0.075;
+                // A turn away from the wall shifts the tracked wrist relative to
+                // the avatar by the eye-to-body offset. Only allow that extra
+                // reach during a deliberate push, never while passively hanging.
+                let reach = if speed >= 1.65 {
+                    WALL_CLING_RELEASE_DIST + 0.21
+                } else {
+                    WALL_CLING_RELEASE_DIST
+                };
+                if !grip_held || !blade_ok || !snap.hand_valid[side] || anchor_dist > reach || lost_wall {
                     self.anchors[side].anchored = false;
+                    cvr_rig::vrik::cyberware::plant_mantis(side, None);
                     cvr_rig::vrik::blade_pose::clear_hold(side, 110);
                     released_any = true;
-                    last_release_vel = hand_v;
+                    // Tracking loss or retracting must never launch the player.
+                    if !grip_held && blade_ok && snap.hand_valid[side] && !lost_wall && anchor_dist <= reach {
+                        push_speed = push_speed.max(speed);
+                    }
                 } else {
                     anchored_count += 1;
                     // Pulling hand down in tracking space (-Y in XR tracking = +Z world climb up).
@@ -333,26 +544,21 @@ impl TraversalState {
                     avg_wall_n = v3_add(avg_wall_n, self.anchors[side].wall_normal);
                     self.anchors[side].prev_hand_track = cur_track;
 
-                    // Keep wrist anchored to the wall plane via compliant `BladeHold` (world -> model space).
-                    let target_w = v3_add(self.anchors[side].wall_pos, v3_mul(self.anchors[side].wall_normal, 0.14));
-                    cvr_rig::vrik::blade_pose::set_hold_world(
-                        side,
-                        target_w,
-                        None,
-                        0.72,
-                        0.0,
-                        true,
-                        90,
-                    );
                 }
             } else if grip_held && blade_ok && snap.hand_valid[side] {
                 if let Some(hit) = wall_hit {
+                    let Some(blade) = blades[side].as_ref() else { continue };
+                    let (wrist, rotation) = seated_wrist(snap.hand_world_pos[side], blade, hit);
                     self.anchors[side] = HandAnchor {
+                        wrist,
+                        rotation,
                         anchored: true,
                         wall_pos: hit.pos,
                         wall_normal: hit.normal,
                         prev_hand_track: snap.hand_track_pos[side],
                         scrape_haptic_at: now,
+                        motion: ReleaseMotion::default(),
+                        wall_seen: now,
                     };
                     anchored_count += 1;
                     avg_wall_n = v3_add(avg_wall_n, hit.normal);
@@ -378,11 +584,14 @@ impl TraversalState {
             climb_v = sub3(climb_v, v3_mul(n, into));
 
             // Check ledge mantle if pulling upward near top of wall (head-height forward ray clears).
-            if climb_v[2] > 0.65 && self.check_ledge_clear(snap, n) {
+            if let Some(goal) = (climb_v[2] > 0.65).then(|| self.ledge_goal(snap, n)).flatten() {
                 self.release_all_holds();
+                self.mantle_count += 1;
                 self.mode = ClimbMode::Mantle;
-                self.mantle_remaining = 0.28;
-                self.mantle_dir = [-n[0], -n[1], 0.0];
+                self.mantle_remaining = 1.25;
+                self.mantle_goal = goal;
+                self.mantle_dir = norm3([-n[0], -n[1], 0.0]);
+                self.wall_run_elapsed = 0.;
                 self.no_fall_until = now + 1.2;
                 play_sound(player, "lcm_player_climb");
                 play_haptic(3, 0.55, 26.0);
@@ -392,10 +601,34 @@ impl TraversalState {
 
             // Decide between Wall Run (airborne lateral rush with single hand), Wall Slide (descending), or Cling/Climb.
             let horiz_spd = (climb_v[0] * climb_v[0] + climb_v[1] * climb_v[1]).sqrt();
-            if airborne && anchored_count == 1 && horiz_spd >= 2.2 && now >= self.wall_run_cooldown_until && self.wall_run_elapsed < WALL_RUN_MAX_SECS {
+            let continuing = self.mode == ClimbMode::WallRun;
+            // Once a deliberate two-hand slide begins, ignore brief tracking
+            // jitter. Pulling up or letting go of either grip still stops it.
+            let recent_slide = self.mode == ClimbMode::Slide && now < self.slide_until;
+            let request_slide = airborne && anchored_count == 2 && len3(climb_v) < 0.22 && snap.head_fwd[2] < -0.35;
+            if request_slide {
+                self.slide_until = now + 0.085;
+            }
+            let two_hand_slide = request_slide || (recent_slide && anchored_count == 2 && climb_v[2] < 0.5);
+            let slide = (climb_v[2] < -0.55 || two_hand_slide) && !floor_under_feet(snap.body_origin);
+            if continuing && (anchored_count != 1 || !airborne || self.wall_run_elapsed >= WALL_RUN_MAX_SECS) {
+                self.wall_run_cooldown_until = now + WALL_RUN_COOLDOWN;
+                self.wall_run_elapsed = 0.;
+            }
+            if airborne
+                && anchored_count == 1
+                && (continuing || horiz_spd >= 2.2)
+                && now >= self.wall_run_cooldown_until
+                && self.wall_run_elapsed < WALL_RUN_MAX_SECS
+            {
+                if !continuing {
+                    self.run_count += 1;
+                }
                 self.mode = ClimbMode::WallRun;
                 self.wall_run_elapsed += dt;
-                self.wall_run_dir = norm3([climb_v[0], climb_v[1], 0.0]);
+                if !continuing {
+                    self.wall_run_dir = norm3([climb_v[0], climb_v[1], 0.0]);
+                }
                 // Slight upward parabolic arc then gentle drop over 2.1 s.
                 let arc_z = 1.2 * (1.0 - (self.wall_run_elapsed / WALL_RUN_MAX_SECS) * 1.4);
                 cvr_rig::vrik::roomscale_move::set_blade_traversal(
@@ -409,16 +642,18 @@ impl TraversalState {
                         heat_gain[side] += dt * 0.24;
                     }
                 }
-            } else if climb_v[2] < -0.55 || (airborne && len3(climb_v) < 0.22 && grips[0] > 0.5 && grips[1] > 0.5 && snap.head_fwd[2] < -0.35) {
-                // Controlled Wall Slide!
+            } else if slide {
+                if self.mode != ClimbMode::Slide {
+                    self.slide_count += 1;
+                }
                 self.mode = ClimbMode::Slide;
                 let cruise = slide_speed_mps(cfg.climb_slide_speed.load(Ordering::Relaxed));
-                cvr_rig::vrik::roomscale_move::set_blade_traversal(
-                    [climb_v[0] * 0.4, climb_v[1] * 0.4, -cruise.min(climb_v[2].abs().max(2.5))],
-                    false,
-                    true,
-                    80,
-                );
+                let descent = if two_hand_slide {
+                    cruise
+                } else {
+                    cruise.min(climb_v[2].abs().max(2.5))
+                };
+                cvr_rig::vrik::roomscale_move::set_blade_traversal([climb_v[0] * 0.4, climb_v[1] * 0.4, -descent], false, true, 80);
                 for side in 0..2 {
                     if self.anchors[side].anchored {
                         heat_gain[side] += dt * 0.36;
@@ -439,6 +674,20 @@ impl TraversalState {
                 cvr_rig::vrik::roomscale_move::set_blade_traversal(clamp_v, true, true, 90);
             }
 
+            for (side, anchor) in self.anchors.iter_mut().enumerate() {
+                if !anchor.anchored {
+                    continue;
+                }
+                // A sliding contact follows the wall instead of stretching the arm back
+                // to its initial point while the body is moving.
+                if matches!(self.mode, ClimbMode::Slide | ClimbMode::WallRun) {
+                    let delta = sub3(snap.hand_world_pos[side], anchor.wrist);
+                    let travel = sub3(delta, v3_mul(anchor.wall_normal, dot3(delta, anchor.wall_normal)));
+                    anchor.wrist = v3_add(anchor.wrist, travel);
+                    anchor.wall_pos = v3_add(anchor.wall_pos, travel);
+                }
+                hold_pose(side, anchor, blades[side].is_some_and(|b| !b.is_hybrid));
+            }
             self.no_fall_until = now + 1.25;
             NO_FALL_FX.store(true, Ordering::Release);
             WALL_AIR_RESET.store(true, Ordering::Release);
@@ -452,12 +701,12 @@ impl TraversalState {
                 self.wall_run_cooldown_until = now + WALL_RUN_COOLDOWN;
             }
             self.wall_run_elapsed = 0.0;
-            let push_speed = len3(last_release_vel);
             let looking_back = dot3(snap.head_fwd, self.wall_normal) > 0.35;
             if cfg.climb_backflip.load(Ordering::Relaxed) && push_speed >= 2.3 && looking_back {
                 self.start_backflip(player, self.wall_normal, now);
                 return heat_gain;
             } else if push_speed >= 1.65 {
+                self.jump_count += 1;
                 // Wall Jump launch away from wall + reset double jump.
                 let launch = [
                     self.wall_normal[0] * WALL_JUMP_SPEED,
@@ -486,21 +735,45 @@ impl TraversalState {
             self.dive.aiming = false;
         }
 
+        if self.mode == ClimbMode::None && now >= self.no_fall_until && self.no_fall_until > 0.0 {
+            self.no_fall_until = 0.0;
+            WALL_AIR_RESET.store(false, Ordering::Release);
+        }
         NO_FALL_FX.store(now < self.no_fall_until, Ordering::Release);
         TRAVERSAL_ACTIVE.store(self.mode != ClimbMode::None, Ordering::Release);
         heat_gain
     }
 
-    fn check_ledge_clear(&self, snap: &HandWorldSnapshot, wall_normal: [f32; 3]) -> bool {
+    fn ledge_goal(&self, snap: &HandWorldSnapshot, wall_normal: [f32; 3]) -> Option<[f32; 3]> {
         let sq = crate::mechanics::game_system("GetSpatialQueriesSystem");
         if sq.is_null() {
-            return false;
+            return None;
         }
-        let start = [snap.head_world[0], snap.head_world[1], snap.head_world[2] + 0.35];
-        let into = [-wall_normal[0], -wall_normal[1], 0.0];
-        let end = v3_add(start, v3_mul(into, 0.95));
+        // A clear ray that ends *before* reaching the wall is not a ledge.
+        let Some(anchor) = self.anchors.iter().find(|a| a.anchored) else {
+            return None;
+        };
+        let into = norm3([-wall_normal[0], -wall_normal[1], 0.]);
+        let dist = dot3(sub3(anchor.wall_pos, snap.head_world), into);
+        if !(0.1..1.65).contains(&dist) {
+            return None;
+        }
+        let start = v3_add(snap.head_world, [0., 0., 0.25]);
+        let end = v3_add(start, v3_mul(into, dist + 0.40));
         let mut tr = super::TraceHit::default();
-        !super::raycast_preset(&sq, start, end, "Bullet logic", false, &mut tr)
+        let cast =
+            |a, b, t: &mut super::TraceHit| super::raycast_method(&sq, a, b, "Static", false, false, t, "SyncRaycastByCollisionGroup");
+        if cast(start, end, &mut tr) || !cast(end, sub3(end, [0., 0., 1.18]), &mut tr) || tr.normal[2] < 0.65 {
+            return None;
+        }
+        let goal = v3_add(tr.pos, [0., 0., 0.14]);
+        // Check headroom both above V and over the standing surface.
+        let top = v3_add(goal, [0., 0., 1.85]);
+        let high = [start[0], start[1], top[2]];
+        if cast(start, high, &mut tr) || cast(high, top, &mut tr) || cast(goal, top, &mut tr) {
+            return None;
+        }
+        Some(goal)
     }
 
     fn check_air_dive_entry(
@@ -511,17 +784,14 @@ impl TraversalState {
         grips: [f32; 2],
         now: f64,
     ) {
-        let any_blade = blades[0].is_some() || blades[1].is_some();
-        let any_grip = grips[0] >= 0.55 || grips[1] >= 0.55;
-        if !any_blade || !any_grip || snap.head_fwd[2] > -0.45 {
+        if snap.head_fwd[2] > -0.45 {
             self.dive.aiming = false;
             return;
         }
         // Check downward thrust velocity on either open blade.
-        let plunging = blades
-            .iter()
-            .flatten()
-            .any(|b| b.vel[2] <= -2.1 && b.speed >= 2.2);
+        let plunging = blades.iter().enumerate().any(|(side, blade)| {
+            snap.hand_valid[side] && grips[side] >= 0.55 && blade.is_some_and(|b| b.vel[2] <= -2.1 && b.speed >= 2.2)
+        });
         if !plunging {
             self.dive.aiming = true;
             return;
@@ -534,7 +804,27 @@ impl TraversalState {
         let ray_dir = norm3([snap.head_fwd[0], snap.head_fwd[1], snap.head_fwd[2].min(-0.55)]);
         let end = v3_add(snap.head_world, v3_mul(ray_dir, 22.0));
         let mut tr = super::TraceHit::default();
-        if !super::raycast_preset(&sq, snap.head_world, end, "Bullet logic", false, &mut tr) {
+        // Preserve direct targeting of a visible enemy. A self-hit at the
+        // start of the gaze ray must not mask the ground below the player.
+        let hit = super::raycast_preset(&sq, snap.head_world, end, "Bullet logic", false, &mut tr);
+        let self_hit =
+            hit && !tr.entity.is_null() && crate::mechanics::melee::entity_id(&tr.entity) == crate::mechanics::melee::entity_id(player);
+        if (!hit || self_hit)
+            && !super::raycast_method(
+                &sq,
+                snap.head_world,
+                end,
+                "Static",
+                false,
+                false,
+                &mut tr,
+                "SyncRaycastByCollisionGroup",
+            )
+        {
+            return;
+        }
+        let npc = !tr.entity.is_null() && r::is_a(&tr.entity, "NPCPuppet");
+        if !tr.pos.iter().all(|x| x.is_finite()) || (!npc && tr.normal[2] < 0.45) {
             return;
         }
         let drop_z = snap.body_origin[2] - tr.pos[2];
@@ -546,16 +836,12 @@ impl TraversalState {
             aiming: false,
             diving: true,
             target_pos: tr.pos,
-            target_npc: if !tr.entity.is_null() && r::is_a(&tr.entity, "NPCPuppet") {
+            target_npc: if npc {
                 WeakHandle::from_handle(&tr.entity)
             } else {
                 WeakHandle::null()
             },
-            target_eid: if !tr.entity.is_null() && r::is_a(&tr.entity, "NPCPuppet") {
-                crate::mechanics::melee::entity_id(&tr.entity)
-            } else {
-                0
-            },
+            target_eid: if npc { crate::mechanics::melee::entity_id(&tr.entity) } else { 0 },
             started_at: now,
         };
         self.dive_count += 1;
@@ -580,7 +866,11 @@ impl TraversalState {
         if !airborne || dist <= 1.25 || timed_out {
             // Landing impact!
             cvr_rig::vrik::roomscale_move::clear_blade_traversal();
-            self.deliver_dive_impact(player, self.dive.target_pos, now);
+            // A blocked or timed-out plunge must not deal damage through a wall.
+            if dist <= 1.25 {
+                self.impact_count += 1;
+                self.deliver_dive_impact(player, self.dive.target_pos, now);
+            }
             self.mode = ClimbMode::None;
             self.dive = DiveState::default();
             self.no_fall_until = now + 0.6;
@@ -724,5 +1014,76 @@ mod tests {
         assert!((slide_speed_mps(0) - 2.5).abs() < 1e-5);
         assert!((slide_speed_mps(55) - 6.625).abs() < 1e-4);
         assert!((slide_speed_mps(100) - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn release_speed_survives_duplicate_controller_frames() {
+        for hz in [24, 30, 45, 60, 72, 80, 90, 120, 144, 165, 240] {
+            let mut motion = ReleaseMotion::default();
+            for i in 0..hz {
+                let now = i as f64 / hz as f64;
+                let z = (now - 0.9).max(0.) as f32 * 4.;
+                motion.sample([0., 0., z], now);
+            }
+            let last = motion.history[(motion.index + 23) % 24].0;
+            assert!(motion.sample(last, 1.0) > 1.65, "{hz}");
+            assert_eq!(motion.sample(last, 1.15), 0.0);
+        }
+    }
+
+    #[test]
+    fn late_grip_edge_preserves_flip_speed_only_for_a_recent_push() {
+        for hz in [24, 30, 36, 45, 60, 72, 90, 120, 144, 240] {
+            let mut motion = ReleaseMotion::default();
+            for i in -hz..=0 {
+                let t = i as f64 / hz as f64;
+                let position = (0.325 + 4.3 * t).max(0.0) as f32;
+                motion.sample([position, 0., 0.], t);
+            }
+            for ms in [17, 37, 50, 66, 80] {
+                assert!(motion.sample([0.325, 0., 0.], ms as f64 / 1000.) >= 2.3, "{hz} Hz, {ms} ms");
+            }
+            let mut warp = motion;
+            assert_eq!(warp.sample([1.8, 0., 0.], 0.069), 0.);
+            assert_eq!(motion.sample([0.325, 0., 0.], 0.125), 0.);
+        }
+    }
+
+    #[test]
+    fn hitch_requires_a_tracked_deployed_blade_in_reach_with_grip_held() {
+        assert!(can_resume_hold(true, true, 0.71, 0.15));
+        assert!(!can_resume_hold(false, true, 0.71, 0.15));
+        assert!(!can_resume_hold(true, false, 0.71, 0.15));
+        assert!(!can_resume_hold(true, true, 0.10, 0.15));
+        assert!(!can_resume_hold(true, true, 0.71, 0.90));
+        assert!(!can_resume_hold(true, true, f32::NAN, 0.15));
+        assert!(!can_resume_hold(true, true, 0.71, f32::NAN));
+    }
+
+    #[test]
+    fn release_does_not_launch_on_tremor_or_tracking_warp() {
+        let mut m = ReleaseMotion::default();
+        for n in 0..900 {
+            let jitter = if n % 2 == 0 { 0.015 } else { -0.015 };
+            let z = if n < 450 { 0.0 } else { 1.8 };
+            assert_eq!(m.sample([jitter, 0., z], n as f64 / 90.), 0.);
+        }
+    }
+
+    #[test]
+    fn lift_clears_lip_before_moving_inward() {
+        for hz in [24, 45, 60, 90, 120, 144] {
+            for height in [0.95, 1.45, 1.95, 2.16] {
+                let mut delta = [1.62, 0., height];
+                for _ in 0..hz * 5 / 4 {
+                    let Some(v) = mantle_step(delta, [1., 0., 0.]) else { break };
+                    if delta[2] > 0.025 {
+                        assert_eq!(v[0], 0.);
+                    }
+                    delta = sub3(delta, v3_mul(v, 1.0 / hz as f32));
+                }
+                assert!(delta[2] <= 0.025 && delta[0] <= 0.045, "{hz} {height} {delta:?}");
+            }
+        }
     }
 }

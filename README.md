@@ -1,10 +1,10 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**[Download the r158 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r158/CyberpunkVR-2.50-r158-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-158.md) · [Earlier changes](edition/RELEASE-157.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
+**[Download the r159 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r159/CyberpunkVR-2.50-r159-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-159.md) · [Earlier changes](edition/RELEASE-158.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-**r158** adds smaller native sight marks, Blade Protocol, free-hand healing and scanner controls to the 2.50 build. Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r158/Clear-Screens-VR-Sights-Compatibility-r158.zip).
+**r159** fixes Mantis Blade climbing, wall jumps, slides and ledge catches. It includes the r158 sight, healing and scanner changes. Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r159/Clear-Screens-VR-Sights-Compatibility-r159.zip).
 
-Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r158) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
+Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r159) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
 
 **r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.
 

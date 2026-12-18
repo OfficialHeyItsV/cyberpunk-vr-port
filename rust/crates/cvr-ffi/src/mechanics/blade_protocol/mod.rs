@@ -420,6 +420,20 @@ fn raycast_preset_ex(
     dynamic_only: bool,
     out: &mut TraceHit,
 ) -> bool {
+    raycast_method(sq, start, end, preset, static_only, dynamic_only, out, "SyncRaycastByQueryPreset")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raycast_method(
+    sq: &Handle,
+    start: [f32; 3],
+    end: [f32; 3],
+    preset: &str,
+    static_only: bool,
+    dynamic_only: bool,
+    out: &mut TraceHit,
+    method: &str,
+) -> bool {
     if sq.is_null() {
         return false;
     }
@@ -436,13 +450,21 @@ fn raycast_preset_ex(
         crate::script_call::Value::Bool(static_only),
         crate::script_call::Value::Bool(dynamic_only),
     ];
-    let hit = unsafe { crate::script_call::method::<bool>(sq.instance, "SyncRaycastByQueryPreset", &values) } == Some(true);
+    let hit = unsafe { crate::script_call::method::<bool>(sq.instance, method, &values) } == Some(true);
     if !hit {
         return false;
     }
     let rf = |i: usize| f32::from_le_bytes([raw.0[i * 4], raw.0[i * 4 + 1], raw.0[i * 4 + 2], raw.0[i * 4 + 3]]);
     out.pos = [rf(0), rf(1), rf(2)];
-    out.normal = norm3([rf(3), rf(4), rf(5)]);
+    static NORMAL_OFFSET: OnceLock<usize> = OnceLock::new();
+    let i = *NORMAL_OFFSET.get_or_init(|| {
+        crate::blade_natives::class("physicsTraceResult")
+            .and_then(|c| crate::blade_natives::prop(c, "normal"))
+            .filter(|o| o % 4 == 0 && *o <= 0x54)
+            .unwrap_or(12)
+            / 4
+    });
+    out.normal = norm3([rf(i), rf(i + 1), rf(i + 2)]);
     out.entity = crate::blade_natives::trace_entity(&raw.0);
     if let Some(off) = trace_material_offset().filter(|&o| o + 8 <= raw.0.len()) {
         let hash = u64::from_le_bytes(raw.0[off..off + 8].try_into().unwrap_or([0; 8]));
@@ -887,17 +909,29 @@ pub(in crate::mechanics) fn detach() {
     }
 }
 
+// An interrupted frame must not leave a hand pinned, a camera pitch applied
+// or the previous weapon's velocity available to the next tracking sample.
+fn suspend_traversal() {
+    if let Ok(mut guard) = STATE.lock() {
+        if let Some(st) = guard.as_mut() {
+            st.prev_blade_tips = [None, None];
+            st.last_blades = [None, None];
+            st.last_contacts = [None, None];
+            st.traversal.interrupt();
+        }
+    }
+}
+
 /// Main per-frame update called from `mechanics::update_frame`.
 pub(in crate::mechanics) fn tick(dt: f32) {
-    if !CFG.enabled.load(Ordering::Relaxed) || dt <= 0.0 || dt > 0.2 {
+    if !CFG.enabled.load(Ordering::Relaxed) || !dt.is_finite() || dt <= 0.0 || dt > 1.0 {
+        suspend_traversal();
         return;
     }
     let t_start = Instant::now();
     let player = crate::mechanics::belt::player();
-    if player.is_null() {
-        return;
-    }
-    if shared(31) > 0.5 || crate::mechanics::is_lobby_active() {
+    if player.is_null() || shared(31) > 0.5 || crate::mechanics::is_lobby_active() {
+        suspend_traversal();
         return;
     }
     let player_eid = crate::mechanics::frame_entity_id(&player).unwrap_or(0);
@@ -919,7 +953,27 @@ pub(in crate::mechanics) fn tick(dt: f32) {
 
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = g.get_or_insert_with(State::default);
-    for side in 0..2 { if busy[side] { st.prev_blade_tips[side]=None; } }
+    // The rig drops its blade frame after 150 ms. Do not interpret a
+    // rendering hitch as a new grip, swing or release gesture. Revalidate
+    // existing contacts without borrowing stale blade geometry for attacks.
+    if dt > 0.2 || (dt >= 0.14 && (traversal::climbing(0) || traversal::climbing(1))) {
+        st.prev_blade_tips = [None, None];
+        st.last_blades = [None, None];
+        st.last_contacts = [None, None];
+        let same_blades = st.cached_weapon_eid == weapon_eid && weapon_eid != 0 && st.cached_weapon_flags.0;
+        if !same_blades
+            || !CFG.climb_enabled.load(Ordering::Relaxed)
+            || !st
+                .traversal
+                .resume_hold(&snap, grips, [st.deploy.is_open(0), st.deploy.is_open(1)], now)
+        {
+            st.traversal.interrupt();
+        }
+        return;
+    }
+    if st.cached_weapon_eid != weapon_eid {
+        st.prev_blade_tips = [None, None];
+    }
     let (is_mantis, is_katana, heat_exempt) = if weapon_eid == 0 {
         st.cached_weapon_eid = 0;
         st.cached_weapon_flags = (false, false, false);
@@ -948,10 +1002,10 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     if is_mantis {
         if let Some(frame) = read_cyberware_frame_data(false).filter(|f| f.family == 2) {
             for side in 0..2 {
-                if !busy[side] && st.deploy.is_open(side) && frame.points[side].len() >= 2 {
+                if !busy[side] && snap.valid && snap.hand_valid[side] && st.deploy.is_open(side) && frame.points[side].len() >= 2 {
                     let pts = &frame.points[side];
                     let base = [pts[0][0], pts[0][1], pts[0][2]];
-                    let tip = [pts[pts.len() - 1][0], pts[pts.len() - 1][1], pts[pts.len() - 1][2]];
+                    let tip = frame.visible_tip[side].unwrap_or([pts[1][0], pts[1][1], pts[1][2]]);
                     let prev_tip = st.prev_blade_tips[side].replace(tip).unwrap_or(tip);
                     let vel = v3_mul(sub3(tip, prev_tip), 1.0 / dt);
                     let normal = if snap.valid && snap.hand_valid[side] {
@@ -1012,6 +1066,13 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         st.prev_blade_tips[1 - k_side] = None;
     }
 
+    // Do not sweep or plunge from stale geometry after tracking loss or holstering.
+    for (side, blade) in blades.iter().enumerate() {
+        if blade.is_none() {
+            st.prev_blade_tips[side] = None;
+        }
+    }
+
     // Hybrid free-arm Mantis (runs whenever NOT holding native Mantis Blades).
     let free_side = if weapon_in_left { 1 } else { 0 };
     let hybrid_heat_stage = ((st.effects.heat(free_side) * 30.0).round() as u32).clamp(0, 30);
@@ -1052,21 +1113,45 @@ pub(in crate::mechanics) fn tick(dt: f32) {
                 if let Some(b) = blades[side] {
                     let mut tr = TraceHit::default();
                     let ext_tip = v3_add(b.tip, v3_mul(norm3(sub3(b.tip, b.base)), 0.06));
-                    if raycast_preset(&sq, b.base, ext_tip, "Bullet logic", false, &mut tr) {
-                        let is_self = !tr.entity.is_null() && crate::mechanics::melee::entity_id(&tr.entity) == player_eid;
-                        if !is_self {
-                            contacts[side] = Some(WorldContact {
-                                pos: tr.pos,
-                                normal: tr.normal,
-                                family: tr.family,
-                                is_flesh: tr.is_flesh,
-                                entity: if tr.entity.is_null() {
-                                    WeakHandle::null()
-                                } else {
-                                    WeakHandle::from_handle(&tr.entity)
-                                },
-                            });
+                    // A short ray near a bent elbow can start inside V's own collision.
+                    // Do not let the discarded self-hit hide the wall behind it.
+                    let hit = raycast_preset(&sq, b.base, ext_tip, "Bullet logic", false, &mut tr);
+                    let self_hit = hit && !tr.entity.is_null() && crate::mechanics::melee::entity_id(&tr.entity) == player_eid;
+                    let mut solid = hit && !self_hit;
+                    if !solid && (!b.is_katana || self_hit) {
+                        solid = raycast_method(&sq, b.base, ext_tip, "Static", false, false, &mut tr, "SyncRaycastByCollisionGroup");
+                    }
+                    // Vehicle tires belong to a different collision group. When V
+                    // occludes the strike, keep whichever actual surface is nearer.
+                    if (self_hit || !hit) && b.speed >= effects::STRIKE_SPEED {
+                        let mut car = TraceHit::default();
+                        if raycast_method(
+                            &sq,
+                            b.base,
+                            ext_tip,
+                            "Vehicle",
+                            false,
+                            false,
+                            &mut car,
+                            "SyncRaycastByCollisionGroup",
+                        ) && (!solid || len3(sub3(car.pos, b.base)) < len3(sub3(tr.pos, b.base)))
+                        {
+                            tr = car;
+                            solid = true;
                         }
+                    }
+                    if solid {
+                        contacts[side] = Some(WorldContact {
+                            pos: tr.pos,
+                            normal: tr.normal,
+                            family: tr.family,
+                            is_flesh: tr.is_flesh,
+                            entity: if tr.entity.is_null() {
+                                WeakHandle::null()
+                            } else {
+                                WeakHandle::from_handle(&tr.entity)
+                            },
+                        });
                     }
                 }
             }
@@ -1076,7 +1161,18 @@ pub(in crate::mechanics) fn tick(dt: f32) {
 
     // Stage 3: Traversal (Wall Cling / Climb / Slide / Wall Run / Mantle / Wall Jump / Backflip / Air Dive).
     let t3 = Instant::now();
-    let slide_heat = st.traversal.tick(&CFG, &player, &snap, &blades, &contacts, grips, airborne, dt, now);
+    let airborne = airborne
+        || ((grips.iter().any(|g| *g >= 0.55) || traversal::is_active())
+            && blades.iter().any(Option::is_some)
+            && super::boards::psm_board(&player).is_ok_and(|bb| {
+                !bb.is_null()
+                    && super::boards::cached_field("PlayerStateMachine", "IsOnGround")
+                        .and_then(|f| super::boards::get::<bool>(&bb, "GetBool", f))
+                        .is_ok_and(|on_floor| !on_floor)
+            }));
+    let slide_heat = st
+        .traversal
+        .tick(&CFG, &player, &snap, &blades, &contacts, grips, airborne, dt, now);
     let ns_trav = t3.elapsed().as_nanos().min(u32::MAX as u128) as u32;
 
     // Stage 4: 3D Parry/Deflect Guard Sync + Physical Effects (Surface Scratch, Clash, Heat, Blood, Chiburi, Corpse Dismember).
@@ -1183,6 +1279,38 @@ pub(in crate::mechanics) fn dev_cmd(args: &str) -> String {
                     st.traversal.backflip_count,
                     st.traversal.dive_count,
                 )
+            })
+        }
+        "pose" => {
+            let snap = read_hand_world_snapshot();
+            let q = crate::mechanics::game_system("GetSpatialQueriesSystem");
+            let player_pos = snap.body_origin;
+            let rel = |p| sub3(p, player_pos);
+            let normal = crate::blade_natives::class("physicsTraceResult").and_then(|c| crate::blade_natives::prop(c,"normal"));
+            with_state(|st| {
+                let mut msg = format!("mode={:?} grips={:.1},{:.1} loc={} normal={:?} ok={} head={:.3?}",
+                    st.traversal.mode,shared(155),shared(49),crate::mechanics::vrik::locomotion_snapshot().0,normal,snap.valid,rel(snap.head_world));
+                for side in 0..2 {
+                    let mut tr=TraceHit::default();
+                    if let Some(b)=st.last_blades[side] {
+                        let surface=raycast_method(&q,b.base,b.tip,"Static",false,false,&mut tr,"SyncRaycastByCollisionGroup");
+                        msg.push_str(&format!(" {}{} raw={:.3?} base={:.3?} tip={:.3?} surf={} hit={:.3?} hold={}",
+                            side,if snap.hand_valid[side]{"+"}else{"-"},rel(snap.hand_world_pos[side]),rel(b.base),rel(b.tip),surface,
+                            st.last_contacts[side].as_ref().map(|c| (rel(c.pos),c.normal,c.is_flesh as u8)),traversal::climbing(side)));
+                    }
+                }
+                for side in 0..2 {
+                    if let Some(c) = &st.last_contacts[side] {
+                        let ent = c.entity.lock();
+                        if !ent.is_null() {
+                            msg.push_str(&format!(" owner{}={}", side, crate::mechanics::belt::class_name(&ent)));
+                        }
+                    }
+                }
+                let t = &st.traversal;
+                msg.push_str(&format!(" events=climb:{},slide:{},run:{},mantle:{},jump:{},impact:{}",
+                    t.climb_count, t.slide_count, t.run_count, t.mantle_count, t.jump_count, t.impact_count));
+                msg
             })
         }
         "perf" => with_state(|st| st.perf.report()),

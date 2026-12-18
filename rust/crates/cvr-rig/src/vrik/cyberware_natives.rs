@@ -337,6 +337,8 @@ pub unsafe extern "C" fn VRCyberwareFrame(_this: *mut c_void, frame: *mut StackF
 /// Direct Rust-side cyberware / dual-hand `Wea_Fists` frame carrying the OpenXR tracking sample's
 /// own timestamp and sequence number (avoiding pose-hook vs XR clock aliasing and script VM overhead).
 pub struct CyberwareFrameData {
+    /// The rendered Mantis tip past the last joint. Keep the legacy chain length for script consumers.
+    pub visible_tip: [Option<[f32; 3]>; 2],
     pub family: i32,
     pub epoch: f32,
     pub body_origin: [f32; 4],
@@ -506,7 +508,14 @@ pub fn read_cyberware_frame_data(fists_dual: bool) -> Option<CyberwareFrameData>
     }
     let (track_stamp_ms, track_seq, _, raw_tracking) = read_melee_tracking(false);
     let tracking = raw_tracking.map(|t| [t.x, t.y, t.z, t.w]);
+    let visible_tip = [0, 1].map(|side| {
+        let p = f.points[side][2];
+        let root = f.points[side][0];
+        let d2 = (p.x - root.x).powi(2) + (p.y - root.y).powi(2) + (p.z - root.z).powi(2);
+        (f.family == 2 && f.count[side] >= 2 && (0.09..1.44).contains(&d2)).then_some([p.x, p.y, p.z])
+    });
     Some(CyberwareFrameData {
+        visible_tip,
         family: f.family,
         epoch: f.epoch as f32,
         body_origin: [f.body_origin.x, f.body_origin.y, f.body_origin.z, (f.stamp & 0xffffff) as f32],

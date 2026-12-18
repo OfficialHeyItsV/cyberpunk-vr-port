@@ -222,8 +222,31 @@ pub fn set_mantis_dynamic(side: usize, pitch_rad: f32, yaw_rad: f32) {
     MANTIS_DYN_YAW[side].store(y.to_bits(), Ordering::Relaxed);
 }
 
+// A wall grip owns the mechanical blade only while refreshed by traversal.
+// Targets are world-space because the body moves underneath a planted hand.
+static PLANTED: Mutex<[Option<(V3, u64)>; 2]> = Mutex::new([None; 2]);
+
+pub(super) fn planted(side: usize) -> bool {
+    let now = cvr_settings::mantis::clock_ms();
+    PLANTED
+        .try_lock()
+        .ok()
+        .is_some_and(|g| g[side].is_some_and(|(_, until)| now <= until))
+}
+
+pub fn plant_mantis(side: usize, tip: Option<V3>) {
+    if side > 1 {
+        return;
+    }
+    let mut g = PLANTED.lock().unwrap_or_else(|e| e.into_inner());
+    g[side] = tip
+        .filter(|p| p.iter().all(|v| v.is_finite()))
+        .map(|p| (p, cvr_settings::mantis::clock_ms().saturating_add(110)));
+}
+
 /// Clear all Blade Protocol Mantis rig overrides (restores default full open, zero dynamic flex).
 pub fn reset_mantis_overrides() {
+    *PLANTED.lock().unwrap_or_else(|e| e.into_inner()) = [None; 2];
     for side in 0..2 {
         MANTIS_DEPLOY_OVERRIDE[side].store(f32::NAN.to_bits(), Ordering::Relaxed);
         MANTIS_DYN_PITCH[side].store(0, Ordering::Relaxed);
@@ -678,6 +701,53 @@ static mut BLOCK_WEIGHT: [f32; 2] = [0.0; 2];
 static mut BLOCK_CLOCK: u64 = 0;
 
 /// The mantis assembly mounted round the tracked wrist socket, its native shape kept.
+// Solve extension about the real blade02 pivot. The calibrated sections
+// telescope before turning, keeping the piston, cuff and palm on the arm.
+// The guard and the visible combat-frame tip use the very same FK solution.
+fn plant_solution(short: V3, long: V3, goal: V3) -> Option<(f32, Q)> {
+    let mut toward = goal;
+    let reach = norm3(&mut toward);
+    if !(0.08..=1.1).contains(&reach) {
+        return None;
+    }
+    let axis = sub3(&long, &short);
+    let offset = |t: f32| [short[0] + axis[0] * t, short[1] + axis[1] * t, short[2] + axis[2] * t];
+    // At most 0.4 mm quantization with the native slide length.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..11 {
+        let t = (lo + hi) * 0.5;
+        let p = offset(t);
+        if dot3(&p, &p) < reach * reach {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    let t = (lo + hi) * 0.5;
+    let mut free = offset(t);
+    if norm3(&mut free) < 0.01 || dot3(&free, &toward) < -0.2 {
+        return None;
+    }
+    Some((t, quat_from_to(&free, &toward)))
+}
+
+unsafe fn plant_in_model(now: u64) -> [Option<V3>; 2] {
+    let goals = *PLANTED.lock().unwrap_or_else(|e| e.into_inner());
+    if !goals.iter().flatten().any(|g| g.1 >= now) {
+        return [None; 2];
+    }
+    let mut origin = [0.0; 3];
+    let mut rot = [0.0; 4];
+    let mut yaw = 0.0;
+    if !VRIK_ReadCurrentBodyFrame(origin.as_mut_ptr(), rot.as_mut_ptr(), &mut yaw) {
+        return [None; 2];
+    }
+    goals.map(|g| {
+        g.filter(|g| g.1 >= now)
+            .map(|g| quat_rotate_vec(&quat_conj(&rot), &sub3(&g.0, &origin)))
+    })
+}
+
 unsafe fn apply_mantis_pose(buffer: *mut u8) {
     if buffer.is_null() || !VRIK_UsesNativeCyberware() || g_VRCyberwareFamily != 2 || g_VRBind != 4 {
         return;
@@ -846,6 +916,38 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         f32::from_bits(MANTIS_DYN_YAW[0].load(Ordering::Relaxed)),
         f32::from_bits(MANTIS_DYN_YAW[1].load(Ordering::Relaxed)),
     ];
+    let goals = plant_in_model(now);
+    let mut planted = [None; 2];
+    for side in 0..2 {
+        let (Some(goal), Some(root)) = (goals[side], hinge[side]) else {
+            continue;
+        };
+        if !mounted[side] || deploy_t[side] < 0.995 {
+            continue;
+        }
+        let name = if side == 0 { "l_blade04_JNT" } else { "r_blade04_JNT" };
+        let Some(end) = MANTIS_DEPLOYMENT.iter().find(|b| b.name == name) else {
+            continue;
+        };
+        let scale = DEPLOYMENT_SCALE[side];
+        if !(0.4..=2.0).contains(&scale) {
+            continue;
+        }
+        let turn = turns[side].as_ref();
+        let pivot = hinged(root, root.position, turn).0;
+        let relative = quat_rotate_vec(&quat_conj(&mounts[side]), &sub3(&goal, &mount_origin[side]));
+        let target = sub3(&relative.map(|x| x / scale), &pivot);
+        let tip = |e| {
+            let (p, r) = hinged(end, mantis_place(end, Some(root), e), turn);
+            let axis = if side == 0 { 1.0 } else { -1.0 };
+            let extra = quat_rotate_vec(&r, &[axis * MANTIS_TIP_PAST_BLADE04 / scale, 0., 0.]);
+            add3(&sub3(&p, &pivot), &extra)
+        };
+        if let Some((e, q)) = plant_solution(tip(0.), tip(1.), target) {
+            extension[side] = e;
+            planted[side] = Some((pivot, q));
+        }
+    }
     for (i, pose) in MANTIS_DEPLOYMENT.iter().enumerate() {
         let bone = DEPLOYMENT_INDICES[i];
         if !valid(bone) {
@@ -892,7 +994,11 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
             quat_norm(&mut local_r);
         }
         // Dynamic wrist-inertia articulated blade flex when blade is deployed (`t > 0.65`).
-        if t > 0.65 && is_blade_tip_chain {
+        if let Some((pivot, q)) = planted[side].filter(|_| is_blade_tip_chain && !pose.name.contains("Piston")) {
+            local_p = add3(&pivot, &quat_rotate_vec(&q, &sub3(&local_p, &pivot)));
+            local_r = quat_mul(&q, &local_r);
+            quat_norm(&mut local_r);
+        } else if t > 0.65 && is_blade_tip_chain && planted[side].is_none() {
             let weight = clamp((t - 0.65) / 0.35, 0.0, 1.0);
             let dp = dyn_pitch[side] * weight;
             let dy = dyn_yaw[side] * weight;
@@ -1518,5 +1624,32 @@ mod tests {
         // Degenerate zero-length falls back cleanly without NaN.
         let [_, d] = fist_segment(hand, hand);
         assert!(d.x.is_finite() && d.y.is_finite() && d.z.is_finite());
+    }
+
+    #[test]
+    fn planted_tip_uses_the_real_slide_range_on_both_arms() {
+        for side in [-1., 1.] {
+            let short = [0.28 * side, 0., 0.];
+            let long = [0.64 * side, 0., 0.];
+            for angle in [-0.75_f32, -0.42, 0., 0.65] {
+                for reach in [0.23, 0.28, 0.34, 0.50, 0.64, 0.70] {
+                    let dir = [side * angle.cos(), 0., angle.sin()];
+                    let (extension, q) = plant_solution(short, long, dir.map(|d| d * reach)).unwrap();
+                    assert!((0.0..=1.0).contains(&extension));
+                    let p = quat_rotate_vec(&q, &[side * (0.28 + 0.36 * extension), 0., 0.]);
+                    let expected = dir.map(|d| d * reach.clamp(0.28, 0.64));
+                    for i in 0..3 {
+                        assert!((p[i] - expected[i]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn planted_tip_rejects_bad_or_backward_anchors() {
+        for p in [[0.; 3], [-0.5, 0., 0.], [f32::NAN, 0., 0.], [3., 0., 0.]] {
+            assert!(plant_solution([0.29, 0., 0.], [0.60, 0., 0.], p).is_none());
+        }
     }
 }

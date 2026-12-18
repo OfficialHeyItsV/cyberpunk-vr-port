@@ -25,7 +25,7 @@ const MAX_BLOOD_DECALS: usize = 36;
 const BLOOD_DECAL_TTL: f32 = 28.0;
 const MARK_SPACING: f32 = 0.032;
 const SCRAPE_MIN_SPEED: f32 = 0.20;
-const STRIKE_SPEED: f32 = 1.05;
+pub(super) const STRIKE_SPEED: f32 = 1.05;
 const STRIKE_COOLDOWN: f64 = 0.22;
 const SPARK_COOLDOWN: f64 = 0.24;
 const SOUND_COOLDOWN: f64 = 0.24;
@@ -656,7 +656,7 @@ impl EffectsState {
                 return 0;
             }
             // Vehicle tire popping!
-            if contact.family != SurfaceFamily::Glass && r::is_a(&ent, "WheeledObject") {
+            if contact.family != SurfaceFamily::Glass && r::is_a(&ent, "vehicleWheeledBaseObject") {
                 if try_pop_vehicle_tire(&ent, contact.pos, contact.family == SurfaceFamily::Rubber) {
                     return 3;
                 }
@@ -1116,31 +1116,47 @@ fn closest_corpse_body_part(npc: &Handle, hit_pos: [f32; 3]) -> &'static str {
     best_part
 }
 
+// The logical front_left_tire etc. components have no world transform.
+// Wheel meshes have a model-specific prefix but keep the axle and side code.
+fn wheel_index(name: &str) -> Option<u32> {
+    if !(name.starts_with("tire_") || name.starts_with("wheel_")) || name.ends_with("_shadow") {
+        return None;
+    }
+    name.split('_').find_map(|word| match word {
+        "fl" => Some(0),
+        "fr" => Some(1),
+        "bl" | "rl" => Some(2),
+        "br" | "rr" => Some(3),
+        _ => None,
+    })
+}
+
 fn try_pop_vehicle_tire(wheeled: &Handle, hit_pos: [f32; 3], is_tire_mat: bool) -> bool {
-    let max_dist = if is_tire_mat { 0.90 } else { 0.52 };
-    const NAMES: [&str; 4] = ["front_left_tire", "front_right_tire", "back_left_tire", "back_right_tire"];
-    let mut best_idx: i32 = -1;
-    let mut best_d = max_dist;
-    for (i, n) in NAMES.iter().enumerate() {
-        let comp = rt::obj(wheeled, "FindComponentByName", &[A::Name(CName::hashed(n).0)]);
-        if comp.is_null() {
+    use crate::mechanics::belt::{comp_name, m};
+    let mut nearest = None;
+    let mut radius = if is_tire_mat { 0.90 } else { 0.52 };
+    for comp in crate::engine_objects::entity_components(wheeled) {
+        let Some(index) = wheel_index(&comp_name(&comp)) else { continue };
+        let Ok(world) = m::<[[f32; 4]; 4]>(&comp, "GetLocalToWorld", &[]) else {
             continue;
-        }
-        if let Some(xf) = rt::call(&comp, "GetWorldTransform", &[]) {
-            let wt = crate::blade_natives::WorldTransform(unsafe { *(xf.as_ptr() as *const [u32; 8]) });
-            let d = len3(sub3(hit_pos, wt.position()));
-            if d < best_d {
-                best_d = d;
-                best_idx = i as i32;
-            }
+        };
+        let center = [world[3][0], world[3][1], world[3][2]];
+        let distance = len3(sub3(hit_pos, center));
+        if distance < radius {
+            nearest = Some(index);
+            radius = distance;
         }
     }
-    if best_idx >= 0 {
-        rt::call(wheeled, "ToggleBrokenTire", &[A::N(f64::from(best_idx)), A::B(true)])
-            .is_some_and(|o| Val::of(&o).bool())
-    } else {
-        false
-    }
+    let Some(index) = nearest else { return false };
+    m::<bool>(
+        wheeled,
+        "ToggleBrokenTire",
+        &[
+            crate::script_call::Value::Int32(index as i32),
+            crate::script_call::Value::Bool(true),
+        ],
+    )
+    .unwrap_or(false)
 }
 
 fn is_point_underwater(pt: [f32; 3]) -> bool {
@@ -1173,6 +1189,17 @@ fn is_point_underwater(pt: [f32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_tire_mesh_position_without_selecting_cosmetics() {
+        assert_eq!(wheel_index("tire_01_fl_a"), Some(0));
+        assert_eq!(wheel_index("wheel_01_fr_a"), Some(1));
+        assert_eq!(wheel_index("tire_01_bl_a"), Some(2));
+        assert_eq!(wheel_index("tire_01_br_a"), Some(3));
+        for n in ["steering_wheel", "wheel_ui", "front_right_tire", "tire_01_br_a_shadow", "body_fr_a"] {
+            assert_eq!(wheel_index(n), None);
+        }
+    }
 
     #[test]
     fn thermal_damage_and_ignition_match_bp151_curve() {
