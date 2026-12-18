@@ -208,7 +208,8 @@ pub unsafe extern "C" fn Hooked_WaTargetingUpdate(rcx: usize, rdx: usize, r8: us
                     let mut smart_state = 0;
                     let smart_at = super::provider::SMART_WEAPON_STAMP_MS.load(Ordering::Relaxed);
                     let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
-                    if CyberpunkVR_SmartLockBarrel.load(Ordering::Relaxed) != 0 && smart_at != 0 && now.wrapping_sub(smart_at) < 250 {
+                    let scanner_open = super::xinput::cvr_input_scanner_vision() == 1;
+                    if !scanner_open && CyberpunkVR_SmartLockBarrel.load(Ordering::Relaxed) != 0 && smart_at != 0 && now.wrapping_sub(smart_at) < 250 {
                         let q = super::provider::muzzle_q();
                         smart_state = 2;
                         if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] > 0.5 {
@@ -220,8 +221,10 @@ pub unsafe extern "C" fn Hooked_WaTargetingUpdate(rcx: usize, rdx: usize, r8: us
                                 CyberpunkVR_SmartBarrelUpdates.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                    } else if let Ok(mut g) = LAST_SMART_BARREL.try_lock() {
-                        *g = None;
+                    } else if !scanner_open {
+                        if let Ok(mut g) = LAST_SMART_BARREL.try_lock() {
+                            *g = None;
+                        }
                     }
                     CyberpunkVR_SmartBarrelState.store(smart_state, Ordering::Relaxed);
                     if !centered {
@@ -528,7 +531,10 @@ unsafe fn scanner_aim(state: usize, player: usize, entity: u64) -> Option<bool> 
     if let Some(d) = direction {
         // Held: the ray goes to the object wherever it is, also out of view.
         // SAFETY: as above.
-        return Some(unsafe { aim_head_gaze(state, player, entity, &d) });
+        // Turn the targeting cone and its cache together. The camera pose stays untouched.
+        // The cone helper declines a near-180 degree turn, where a ray is still well defined.
+        let result = unsafe { aim_targeting_along(state, player, entity, &d) };
+        return Some(result == AIM_APPLIED || (result == AIM_OPPOSITE && unsafe { aim_head_gaze(state, player, entity, &d) }));
     }
     let (t, f) = (aim?, frame?);
     // SAFETY: as above.

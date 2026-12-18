@@ -387,10 +387,6 @@ unsafe fn send_key(vk: u16) {
 unsafe fn send_zoom_key(zoom_in: bool) {
     send_key(if zoom_in { 0x23 } else { 0x2E });
 }
-/// The hack list (the arrows: not the D-pad, which also zooms).
-unsafe fn send_list_key(up: bool) {
-    send_key(if up { 0x26 } else { 0x28 });
-}
 
 // ---- the published game state other parts of the plugin read (cvr::input::*)
 
@@ -587,6 +583,7 @@ struct Merge {
     psvr2_logged: u16,
     /// SCN-01d: D-pad left / right as taken while scanning on the last poll (one pick per press).
     scan_dpad_was: u16,
+    scan_flick: cvr_camera::scanner_gaze::selection::Flick,
     /// SCN-01e: what the take took on the last poll (logged on a change, its first times a session).
     scan_take_was: u16,
     scan_take_said: u8,
@@ -1279,11 +1276,33 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     // Left stick = locomotion.
     let analog_movement = use_analog_movement(lc.movement_speed_mode, g_isInVehicle);
     let full = full_input(lc.max_input_threshold);
+    // A firm sideways flick while locking uses the same selection queue as the D-pad.
+    // Keep thumb turning, scanner zoom, and ordinary movement independent.
+    let scan_take = scanner_active
+        && gameplay_screen
+        && !ui_popup_open
+        && !menu_capture
+        && !mounted
+        && !device_takeover
+        && !in_braindance
+        && !bd_active
+        && !cvr_cpp_lobby_world_shown();
+    use cvr_camera::scanner_gaze::selection;
+    selection::publish_controls(scan_take, physical.right_trigger, tick());
+    let stick_nav = CyberpunkVR_ScannerFaceNav != 0 && CyberpunkVR_ScannerStickNav != 0;
+    let (stepping, step) = m.scan_flick.poll(
+        scan_take && stick_nav && cvr_settings::scanner_gaze::keys().lock != 0,
+        physical.right_trigger, vr.left_thumb_x, vr.left_thumb_y,
+    );
     let scanner_ly = apply_stick_deadzone(vr.left_thumb_y, 0.12);
     let mut lx = if analog_movement { analog_axis(vr.left_thumb_x, lc.left_stick_deadzone, full) } else { apply_stick_deadzone(vr.left_thumb_x, 0.12) };
     let mut ly = if analog_movement { analog_axis(vr.left_thumb_y, lc.left_stick_deadzone, full) } else { scanner_ly };
+    if stepping {
+        lx = 0.0;
+        ly = 0.0;
+    }
     // THE HACK LIST ON THE LEFT STICK, UP AND DOWN, TO THE STOP (a key, edge-triggered with a re-arm).
-    if scanner_active && CyberpunkVR_ScannerFaceNav != 0 && CyberpunkVR_ScannerStickNav != 0 && !g_isInVehicle && menu_mode == 0 {
+    if scanner_active && stick_nav && !stepping && !g_isInVehicle && menu_mode == 0 {
         let mut nav_fire = CyberpunkVR_ScannerStickNavFire;
         if !(nav_fire > 0.05) || nav_fire > 1.0 {
             nav_fire = 0.90;
@@ -1303,7 +1322,12 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         }
         if nav_dir != 0 && nav_dir != m.nav_armed_dir {
             m.nav_armed_dir = nav_dir;
-            send_list_key(nav_dir > 0);
+            if scan_take && cvr_camera::scanner_gaze::quickhack_panel(tick()) == Some(true) {
+                selection::queue_page(nav_dir > 0, tick());
+            } else if !scan_take {
+                // Retain existing navigation in remote cameras.
+                send_key(if nav_dir > 0 { 0x26 } else { 0x28 });
+            }
         }
         if nav_dir != 0 {
             ly = 0.0;
@@ -1793,17 +1817,12 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     // play: not in a vehicle (D-pad left is the radio there), a device takeover, a braindance, a popup, the VR menu or
     // the lobby.
     {
-        let take = scanner_active
-            && gameplay_screen
-            && !ui_popup_open
-            && !menu_capture
-            && !mounted
-            && !device_takeover
-            && !in_braindance
-            && !bd_active
-            && !cvr_cpp_lobby_world_shown();
+        let take = scan_take;
         use cvr_camera::scanner_gaze as scan;
         let d = scan::dpad_take(take, scan::quickhack_panel(tick()), st.pad.buttons, &mut m.scan_dpad_was);
+        if step != 0 && !d.left && !d.right {
+            scan::queue_switch(step);
+        }
         if d.left {
             scan::queue_switch(-1);
         }

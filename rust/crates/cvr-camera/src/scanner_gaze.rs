@@ -9,6 +9,9 @@
 //! Pure: the callers pass the time (GetTickCount64 milliseconds).
 use std::sync::Mutex;
 
+#[path = "scanner_selection.rs"]
+pub mod selection;
+
 /// Along the camera's right and up, per unit forward.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GazeTangents {
@@ -988,7 +991,7 @@ fn locked_reticle(c: &mut Circle, input: &CircleInput, now: u64, out: &mut Circl
     let shown = c.lock.step(seen, now);
     if seen {
         let target = c.target_ray;
-        if !was_shown {
+        if !was_shown || c.aim_locked {
             c.lock_ray = target;
             c.lock_glide_until = 0;
             c.reticle.reset();
@@ -1018,7 +1021,7 @@ fn locked_reticle(c: &mut Circle, input: &CircleInput, now: u64, out: &mut Circl
     let ease = if now < c.lock_glide_until { ReticleFollow::SWITCH_EASE_MS } else { ReticleFollow::EASE_MS };
     let object = seen.then_some(c.target_distance);
     c.distance.step(object, now, ease);
-    if shown {
+    if shown && (seen || !c.aim_locked) {
         c.own_ray = trimmed(c.lock_ray, input.offset_x, input.offset_y);
         c.own_valid = true;
         c.own_ms = now;
@@ -1723,6 +1726,14 @@ mod circle_tests {
         scanner_reticle(&trimmed_input, t0 + 1000);
         let r = reticle_aim(t0 + 1000).0.unwrap();
         assert!(near(r.x.atan() - on.x.atan(), DEG, 1e-4) && near(r.y.atan() - on.y.atan(), -DEG, 1e-4), "a degree right and down");
+        // A large camera movement with a held ID is not a new target. Never lag behind or draw a ghost.
+        publish_aim(Some(other), true, t0 + 1011);
+        publish_target_ray(Some((other, 7.5)), t0 + 1011);
+        scanner_reticle(&input, t0 + 1011);
+        assert_eq!(reticle_aim(t0 + 1011).0, Some(other));
+        publish_target_ray(None, t0 + 1022);
+        scanner_reticle(&input, t0 + 1022);
+        assert!(reticle_aim(t0 + 1022).0.is_none());
         // the game's own circle (the key off): its pieces move by the window's offset; nothing for the quad
         publish_canvas(2126.0);
         publish_aim(Some(GazeTangents { x: 0.1, y: 0.0 }), false, t0 + 2000);
