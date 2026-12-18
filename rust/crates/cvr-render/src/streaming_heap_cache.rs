@@ -2331,17 +2331,18 @@ mod tests {
             ..Default::default()
         });
         let d1 = WarpEnv::buf_desc(1024 * 1024);
-        let (r1, h1, _, _, _) = env
-            .alloc_recycled(&cache2, &d1, D3D12_RESOURCE_STATE_COMMON)
-            .unwrap();
+        let (r1, _, _, _, first_hit) = env.alloc_recycled(&cache2, &d1, D3D12_RESOURCE_STATE_COMMON).unwrap();
+        assert!(!first_hit);
         drop(r1);
         std::thread::sleep(std::time::Duration::from_millis(120));
-        let (r2, h2, _, _, hit2) = env
-            .alloc_recycled(&cache2, &d1, D3D12_RESOURCE_STATE_COMMON)
-            .unwrap();
+        let (r2, _, _, _, hit2) = env.alloc_recycled(&cache2, &d1, D3D12_RESOURCE_STATE_COMMON).unwrap();
         assert!(!hit2, "try_create must NEVER reuse a TTL-expired heap");
-        assert_ne!(h1, h2);
-        assert!(cache2.stats().evicted_ttl >= 1);
+        // WARP may allocate a fresh COM heap at the same address as an evicted one.
+        // Verify real CreateHeap calls and eviction instead of comparing a freed pointer.
+        let stats = cache2.stats();
+        assert_eq!(stats.create_heap_count, 2);
+        assert_eq!((stats.hits, stats.misses), (0, 2));
+        assert_eq!(stats.evicted_ttl, 1);
         drop(r2);
 
         cache2.drain_and_release_all();

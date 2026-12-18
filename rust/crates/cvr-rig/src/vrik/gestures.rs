@@ -415,6 +415,13 @@ pub unsafe extern "C" fn cvr_gestures_apply(buffer: *mut u8) {
         let wire = kind == 3;
         let st = &mut STATE[s];
         if st.epoch != epoch {
+            // Close the pointing finger around a planted wrist. This is visual
+            // only. Glove tracking above and the actual trigger remain untouched.
+            let trigger = if kind == 2 && super::cyberware::planted(s) {
+                trigger.max(0.92)
+            } else {
+                trigger
+            };
             let mut wanted = evaluate(grip, trigger, thumb, wire, cvr_cyberware_wire_deployment(side));
             if ringed {
                 // the finger in the guard is left as it is, the others out of the gun's way

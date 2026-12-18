@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r158](RELEASE-158.md) for the current changes and [r149–r157](RELEASE-157.md) for the previous update. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -220,3 +220,10 @@ The first 176 entries come from the r123 native build checklist. Later entries i
 | CON-57 | r148 | Refresh 30 labels including four NiColas, both Spunky Monkey flavors and both Broseph wraps. |
 | CON-58 | r150 | Seat the healing injector, press trigger for one dose, then pull away to remove it. The thumb follows the press. |
 | CON-59 | r150 | Give one short pulse per hand on entering pickup range. Leave and return to feel it again. |
+
+## Mantis Blade traversal in r159
+
+- Each deployed blade can hold the wall independently. A planted blade adjusts its angle and extension while the controller moves.
+- Pull down to climb, alternate hands and catch a ledge when there is headroom. Retraction, tracking loss and grip release clear the corresponding hold.
+- Move along a wall with one hand or slide with both. A quick push and release jumps away from the wall. A stronger push while looking away can trigger the optional backflip.
+- For an aerial dive, look down while airborne, hold grip and thrust the blade on that side downward. A blocked dive that times out far from its target cannot deliver a remote impact.
