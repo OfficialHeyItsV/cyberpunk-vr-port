@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**[Local r156 camera and vehicle quickhacking](SCANNER-156.md)** · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[r157 scanner and eye tracking](SCANNER-157.md)** · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
 **[Install the public r148 ZIP](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
 
@@ -19,13 +19,13 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r148"
+py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r157"
 ```
 
-4. Install **CyberpunkVR-2.50-r148-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-2.50-r157-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,034 item resources](resources.json) including the 39 drink textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r143 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,034 item resources](resources.json) including the 39 drink textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r157 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 

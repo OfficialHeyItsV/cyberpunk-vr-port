@@ -443,6 +443,30 @@ fn scanner_click_owns_its_press_and_release() {
 }
 
 #[test]
+fn scanner_request_tolerates_missing_reports_but_expires_or_exits_immediately() {
+    let mut request = crate::scanner::ScannerRequest::default();
+    let mut held = true;
+    request.update(&mut held, 1, 50);
+    request.update(&mut held, 1, 20_000);
+    request.update(&mut held, -1, 20_480);
+    assert!(held);
+    request.update(&mut held, 1, 20_510);
+    request.update(&mut held, -1, 21_259);
+    assert!(held);
+    request.update(&mut held, -1, 21_260);
+    assert!(!held);
+    held = true;
+    request.update(&mut held, 1, 22_000);
+    request.update(&mut held, 0, 22_010);
+    assert!(!held);
+    held = true;
+    request.update(&mut held, 1, 23_000);
+    held = false;
+    request.update(&mut held, -1, 23_001);
+    assert_eq!(request, crate::scanner::ScannerRequest::default());
+}
+
+#[test]
 fn scanner_hand_physics_generations() {
     use crate::scanner::ScannerHandPhysics;
     let p = ScannerHandPhysics::new();

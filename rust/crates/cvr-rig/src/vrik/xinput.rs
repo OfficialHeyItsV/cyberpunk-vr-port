@@ -463,6 +463,11 @@ pub fn face_buttons_held(mask: u16) -> bool {
 
 #[no_mangle]
 pub extern "C" fn cvr_input_publish_scanner_vision(state: i32) {
+    // A missing blackboard sample carries no information about the actual button.
+    // Keep the last timestamp so the same freshness limit still applies.
+    if state < 0 {
+        return;
+    }
     SCANNER_HAND_PHYSICS.publish(state);
     SCANNER_VISION.store((tick() << 1) | (state == 1) as u64, Ordering::Release);
 }
@@ -535,6 +540,7 @@ struct Merge {
     scanner_presses_seen: u64,
     scanner_latch: bool,
     request: ScannerRequest,
+    camera_gesture: cvr_camera::scanner_gaze::selection::CameraGesture,
     lb_was: bool,
     btn_latch: bool,
     was_takeover: bool,
@@ -1049,7 +1055,9 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
             m.scanner_latch = !m.scanner_latch;
         }
         let mut latch = m.scanner_latch;
-        m.request.update(&mut latch, scanner_vision, tick());
+        let now = tick();
+        let vision = m.camera_gesture.observe(&mut latch, selection::security_camera(), scanner_vision, now);
+        m.request.update(&mut latch, vision, now);
         m.scanner_latch = latch;
         scanner_hold = enabled && if CyberpunkVR_ScannerToggle != 0 { m.scanner_latch } else { physical.scanner_held };
     }

@@ -566,6 +566,10 @@ pub mod scanner {
             }
             if vision == 1 {
                 self.accepted = true;
+                // After confirmation, time out missing samples from the last good
+                // report. Measuring from the opening press made a single stale
+                // sample close any scan older than 750 ms.
+                self.started = now;
             }
             if (self.accepted && vision == 0) || (vision != 1 && now >= self.started && now - self.started >= 750) {
                 *requested = false;
