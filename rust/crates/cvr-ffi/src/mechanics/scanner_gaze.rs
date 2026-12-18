@@ -41,6 +41,7 @@ struct Feed {
     blocked_since: u64,
     last_pick_try: u64,
     preview: bool,
+    had_eyes: bool,
     /// The outline's context on the marked object (HOLD_CONTEXT or PICK_CONTEXT).
     marked_context: i32,
     /// SCN-01d: the held object is a D-pad pick, made at this time, with the eyes' ray at the press (what moving away
@@ -65,6 +66,7 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     blocked_since: 0,
     last_pick_try: 0,
     preview: false,
+    had_eyes: false,
     marked_context: HOLD_CONTEXT,
     pick: false,
     pick_base: None,
@@ -363,32 +365,54 @@ fn choose(f: &mut Feed, steps: i32, now: u64) {
         return;
     }
     let Some(frame) = active_frame() else { return };
-    let origin = frame.origin.map(f64::from);
-    let base = if f.source != 0 {
-        selection::remote_ray(&frame, now)
-    } else {
-        scan::base_ray(now).unwrap_or(frame.forward)
+    let eyes = selection::eye_ray(&frame, now);
+    let base = eyes.or_else(|| (f.source == 0).then(|| scan::base_ray(now)).flatten()).unwrap_or(frame.forward);
+    pick(f, &pl, now, frame, base, Pick::Input(steps));
+}
+
+// Never let a close automatic correction displace the native target for a marginal win.
+// A stick step always uses the complete ordered list, even for two enemies in one column.
+enum Pick {
+    Input(i32),
+    Preview(Option<f32>),
+    HeadReturn,
+}
+
+fn pick(f: &mut Feed, pl: &Handle, now: u64, frame: CameraFrame, base: [f32; 3], intent: Pick) {
+    let (steps, incumbent) = match intent {
+        Pick::Input(n) => (n, None),
+        Pick::Preview(error) => (0, error),
+        Pick::HeadReturn => (0, None),
     };
-    let all = candidate_list(&pl, origin, f.source);
-    let mut current = f.hold.or_else(scanned_id);
+    let origin = frame.origin.map(f64::from);
+    let all = candidate_list(pl, origin, f.source);
+    let mut current = if steps == 0 { None } else { f.hold.or_else(scanned_id) };
     let mut chosen = None;
     for _ in 0..steps.abs().max(1) {
-        let next = frame
-            .scan_order(&all, current, base, steps.signum())
-            .into_iter()
+        let order = if matches!(intent, Pick::HeadReturn) {
+            frame.head_return_order(&all)
+        } else {
+            frame.scan_order(&all, current, base, steps.signum())
+        };
+        let next = order.into_iter()
             .map(|i| all[i])
-            .find(|t| in_sight(origin, t.point));
+            .find(|t| {
+                incumbent.is_none_or(|old| frame.scan_error(base, t.point)
+                    .is_some_and(|new| selection::prefer_neighbour(old, new)))
+                    && in_sight(origin, t.point)
+            });
         let Some(t) = next else { break };
         current = Some(t.id);
         chosen = current;
     }
     if let Some(id) = chosen {
+        let same = f.hold == Some(id);
         f.hold = Some(id);
         f.pick = !f.down;
         f.preview = !f.down && steps == 0;
         f.pick_base = Some(base);
         f.gone = false;
-        f.corrected = false;
+        f.corrected &= same;
         f.last_check = now;
         f.blocked_since = 0;
         f.generation = f.generation.wrapping_add(1).max(1);
@@ -433,6 +457,7 @@ pub(super) fn tick(dt: f64) {
     if source != f.source {
         clear(&mut f, now, "viewpoint changed");
         f.source = source;
+        f.had_eyes = false;
         f.trigger = TriggerHold::NEW;
         steps = 0;
     }
@@ -448,54 +473,82 @@ pub(super) fn tick(dt: f64) {
         }
         f.last_pick_try = 0;
     }
-    if down && !f.down {
+    let pressed = down && !f.down;
+    if pressed {
         f.last_pick_try = 0;
     }
     f.down = down;
     if !open {
+        f.had_eyes = false;
         scan::publish_target(None, now);
         return;
     }
     if steps != 0 && input.is_some() {
         choose(&mut f, steps, now);
     }
+    let lens = (input.is_some() && (f.pick || !down || pressed)).then(active_frame).flatten();
+    let eyes = lens.as_ref().and_then(|frame| selection::eye_ray(frame, now));
+    let handoff = f.had_eyes && eyes.is_none() && lens.is_some() && !down;
+    f.had_eyes = eyes.is_some();
+    let base = eyes.or_else(|| lens.map(|frame| frame.forward));
+    // On loss of eye tracking, choose along the head ray before withdrawing the eye
+    // preview. This hands the HUD directly to its successor without publishing an empty ID.
+    if handoff && !f.gone && (f.preview || f.hold.is_none()) {
+        if let Some(frame) = lens {
+            let pl = super::menu_rt::player();
+            if !pl.is_null() {
+                pick(&mut f, &pl, now, frame, frame.forward, Pick::HeadReturn);
+                f.last_pick_try = now;
+            }
+        }
+    }
     if f.pick {
-        let lens = (source != 0).then(active_frame).flatten();
-        let base = if source != 0 {
-            lens.as_ref().map(|frame| selection::remote_ray(frame, now))
-        } else {
-            scan::base_ray(now)
-        };
+        let ray = if f.preview || source != 0 || eyes.is_some() { base } else { scan::base_ray(now) };
         // A moving car can leave an enemy behind even if the player never turns.
         let passed = f.preview && !lens.as_ref().is_some_and(|frame| {
-            f.hold.and_then(alive).and_then(|e| aim_point(&e)).is_some_and(|point| {
-                let delta = std::array::from_fn(|i| f64::from(point[i] - frame.origin[i]));
-                super::view::norm(delta).is_some_and(|dir| {
-                    scan::degrees_between(dir.map(|v| v as f32), base.unwrap_or(frame.forward)) < 7.0
-                })
-            })
+            f.hold.and_then(alive).and_then(|e| aim_point(&e))
+                .and_then(|p| frame.scan_error(ray.unwrap_or(frame.forward), p))
+                .is_some_and(|error| error < 7.0)
         });
-        let release = if f.preview { 3.0 } else { scan::PICK_RELEASE_DEG };
-        let moved = base.zip(f.pick_base).is_some_and(|(b, at)| scan::degrees_between(b, at) > release);
+        let release = if f.preview { 1.0 } else { scan::PICK_RELEASE_DEG };
+        let moved = ray.zip(f.pick_base).is_some_and(|(b, at)| scan::degrees_between(b, at) > release);
         if passed || ((f.preview || !down) && moved) {
             clear(&mut f, now, "looked away");
-        } else if down {
-            f.pick = false;
-            f.preview = false;
         }
     }
     let native = scanned_id();
     let raw = native.filter(|&id| id != source);
-    // A chase camera looks through its own vehicle. A seat or headrest can also
-    // return no scanner hit. Only fill these gaps inside the usual acquisition cone.
     let self_hit = selection::remote_driving() && native == Some(source);
-    let seat_gap = remote == 0 && raw.is_none();
-    if source != 0 && (self_hit || seat_gap)
-        && input.is_some() && !down && !f.gone && f.hold.is_none()
-        && now.saturating_sub(f.last_pick_try) >= 150
+    let seated = source != 0 && remote == 0;
+    // A preview chosen mid-turn can remain within its release tolerance even
+    // after the ray settles directly on a neighbour. Recheck the projected
+    // error of that preview too, including on the first trigger sample.
+    // Explicit stick picks and established locks always take priority.
+    if input.is_some() && (!down || pressed) && !f.gone && (f.hold.is_none() || f.preview)
+        && (pressed || now.saturating_sub(f.last_pick_try) >= 110)
+        && (eyes.is_some() || seated || self_hit)
     {
-        choose(&mut f, 0, now);
-        f.last_pick_try = now;
+        if let (Some(frame), Some(ray)) = (lens, base) {
+            let current = f.hold.or(raw);
+            let error = current.and_then(alive).and_then(|e| aim_point(&e))
+                .and_then(|p| frame.scan_error(ray, p));
+            let gap = !f.preview && (self_hit || (seated && raw.is_none())
+                || (eyes.is_some() && error.is_none_or(|d| d >= 5.0)));
+            let close = error.is_some_and(|d| (1.0..5.0).contains(&d));
+            if gap || close {
+                let pl = super::menu_rt::player();
+                if !pl.is_null() {
+                    pick(&mut f, &pl, now, frame, ray, Pick::Preview(if gap { None } else { error }));
+                }
+                if !pressed || f.hold.is_some() {
+                    f.last_pick_try = now;
+                }
+            }
+        }
+    }
+    if down && f.pick {
+        f.pick = false;
+        f.preview = false;
     }
     if down && f.hold.is_none() && !f.gone {
         if let Some(id) = raw {

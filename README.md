@@ -1,5 +1,9 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
+**[r157 scanner and eye tracking](edition/SCANNER-157.md)** · [Build this branch for MO2](edition/README.md#build-an-mo2-package)
+
+The `cyberpunk-2.50` branch includes the r149–r157 changes. The downloadable release below is still r148.
+
 **[Download the r148 mod-manager ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r148/CyberpunkVR-2.50-r148-MO2.zip)** · [Install instructions and required mods](edition/INSTALL.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
 **r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.

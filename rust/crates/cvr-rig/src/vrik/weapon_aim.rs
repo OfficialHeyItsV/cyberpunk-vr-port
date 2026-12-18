@@ -490,9 +490,8 @@ unsafe fn scanner_aim(state: usize, player: usize, entity: u64) -> Option<bool> 
         let aim = s.aim.step(scanning, gaze, now, keys.smoothing);
         // The right trigger holds the scan on the object scanned as the hold began (its tag stays xinput.rs's).
         let (held, kept) = s.trigger.step(keys.lock != 0 && open, trigger, now);
-        if open {
-            scan::selection::publish_eyes(aim, now);
-        }
+        // An old eye sample must not survive a rapid close and reopen.
+        scan::selection::publish_eyes(aim, now);
         let current = aim.unwrap_or(GazeTangents { x: 0.0, y: cvr_cpp_gaze_tangent_y() });
         // SCN-01f: the feed read once (its point, and whether the game's scan drifted off the held object)
         let feed = scan::feed(now);

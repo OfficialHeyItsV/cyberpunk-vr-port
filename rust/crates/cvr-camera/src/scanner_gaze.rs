@@ -78,7 +78,7 @@ pub struct ScannerGazeAim {
 }
 impl ScannerGazeAim {
     /// A blink.
-    pub const HOLD_MS: u64 = 300;
+    pub const HOLD_MS: u64 = 225;
     /// Cutoff Hz added per tangent/second of eye speed.
     pub const BETA: f32 = 6.0;
     pub const NEW: ScannerGazeAim = ScannerGazeAim { fx: OneEuro::NEW, fy: OneEuro::NEW, x: 0.0, y: 0.0, last_sample: 0, last_step: 0, has: false };
