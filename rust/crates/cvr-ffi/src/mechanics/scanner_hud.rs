@@ -529,6 +529,26 @@ fn scanned_changed(call: &mut Call) {
 fn action_owner(data: &Handle) -> u64 {
     rt::field(data, "m_actionOwner").map(|v| super::menu_rt::Id16::of(&v).tdbid()).unwrap_or(0)
 }
+// A late reveal from the car can overwrite a correct enemy menu even after the
+// scanner and HUD both switched. Reject only identifiable stale opens. Always
+// forward closes, including teardown and scripted changes of UI mode.
+fn guard_reveal(call: &mut Call) {
+    let event = call.arg_handle(0);
+    if event.is_null() || !rt::field(&event, "shouldReveal").is_some_and(|v| v.bool()) {
+        return;
+    }
+    let Some(target) = rt::field(&event, "lookAtObject").map(|v| v.handle()) else { return };
+    if target.is_null() {
+        return;
+    }
+    if let Some(owner) = super::belt::entity_hash(&target) {
+        if super::scanner_gaze::stale_reveal(owner) {
+            cvr_host::vlog!("[scanner-gaze] skipped delayed menu for {owner}\n");
+            call.set_result_bool(false);
+        }
+    }
+}
+
 fn guard_upload(call: &mut Call) {
     let panel = call.this();
     let data = rt::field(&panel, "m_selectedData").map(|v| v.handle()).unwrap_or_else(Handle::null);
@@ -559,10 +579,11 @@ fn page_list(up: bool) {
 }
 
 /// The hooks, in reds_hooks' table.
-pub(super) const HOOKS: [(&str, &str, crate::script_hooks::Kind, crate::script_hooks::HookFn); 14] = {
+pub(super) const HOOKS: [(&str, &str, crate::script_hooks::Kind, crate::script_hooks::HookFn); 15] = {
     use crate::script_hooks::Kind::{After, Override};
     [
         ("HUDManager", "OnScannerTargetChanged", crate::script_hooks::Kind::Before, super::scanner_gaze::scanner_changed),
+        ("QuickhacksListGameController", "OnQuickhackStarted", Override, guard_reveal),
         ("QuickhacksListGameController", "ApplyQuickHack", Override, guard_upload),
         ("scannerGameController", "OnInitialize", After, frame_root),
         ("scannerGameController", "OnScannerHudSpawned", After, frame_root),

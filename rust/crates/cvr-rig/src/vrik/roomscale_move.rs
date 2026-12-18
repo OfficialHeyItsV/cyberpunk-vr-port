@@ -821,13 +821,17 @@ pub unsafe extern "C" fn cvr_roomscale_gameplay_allowed() -> bool {
 }
 /// The lobby is a place: its body walks and turns through the native move, so its view takes that move's frame.
 unsafe fn on_foot_view_allowed() -> bool {
-    (cvr_cpp_menu_mode() == 0 || cvr_cpp_lobby_world_shown()) && !cvr_cpp_device_cam_active() && !cvr_cpp_braindance_active()
+    (cvr_cpp_menu_mode() == 0 || cvr_cpp_lobby_world_shown())
+        && !cvr_cpp_device_cam_active()
+        && !cvr_camera::scanner_gaze::selection::remote_driving()
+        && !cvr_cpp_braindance_active()
 }
 unsafe fn is_scene_or_vehicle_suspend() -> bool {
     let tier = cvr_cpp_pose_scene_tier();
     let cut_tier = controls().cutscene_suspend_tier;
     let veh_state = cvr_cpp_pose_vehicle_state();
     g_isInVehicle
+        || cvr_camera::scanner_gaze::selection::remote_driving()
         || veh_state == 4
         || veh_state == 7
         || (cut_tier > 0 && tier >= cut_tier)
@@ -838,7 +842,10 @@ unsafe fn is_scene_or_vehicle_suspend() -> bool {
 }
 unsafe fn physical_body_scope_enabled() -> bool {
     let veh_state = cvr_cpp_pose_vehicle_state();
+    // A remotely controlled vehicle moves its camera while V stays on foot.
+    // Never bill that separation to the player's room-scale movement.
     !cvr_cpp_ladder_active()
+        && !cvr_camera::scanner_gaze::selection::remote_driving()
         && g_VRLocomotionState != 9
         && veh_state != 4
         && veh_state != 7

@@ -119,6 +119,8 @@ fn push_locomotion(player: &Handle) -> R<()> {
     cvr_rig::vrik::physhands::set_in_moving_elevator(flag("IsPlayerInsideMovingElevator") || flag("IsPlayerInsideElevator"));
     rig::set_locomotion_state(int("Locomotion")?);
     rig::set_locomotion_detailed(int("LocomotionDetailed")?);
+    let remote_id = field(d, "EntityIDVehicleRemoteControlled").and_then(|f| get::<u64>(&bb, "GetEntityID", f)).unwrap_or(0);
+    cvr_camera::scanner_gaze::selection::remote_car(remote_id);
     rig::set_scanner_state(int("Vision")?);
     let (takedown, carrying, disposal) = (int("Takedown")?, int("BodyCarrying")?, int("BodyDisposalDetailed")?);
     rig::set_paired_animation_state(takedown, carrying, disposal);

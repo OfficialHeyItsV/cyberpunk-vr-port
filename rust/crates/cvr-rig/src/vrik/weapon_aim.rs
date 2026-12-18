@@ -478,7 +478,8 @@ unsafe fn scanner_aim(state: usize, player: usize, entity: u64) -> Option<bool> 
     let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
     let open = super::xinput::cvr_input_scanner_vision() == 1;
     // SAFETY: the shared block's read.
-    let trigger = unsafe { super::provider::shared_slot(K_RIGHT_TRIGGER_ANALOG) };
+    let raw = unsafe { super::provider::shared_slot(K_RIGHT_TRIGGER_ANALOG) };
+    let trigger = scan::selection::trigger(now).unwrap_or(raw);
     // SAFETY (both): the targeting state the original just refreshed.
     let frame = unsafe { camera_frame(state, player, entity) };
     let (aim, direction) = {
@@ -489,6 +490,9 @@ unsafe fn scanner_aim(state: usize, player: usize, entity: u64) -> Option<bool> 
         let aim = s.aim.step(scanning, gaze, now, keys.smoothing);
         // The right trigger holds the scan on the object scanned as the hold began (its tag stays xinput.rs's).
         let (held, kept) = s.trigger.step(keys.lock != 0 && open, trigger, now);
+        if open {
+            scan::selection::publish_eyes(aim, now);
+        }
         let current = aim.unwrap_or(GazeTangents { x: 0.0, y: cvr_cpp_gaze_tangent_y() });
         // SCN-01f: the feed read once (its point, and whether the game's scan drifted off the held object)
         let feed = scan::feed(now);
