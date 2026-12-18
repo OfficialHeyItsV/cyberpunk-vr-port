@@ -17,7 +17,7 @@ Hold the right trigger to keep an enemy selected while looking away. Flick the l
 
 ## Checks in the game
 
-The same DLL ran twice in a separate game installation with simulated OpenXR gaze, head movement and controller input. I tested scanning on foot, through a security camera, in both front seats and through a remotely driven vehicle. Eye tracking off means the gaze action was inactive. The lock tests used the right trigger. The scanner, HUD and quickhack menu had to agree at each selection checkpoint.
+The same DLL ran twice in a separate game installation with simulated OpenXR gaze, head movement and controller input. I tested scanning on foot, through a security camera, in the driver and rear passenger seats and through a remotely driven vehicle. Eye tracking off means the gaze action was inactive. The lock tests used the right trigger. The scanner, HUD and quickhack menu had to agree at each selection checkpoint.
 
 | Check | Frame generation off | Frame generation on |
 | --- | ---: | ---: |

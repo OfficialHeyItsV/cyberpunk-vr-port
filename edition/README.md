@@ -2,9 +2,9 @@
 
 **[r157 scanner and eye tracking](SCANNER-157.md)** · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
-**[Install the public r148 ZIP](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
+**[Download the r157 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r157/CyberpunkVR-2.50-r157-MO2.zip)** · [Installation](INSTALL.md) · [All changes since r148](RELEASE-157.md)
 
-**[r148](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r157](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -40,6 +40,10 @@ If equipment occupies the required hand, the port can holster it. The latest req
 The first successful portion runs the existing full consume action once. Opening, handing over or setting down an item does not spend it. A started item can be picked up and finished after its inventory stack reaches zero. A different unit of the same type has its own unopened state. Empty containers do not grant effects. Equipped neck devices retain the game's charge and cooldown rules.
 
 ## Controls
+
+- **Catch and stow** — Pull a consumable toward an empty hand or grip one nearby. Release grip over either shoulder at the pulse to stow an unused item. [Pickup details](PICKUP-149.md)
+- **Combat** — Use the lower grip and strike with the head of a hammer. The speed setting scales non-katana damage linearly. [Hammer and hand combat](CONTACT-154.md)
+- **Scan** — Hold right trigger while looking around. Flick the left stick horizontally to cycle targets, vertically to select a hack and press X to apply it. Release trigger to resume scanning. [Scanner controls](SCANNER-155.md) · [Camera and vehicle controls](SCANNER-156.md) · [Eye tracking](SCANNER-157.md)
 
 Approach the top, seal or portion with your free hand. One strong pulse marks entry. Each press and release gives its own pulse. Move out and back in to feel the entry cue again.
 

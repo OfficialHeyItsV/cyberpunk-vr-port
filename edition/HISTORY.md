@@ -1,11 +1,20 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r148. The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r157. See [the cumulative r157 release notes](RELEASE-157.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
-| [r148](INSTALL.md) | Rebuild 24 can lids, revise 30 labels and integrate both Broseph portraits into one wrap per bottle. |
-| [r147](INSTALL.md) | Bundle the new artwork for 38 drinks and update their models and liquid stages. |
+| [r157](SCANNER-157.md) | Select by gaze, recover head aim after tracking loss and handle brief scanner report gaps. |
+| [r156](SCANNER-156.md) | Use scanner locks through security cameras, vehicle seats and remote cars. Separate driving from scan inputs. |
+| [r155](SCANNER-155.md) | Keep the scanner, outline and quickhack list on the same target and cycle through overlapping targets. |
+| [r154](CONTACT-154.md) | Move the hammer grip lower, track the head through turns, separate strikes per hand and scale melee damage and recoil with speed. |
+| [r153](CONTACT-153.md) | Recover fast katana cuts using per-hand XR history between game updates, including cyberware slow motion. |
+| [r152](CONTACT-152.md) | Match delayed blade poses to tracked wrist turns and distinguish return cuts from tracking jumps. |
+| [r151](CONTACT-151.md) | Improve katana contact, weapon wheel pointing, physical crouching, Pitorro stowing and permanent food upgrades. |
+| [r150](INJECTOR-150.md) | Seat the neck-slot injector and press trigger for a dose. Give one pulse when each hand enters pickup range. |
+| [r149](PICKUP-149.md) | Equip pulled consumables, stow unused items over either shoulder and let loose objects and shots move dropped consumables. |
+| [r148](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r148) | Rebuild 24 can lids, revise 30 labels and integrate both Broseph portraits into one wrap per bottle. |
+| [r147](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r147) | Bundle the new artwork for 38 drinks and update their models and liquid stages. |
 | [r143](CONTACT-143.md) | Check the katana through its swing arc at every roll angle and add local recoil to confirmed blade contacts. |
 | [r142](SWIPES-142.md) | Register fast return swipes, improve full-length sword contact and refresh the laser after the game updates the weapon. |
 | [r141](FALLS-141.md) | Restore immediate physics and address overlapping death callbacks and premature resting poses in slow motion. |
