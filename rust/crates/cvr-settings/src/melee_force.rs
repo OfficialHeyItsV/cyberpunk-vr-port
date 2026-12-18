@@ -498,6 +498,23 @@ pub fn damage_factor(speed: f64, full: f64) -> f64 {
         (1.0 + 0.2 * (speed - full)).min(DAMAGE_CAP)
     }
 }
+/// Only recognized, physically tracked melee weapons enter the new curve.
+/// Leave katana tuning and non-melee uses (e.g. a firearm bash) intact.
+pub fn linear_melee(kind: &str) -> bool {
+    !matches!(kind, "" | "Wea_Katana")
+}
+
+/// The full-speed slider remains the 1x point. Preserve Gorilla Arms'
+/// existing 4/6 calibration. The input ceiling matches the attack ticket.
+pub fn swing_factor(kind: &str, speed: f64, full: f64) -> f64 {
+    if !linear_melee(kind) {
+        return damage_factor(speed, full);
+    }
+    let base = if full.is_finite() && full > 0.5 { full } else { f64::from(FULL_SPEED_DEFAULT) };
+    let reference = if kind == "Cyb_StrongArms" { base * (4.0 / 6.0) } else { base };
+    if speed.is_finite() { speed.clamp(0.0, 30.0) / reference } else { 0.0 }
+}
+
 /// The weight a weapon puts behind a stroke, by its item type (gamedataItemType's member name); 1 for any other.
 pub fn weight(item_type: &str) -> f64 {
     match item_type {
@@ -948,6 +965,24 @@ pub fn flinch_reach(force: f64, stagger: f64, part: usize, scale: f64) -> f64 {
     let scale = if scale.is_finite() { scale.clamp(0.0, f64::from(FLINCH_MAX)) } else { 1.0 };
     most * (0.2 + 0.5 * f / s).clamp(0.33, 1.0) * scale
 }
+/// Recoil on an upright NPC. The initial velocity is proportional to
+/// weighted speed. Beyond the joint's travel, a quicker onset carries the
+/// extra impulse without dragging a limb past its anatomical limit.
+pub fn linear_recoil(force: f64, stagger: f64, part: usize, scale: f64) -> (f64, f64) {
+    let reference = if stagger.is_finite() && stagger > 0.1 { stagger } else { f64::from(STAGGER_DEFAULT) };
+    let demand = if force.is_finite() { 0.7 * force.max(0.0) / reference } else { 0.0 };
+    let limit = flinch_reach(2.0 * reference, reference, part, scale);
+    (limit * demand.min(1.0), demand.max(1.0))
+}
+
+pub fn recoil_curve(t: f64, onset: f64) -> f64 {
+    if t > 0.0 && t < FLINCH_PEAK && onset > 1.0 && onset.is_finite() {
+        // Same peak and release times, initial slope scaled by onset.
+        return flinch_curve(t * onset / (1.0 + (onset - 1.0) * t / FLINCH_PEAK));
+    }
+    flinch_curve(t)
+}
+
 /// MEL-03: the push's share at `t` seconds after the hit: up at once, furthest at FLINCH_PEAK, back by FLINCH_SECS.
 pub fn flinch_curve(t: f64) -> f64 {
     if !(t.is_finite() && t > 0.0 && t < FLINCH_SECS) {

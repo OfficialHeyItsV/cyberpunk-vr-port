@@ -4,7 +4,7 @@
 //! did not depend on how hard it was: the record's full damage at any speed (x1.5 from 6 m/s), the stock reaction,
 //! no push, one pulse for every hit. Here, each with its switch in F10 > Controls > PHYSICAL MELEE
 //! (cvr_settings::melee_force, this session only):
-//! - the damage follows the stroke's speed (melee.rs's multiplier, through cvr_settings::melee_force::damage_factor);
+//! - the damage follows the stroke's speed (melee.rs's multiplier, through cvr_settings::melee_force::swing_factor);
 //! - the reaction follows its force -- speed x the weapon's weight, more with both hands: a flinch, the game's impact,
 //!   a stagger, a knockdown -- asked of the game's own selector (HitReactionComponent.GetReactionType with the
 //!   attack's severity min and max set for the call), so the game's immunities, cooldowns, bosses, big enemies, blocks
@@ -332,7 +332,7 @@ pub(super) fn note_attack(att: &Handle, weapon: &Handle, side: i32, target_id: u
     }
     let kind = kind_of(weapon);
     let two = two_hand_kind(kind) && native::<bool>("VRMeleeTwoHandedActive", &[]) == Some(true);
-    let implant = (1..=3).contains(&super::melee::kind(weapon));
+    let implant = kind == "Wea_Fists" || (1..=3).contains(&super::melee::kind(weapon));
     let at = now();
     let first = with(|s| {
         s.notes.retain(|n| at >= n.at && at - n.at <= 2.0);
@@ -541,7 +541,7 @@ pub(super) fn reaction(call: &mut Call, hrc: &Handle, hit: &Handle, npc: &Handle
     // MEL-03 (r71): the part the stroke struck pushed along it
     // Swept blade hits push once on the confirmed damage path instead.
     if mf::flinch_on() && !super::blade::attack_has_impact(&attack) {
-        super::melee_flinch::struck(npc, seen.side, struck_zone, seen.point, seen.motion, force);
+        super::melee_flinch::struck(npc, seen.side, struck_zone, seen.point, seen.motion, force, mf::linear_melee(seen.weapon));
     }
     if !mf::reaction_on() {
         return false;
@@ -561,7 +561,7 @@ pub(super) fn reaction(call: &mut Call, hrc: &Handle, hit: &Handle, npc: &Handle
         // as the port's light stroke had it: an impact or a flinch is a light hit
         r::hset(hrc, "m_hitIntensity", r::ev("EAIHitIntensity", "Light"));
     }
-    let damage = if mf::damage_on() { mf::damage_factor(seen.speed, f64::from(mf::full_speed())) } else { 0.0 };
+    let damage = if mf::damage_on() { mf::swing_factor(seen.weapon, seen.speed, f64::from(mf::full_speed())) } else { 0.0 };
     mf::publish(mf::LastHit { weapon: seen.weapon, speed: seen.speed as f32, force: force as f32, two_hands: seen.two, damage: damage as f32, asked, given, push: 0.0 });
     let line = with(|s| {
         s.hit_lines += 1;
@@ -709,6 +709,9 @@ pub(super) fn confirmed(pl: &Handle, attack: &Handle, npc: &Handle, damage: f64)
         return true;
     };
     let force = seen.force();
+    if std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+        cvr_host::log!("[swing-force] {} v {:.5} weight {:.4} two {} force {force:.5}\n", seen.weapon, seen.speed, seen.weight, seen.two);
+    }
     if mf::push_on() && damage > 0.0 {
         // the death itself may still be queued: the health the blow left counts too
         let target = super::melee::entity_id(npc);
@@ -718,6 +721,9 @@ pub(super) fn confirmed(pl: &Handle, attack: &Handle, npc: &Handle, damage: f64)
         let down = drained || b(npc, "IsDead") || b(npc, "IsAboutToBeDefeated") || b(npc, "IsIncapacitated") || rt::static_call("ScriptedPuppet", "IsDefeated", &[A::H(npc)]).is_some_and(|o| Val::of(&o).bool());
         if down {
             let impulse = mf::kill_impulse(force, f64::from(mf::push_scale()));
+            if std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+                cvr_host::log!("[swing-impulse] {} v {:.5} weight {:.4} two {} force {force:.5} push {impulse:.5}\n", seen.weapon, seen.speed, seen.weight, seen.two);
+            }
             let heavy = mf::level(force, f64::from(mf::stagger_force())) >= 3;
             // MEL-10 (r73): what the stroke already gave this body going on through it (it fell into ragdoll first)
             // counts toward the blow's push: the blow pushes once
@@ -756,7 +762,7 @@ pub(super) fn confirmed(pl: &Handle, attack: &Handle, npc: &Handle, damage: f64)
         return false;
     }
     let (amplitude, ms) = mf::pulse(force, f64::from(mf::pulse_strength()));
-    // the hands that held the stroke: an implant's own side, else the weapon's hands (both for fists), both when two
+    // the hands that held the stroke: the striking fist or implant, else the weapon hand(s)
     let mut mask = if seen.implant {
         if seen.side == 0 {
             1
@@ -1186,5 +1192,5 @@ pub(super) fn confirmed_blade(npc: &Handle, attack: &Handle, target: u64, zone: 
     let (force, motion) = if i.contact_speed > 0.0 {
         (mf::force(i.contact_speed, note.weight, note.two), norm(sub(d3(i.sweep_to), d3(i.sweep_from))))
     } else { (note.force(), note.motion) };
-    super::melee_flinch::struck(npc, note.side, zone, point, motion, force);
+    super::melee_flinch::struck(npc, note.side, zone, point, motion, force, mf::linear_melee(note.weapon));
 }

@@ -13,6 +13,8 @@
 //!   between the frames' geometry (VRCyberwareContacts; the Monowire also collides its wire, VRCyberwareCollideWire);
 //! - an ordinary melee weapon's swing from the grip's physical movement (VRMeleeInputFrame), the blade swept between
 //!   frames (VRMeleeSweepHit).
+#[path = "arm_stroke.rs"]
+mod arm_stroke;
 use crate::script_call::{call_native, method, Value};
 use cvr_host::log;
 use red4ext_abi::cname::CName;
@@ -141,7 +143,7 @@ struct Sample {
 struct Hand {
     history: Vec<Sample>,
     sound: Vec<Sample>,
-    armed: bool,
+    stroke: arm_stroke::Stroke,
     mute: f64,
     last_whoosh: f64,
     episode: bool,
@@ -153,12 +155,8 @@ struct Hand {
     control: Option<V4>,
     rotation: Option<V4>,
     track_origin: Option<f32>,
-    quiet_since: Option<f64>,
-    direction: Option<V3>,
     strong: bool,
     whoosh: bool,
-    last_begin: f64,
-    wire_live_until: f64,
     began_on_hit: bool,
     peak: f64,
     /// MEL-38 (r113): the hand's tracking lost since its last sample (told once)
@@ -168,7 +166,7 @@ fn fresh(now: f64) -> Hand {
     Hand {
         history: Vec::new(),
         sound: Vec::new(),
-        armed: false,
+        stroke: arm_stroke::Stroke::default(),
         mute: now + EQUIP_MUTE,
         last_whoosh: -10.0,
         episode: false,
@@ -180,12 +178,8 @@ fn fresh(now: f64) -> Hand {
         control: None,
         rotation: None,
         track_origin: None,
-        quiet_since: None,
-        direction: None,
         strong: false,
         whoosh: false,
-        last_begin: -10.0,
-        wire_live_until: -1.0,
         began_on_hit: false,
         peak: 0.0,
         lost: false,
@@ -206,6 +200,7 @@ struct OSample {
     stamp: f32,
     epoch: f32,
     line: Option<V3>,
+    hammer: Option<V4>,
     time: f64,
 }
 struct Ordinary {
@@ -312,7 +307,11 @@ fn kind(s: &mut State, weapon: &Handle, player: &Handle) -> i32 {
     }
     // an entity can enter its slot before its equipment record is ready (a restore): the same entity retried
     if !s.classified && !weapon.is_null() && !player.is_null() && super::blade::record_ready(weapon) {
-        s.cached_kind = super::melee::kind(weapon);
+        s.cached_kind = if super::melee::weapon_is_type(weapon, "Wea_Fists") {
+            FISTS
+        } else {
+            super::melee::kind(weapon)
+        };
         s.cached_ordinary = s.cached_kind == 0 && (is_melee(weapon) || super::blade::kind(weapon) > 0);
         s.classified = true;
     }
@@ -354,10 +353,39 @@ fn hand_equipment(player: &Handle) {
     native::<()>("VRHandEquipment", &[Value::Int32(mask)]);
 }
 
-/// cyberware.lua's M.update: the implant's two swing histories.
+// Fists still select the ordinary melee input bindings. They need both
+// solved hands even when the character has no implanted arm rig.
+const FISTS: i32 = 5;
+fn fist_frame(player: &Handle) -> Option<Vec<V4>> {
+    let input = native_frame("VRMeleeInputFrame")?;
+    if input.len() != 5 {
+        return None;
+    }
+    let mut origin = m::<V4>(player, "GetWorldPosition", &[]).ok()?;
+    origin[3] = input[0][0];
+    let mut data = vec![[0.; 4]; 6];
+    data[0] = [FISTS as f32, 0., 0., input[0][1]];
+    data[1] = origin;
+    for side in 0..2 {
+        let Some(p) = cvr_rig::vrik::physhands::pose::script_hand_frame(side) else { continue };
+        // Palm along is the wrist to middle knuckle axis from the avatar.
+        let mut tip = p[0];
+        for i in 0..3 {
+            tip[i] += p[6][i] * 0.10;
+        }
+        data[0][side + 1] = 2.0;
+        data[2 + side] = p[0];
+        data[4 + side] = p[1];
+        data.extend([p[0], tip]);
+    }
+    data.extend_from_slice(&input[1..]);
+    Some(data)
+}
+
 fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: i32) -> R<()> {
-    let threshold = if kind == 1 { GORILLA_SWING_SPEED } else { SWING_SPEED };
-    let sound_threshold = if kind == 1 { GORILLA_WHOOSH_SPEED } else { WHOOSH_SPEED };
+    let punch = matches!(kind, 1 | FISTS);
+    let threshold = if punch { GORILLA_SWING_SPEED } else { SWING_SPEED };
+    let sound_threshold = if punch { GORILLA_WHOOSH_SPEED } else { WHOOSH_SPEED };
     if kind == 4 {
         return Ok(());
     }
@@ -369,7 +397,8 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
     if dt > 0.1 {
         return Ok(());
     }
-    let Some(data) = native_frame("VRCyberwareFrame") else {
+    let frame = if kind == FISTS { fist_frame(player) } else { native_frame("VRCyberwareFrame") };
+    let Some(data) = frame else {
         s.hands = [None, None];
         return Ok(());
     };
@@ -389,16 +418,25 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
     }
     s.previous_stamp = Some(origin4[3]);
     let now = s.real_clock;
-    let slowed = super::melee_slow::slowed().is_some();
     if kind == 3 {
         super::cyberware::wire_effect(player, weapon, left_n + right_n > 0);
     }
     let origin = v3(origin4);
+    // Measure the direction of recovery at the grip. The avatar can
+    // still be extending on the frame where the physical hand reverses.
+    let mut head = cvr_xr::tracking::HeadPose::EMPTY;
+    // SAFETY: a writable, correctly sized HeadPose for the XR getter.
+    let have_head = kind != 3 && unsafe { cvr_xr::tracking::cvr_xr_get_head_pose(&mut head) } && head.valid;
+    let radial = |c: V4| [f64::from(c[0] - head.pos[0]), f64::from(c[2] - head.pos[2]), f64::from(c[1] - head.pos[1])];
     let mut offset = 6;
     for side in 0..2usize {
         let count = if side == 0 { left_n } else { right_n };
         let points: Vec<V4> = data[offset..offset + count].to_vec();
         offset += count;
+        if cvr_rig::vrik::reach::hand_holds(side as i32) || cvr_rig::vrik::hand_claim::claimed(side) {
+            s.hands[side] = None;
+            continue;
+        }
         if s.hands[side].is_none() {
             s.hands[side] = Some(fresh(now));
         }
@@ -457,7 +495,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             }
         }
         let mut teleport = origin_jump || bad_track;
-        let (mut instant, mut fastest) = (0.0f64, [0.0; 3]);
+        let mut instant = 0.0f64;
         if let (Some(prev), Some(t)) = (&h.rel, h.time) {
             if prev.len() == count {
                 for i in 0..count {
@@ -471,7 +509,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
                     }
                     let speed = d / (now - t).max(0.001);
                     if speed > instant {
-                        (instant, fastest) = (speed, mv);
+                        instant = speed;
                     }
                 }
             }
@@ -481,11 +519,9 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             h = fresh(now);
             if leap_move && origin_jump && !bad_track {
                 h.mute = now;
-                h.armed = true;
             } else if bad_track && !origin_jump {
                 // MEL-38 (r113): mid-play, not an equip
                 h.mute = now + JUMP_MUTE;
-                h.armed = true;
                 if let Some(n) = fast_told(1) {
                     log!(
                         "[melee-swing] the {} hand's tracking jumped or paused ({:.0} ms since its last sample): the stroke starts over, muted 0.05 s, armed (MEL-38; {n} this launch)\n",
@@ -518,14 +554,14 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         while h.history.len() > 2 && now - h.history[0].time > window {
             h.history.remove(0);
         }
-        let (mut speed, mut velocity) = (0.0f64, [0.0; 3]);
+        let mut speed = 0.0f64;
         if let Some(first) = h.history.first() {
             if now - first.time >= 0.008 && first.points.len() == count {
                 for i in 0..count {
                     let mv = sub(rel[i], first.points[i]);
                     let value = len(mv) / (now - first.time);
                     if value > speed {
-                        (speed, velocity) = (value, mv);
+                        speed = value;
                     }
                 }
                 let tracked = len(sub(v3(control), v3(first.control))).max(angle(rotation, first.rotation) * lever) / (now - first.time);
@@ -533,7 +569,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
             }
         }
         if instant > speed {
-            (speed, velocity) = (instant, fastest);
+            speed = instant;
         }
         // the solved item over the audio window, with tracked motion too: a passive wire's oscillation stays silent
         if let Some(last) = h.history.last().cloned() {
@@ -550,31 +586,28 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
                 sound_speed = instant.min(tracked.min(solved) / (now - oldest.time));
             }
         }
-        if kind == 1 {
-            velocity = sub(v3(control), v3(h.control.unwrap_or(control)));
-        }
-        if speed < REARM_SPEED {
-            let q = *h.quiet_since.get_or_insert(now);
-            if now - q >= 0.08 {
-                (h.armed, h.episode, h.whoosh) = (true, false, false);
+        // Use physical controller reversals. An oscillating wire and a
+        // constrained blade can reverse even while the hand moves steadily.
+        let mut step = arm_stroke::Step::default();
+        if !teleport && now >= h.mute {
+            if let (Some(c), Some(r), Some(t), Some(prev)) = (h.control, h.rotation, h.time, &h.rel) {
+                let movement = arm_stroke::motion(sub(v3(control), v3(c)), r, rotation, lever);
+                let recovery = if kind == 3 {
+                    false
+                } else if have_head && control[3] == ((head.origin_serial & 0xffffff) + 1) as f32 {
+                    arm_stroke::withdrawing(radial(c), radial(control))
+                } else {
+                    arm_stroke::withdrawing(prev[0], rel[0])
+                };
+                step = h.stroke.step(now, now - t, movement, speed, threshold, kind == 3, recovery);
             }
-        } else if !h.armed && h.direction.is_some() && speed >= threshold && len(velocity) > 0.0001 {
-            h.quiet_since = None;
-            let dir = h.direction.unwrap_or_default();
-            if dot(velocity, dir) < -0.1 * len(velocity) * len(dir) {
-                h.armed = true;
-            }
-        } else {
-            h.quiet_since = None;
         }
-        if h.armed && speed >= threshold && now >= h.mute && super::gesture_time::rearmed(now - h.last_begin, slowed) {
+        h.episode = step.active;
+        if step.begin {
             h.strong = shared(if side == 0 { 154 } else { 160 }) > 0.5 || super::melee::post_leap_strong(player);
-            (h.episode, h.began_on_hit, h.peak) = (true, false, speed);
-            h.last_begin = now;
-            if kind == 3 && h.episode {
-                h.wire_live_until = now + 0.45;
-            }
-            (h.armed, h.direction, h.whoosh) = (false, Some(velocity), false);
+            h.began_on_hit = false;
+            h.whoosh = false;
+            h.peak = speed;
         }
         if h.episode {
             h.peak = h.peak.max(speed);
@@ -588,10 +621,23 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         // each its own side)
         let points = if kind == 2 { super::melee_collide::implant_frame(side, &points, speed) } else { points };
         if let Some(prev) = h.points.clone().filter(|p| p.len() == count) {
-            let active = (h.episode && instant >= threshold) || (kind == 3 && now < h.wire_live_until && wire_motion >= threshold);
+            // The physical stroke was already qualified above. During the
+            // short solver catch-up, let the hand finish reaching the target
+            // even though it is decelerating. Wire oscillation still needs
+            // the full speed threshold throughout its much longer tail.
+            let active = step.active && wire_motion >= if kind == 3 { threshold } else { 0.10 };
+            if (step.begin || active) && trace() {
+                log!("[arm-trace] kind {kind} side {side} t {now:.3} begin {} active {active} speed {speed:.2} peak {:.2}\n", step.begin, h.peak);
+            }
             let radius = if kind == 3 { 0.035 } else { 0.08 };
             let peak = if h.peak > 0.0 { h.peak } else { speed };
-            let hit = super::melee::contacts(player, weapon, side as i32, &d3(&points), &d3(&prev), radius, !active, !h.began_on_hit, h.strong, peak);
+            let skin = match kind {
+                1 => 0.067,     // Gorilla knuckles
+                FISTS => 0.060, // clenched fist and thumb
+                2 => 0.014,     // forearm blade
+                _ => 0.006,     // wire
+            };
+            let hit = super::melee::contacts(player, weapon, side as i32, &d3(&points), &d3(&prev), radius, !active, !h.began_on_hit, h.strong, peak, skin);
             if hit > 0 {
                 h.began_on_hit = true;
                 // MEL-19 (r80): both blades striking at once, each its own stroke, said
@@ -640,6 +686,12 @@ fn grip_travel(a: &OSample, b: &OSample, lever: f64) -> f64 {
 /// solvedMotion: the solved item's larger end motion relative to the player.
 fn stroke_distance(a: &OSample, b: &OSample, lever: f64, katana: bool) -> f64 {
     let grip = grip_travel(a,b,lever);
+    if a.hammer.is_some() && b.hammer.is_some() {
+        // Use head motion, bounded by measured controller motion around the
+        // lower grip. A stationary wrist with a moving arm animation does no work.
+        let head = len(sub(a.relative_tip,b.relative_tip));
+        return head.min(grip + 0.74 * angle(a.rotation,b.rotation));
+    }
     if !katana { return grip; }
     super::blade::swipe::driven(grip, angle(a.rotation, b.rotation), len(solved_motion(a,b)))
 }
@@ -682,6 +734,22 @@ fn tracking_vector(d: V3) -> V4 {
 }
 fn cross(a: V3, b: V3) -> V3 {
     [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+}
+
+// A physical catch can kick the rendered hammer back even though the
+// controller never reversed. Measure reversals on the tracking side of
+// the solver. Include wrist rotation about the lower grip and support-hand
+// steering when both hands are attached.
+fn hammer_drive(a: &OSample, b: &OSample) -> V3 {
+    let mut d = v3(tracked_world_motion(a,b));
+    let axis = sub(b.relative_tip,b.relative_grip);
+    let turn = if let (Some(end),Some(start)) = (a.line,b.line) {
+        v3(tracking_vector(scaled(sub(end,start),0.726)))
+    } else {
+        wrist_delta(a,b,scaled(axis,0.726 / len(axis).max(0.01)))
+    };
+    for i in 0..3 { d[i] += turn[i]; }
+    d
 }
 
 /// Expected tip displacement from the XR wrist turn, without grip translation.
@@ -808,7 +876,18 @@ fn o_sweep(o: &mut Ordinary, player: &Handle, weapon: &Handle, sample: &OSample,
         } else { [0.;4] };
         super::blade::swipe::Motion { hand: motion, turn, seconds: dt }
     } else { motion.into() };
-    let hit = super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, tracked, !(active && o.began_on_hit), strong, speed);
+    let hit = match (old.hammer, sample.hammer) {
+        (Some(a), Some(b)) if active && probe => {
+            if trace() {
+                log!("[hammer] head {:?} -> {:?}, q {:?} -> {:?}, speed {speed:.2}\n", old.tip, sample.tip, a, b);
+            }
+            super::hammer::sweep(old.position, a, sample.position, b, |from, to| {
+                super::melee::contacts(player, weapon, 1, to, from, 0.08, false, !o.began_on_hit, strong, speed, super::hammer::SKIN)
+            })
+        }
+        (None, None) => super::melee::sweep_hit(player, weapon, sample.position, sample.tip, old.position, old.tip, 0.08, !probe, tracked, !(active && o.began_on_hit), strong, speed),
+        _ => 0,
+    };
     if trace() && (probe || hit != 0) {
         log!(
             "[melee-trace] sweep: travel {travel:.3} m, active {active}, short {short}, probe {probe}, strong {strong}, speed {speed:.2} -> {hit}\n"
@@ -972,6 +1051,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         stamp: input[0][0],
         epoch: input[0][1],
         line: None,
+        hammer: if super::blade::hammer(weapon) { Some(m::<V4>(weapon, "GetWorldOrientation", &[])?) } else { None },
         time: 0.0,
     };
     if input[0][2] > 0.5 && input[1][3] > 0.0 {
@@ -1024,7 +1104,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     if let Some(p) = &previous {
         let origin_jump = len(sub(origin, p.origin)) > 0.6;
         let moved = len(sub(v3(sample.control), v3(p.control)));
-        let changed = p.control[3] != sample.control[3];
+        let changed = p.control[3] != sample.control[3] || p.hammer.is_some() != sample.hammer.is_some();
         let mut jump = moved > JUMP_MIN.max(span * JUMP_SPEED);
         let mut continuous = false;
         if let Some(o) = s.ordinary.as_mut().filter(|_| katana && !origin_jump && !changed) {
@@ -1148,7 +1228,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     let extra = if repeated { o.repeat_age } else { 0.0 };
     let lever = (reach * 0.5).max(0.10);
     let sword = super::blade::sword(weapon);
-    let min_travel = if katana { 0.003 } else if sword { super::blade::swipe::HAND_SAMPLE } else { 0.05 };
+    let min_travel = if katana || sample.hammer.is_some() { 0.003 } else if sword { super::blade::swipe::HAND_SAMPLE } else { 0.05 };
     for old in &o.history {
         let seconds = clock - old.time;
         if seconds >= 0.004 && (seconds <= 0.05 || Some(old.id) == second_last) {
@@ -1158,7 +1238,9 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             if travel >= min_travel && value > speed {
                 speed = value;
                 velocity = sub(v3(sample.control), v3(old.control));
-                if katana || (sample.line.is_some() && len(velocity) < 0.005) {
+                if sample.hammer.is_some() {
+                    velocity = hammer_drive(&sample, old);
+                } else if katana || (sample.line.is_some() && len(velocity) < 0.005) {
                     velocity = solved_motion(&sample, old);
                 }
             }
@@ -1167,17 +1249,26 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     // A fast reversal can occur entirely inside the 50 ms velocity history.
     // Use the current hand direction for swords and during time dilation.
     let slowed = super::melee_slow::slowed().is_some();
-    if (sword || slowed) && !repeated && span >= 0.004 {
+    if (sword || slowed || sample.hammer.is_some()) && !repeated && span >= 0.004 {
         let travel = stroke_distance(&sample, &previous, lever, katana);
         if travel >= min_travel && travel / span >= SWING_SPEED {
             velocity = sub(v3(sample.control), v3(previous.control));
-            if katana || (sample.line.is_some() && len(velocity) < 0.005) {
+            if sample.hammer.is_some() {
+                velocity = hammer_drive(&sample, &previous);
+            } else if katana || (sample.line.is_some() && len(velocity) < 0.005) {
                 velocity = solved_motion(&sample, &previous);
             }
             speed = speed.max(travel / span);
         }
     }
-    let can_rearm = if sword {
+    let can_rearm = if sample.hammer.is_some() {
+        let recent = o.history.iter().rev().take_while(|p| clock-p.time <= 0.05);
+        !repeated && clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS &&
+            recent.filter(|p| p.time >= o.last_begin).any(|p| {
+                let drive = hammer_drive(&sample,p);
+                len(drive) >= 0.028 && dot(drive,velocity) > 0.5 * len(drive) * len(velocity)
+            })
+    } else if sword {
         clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS
     } else {
         super::gesture_time::rearmed(clock - o.last_begin, slowed)
@@ -1512,8 +1603,8 @@ fn combat_frame(s: &mut State, dt: f64) -> R<()> {
         let origin = v3(m::<V4>(&pl, "GetWorldPosition", &[])?);
         // MEL-02 (r71): the weapon's boxes may meet people; while one holds it the strike sweeps where the hand is
         let (strike_pos, strike_fwd) = super::melee_collide::frame(&wpn, pos, fwd);
-        // Still update the contact proxy, but sample the katana at its rendered pose.
-        let (strike_pos, strike_fwd) = if super::blade::katana(&wpn) { (pos, fwd) } else { (strike_pos, strike_fwd) };
+        // Both the hammer head and katana follow the rendered entity, including during a physical catch.
+        let (strike_pos, strike_fwd) = if super::blade::katana(&wpn) || super::blade::hammer(&wpn) { (pos, fwd) } else { (strike_pos, strike_fwd) };
         let tracking = ordinary_update(s, dt, &pl, &wpn, strike_pos, strike_fwd, origin)?;
         blade_frame = true;
         super::blade::pose_update(dt, &pl, &wpn, pos, fwd, tracking);

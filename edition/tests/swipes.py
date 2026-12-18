@@ -77,6 +77,7 @@ code = code.replace(
     pub fn tracking_basis() -> [f32; 4] { [1.,0.,0.,1.] }
 }
 mod mechanics {"""
+    + f'#[path = "{(mech / "hammer.rs").resolve().as_posix()}"] mod hammer;\n'
     + control,
 )
 code = code.replace("mod swipe;", "pub(super) mod swipe;")
@@ -89,8 +90,8 @@ code = code.replace(
 )
 flinch = (mech / "melee_flinch.rs").read_text()
 force = (mech / "melee_force.rs").read_text()
-math = "\n".join(re.findall(r"pub const (?:TWO_HANDS|STAGGER_DEFAULT|FLINCH_(?:MAX|SECS|PEAK)):[^;]+;", settings))
-math += "".join(rust_function(settings, k) for k in ("force", "flinch_reach", "flinch_curve"))
+math = "\n".join(re.findall(r"pub const (?:TWO_HANDS|STAGGER_DEFAULT|FULL_SPEED_DEFAULT|DAMAGE_CAP|DAMAGE_FLOOR|FLINCH_(?:MAX|SECS|PEAK)):[^;]+;", settings))
+math += "".join(rust_function(settings, k) for k in ("force", "damage_factor", "swing_factor", "weight", "kill_impulse", "flinch_reach", "flinch_curve", "linear_melee", "linear_recoil", "recoil_curve"))
 rig = Path(__file__).with_name("reactions.rs").read_text()
 flinch = flinch[flinch.index("type V3 = ") :]
 flinch = re.sub(r"    cvr_rig::[^\n]+", "    super::fake_rig::strike(side, part, target)", flinch)
@@ -106,16 +107,16 @@ fake = """
                 _ => false
             }
         }
-        struct Seen { weight:f64, two:bool, side:i32, point:V3, motion:V3 }
+        struct Seen { weapon:&'static str, weight:f64, two:bool, side:i32, point:V3, motion:V3 }
         impl Seen { fn force(&self)->f64 { 5.0 } }
         fn seen(_: &Handle, _: u64)->Option<Seen> {
-            Some(Seen {weight:1.,two:false,side:1,point:[0.;3],motion:[0.;3]})
+            Some(Seen {weapon:"Wea_Katana",weight:1.,two:false,side:1,point:[0.;3],motion:[0.;3]})
         }
 """
 fake += force[force.index("fn sub(a: V3,") : force.index("fn now() -> f64")]
 fake += force[force.index("pub(super) fn can_flinch(") :]
 code = code.replace("    mod melee_force {", "    mod melee_force {" + fake, 1)
-code = code.replace("    mod blade {", "    mod blade { pub(super) fn kind(_: &Handle)->i32{2}", 1)
+code = code.replace("    mod blade {", "    mod blade { pub(super) fn kind(w: &Handle)->i32{if hammer(w){-1}else{2}}", 1)
 code = code.replace("            instance: *mut u8,", "            pub(super) instance: *mut u8,")
 code = code.replace("fn is_null(&self)", "pub(super) fn is_null(&self)")
 with tempfile.TemporaryDirectory() as tmp:

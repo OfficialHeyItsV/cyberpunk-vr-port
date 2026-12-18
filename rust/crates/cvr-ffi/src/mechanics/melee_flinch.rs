@@ -26,6 +26,7 @@ struct Push {
     part: i32,
     base: [f32; 3],
     along: [f32; 3],
+    onset: f64,
     at: f64,
 }
 #[derive(Default)]
@@ -87,13 +88,18 @@ fn part_of(zone: f64) -> usize {
 /// melee_force.rs reaction: a VR stroke of `force` hit the living `npc` (not blocked, not harmless, not taking it down)
 /// in `zone` (EHitReactionZone, -1 not known), at `point` along `motion` (the world's, a unit): its part pushed along
 /// the stroke, in the slot of the hand that struck (`side`).
-pub(super) fn struck(npc: &Handle, side: i32, zone: f64, point: V3, motion: V3, force: f64) {
+pub(super) fn struck(npc: &Handle, side: i32, zone: f64, point: V3, motion: V3, force: f64, linear: bool) {
     if !mf::flinch_on() || npc.is_null() || !(0..=1).contains(&side) {
         return;
     }
     let scale = f64::from(mf::flinch_scale());
     let part = part_of(zone);
-    let reach = mf::flinch_reach(force, f64::from(mf::stagger_force()), part, scale);
+    let stagger = f64::from(mf::stagger_force());
+    let (reach, onset) = if linear {
+        mf::linear_recoil(force, stagger, part, scale)
+    } else {
+        (mf::flinch_reach(force, stagger, part, scale), 1.0)
+    };
     if !(reach >= 0.005) {
         return;
     }
@@ -137,9 +143,12 @@ pub(super) fn struck(npc: &Handle, side: i32, zone: f64, point: V3, motion: V3, 
         }
         return;
     }
+    if std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+        cvr_host::log!("[swing-recoil] part {part} force {force:.5} reach {reach:.6} onset {onset:.6} linear {linear}\n");
+    }
     // Start the displacement this tick, including rapid successive hits.
     let at = now() - 0.010;
-    let k = mf::flinch_curve(0.010) as f32;
+    let k = mf::recoil_curve(0.010, onset) as f32;
     let _ = strike(npc, used, part as i32, &[base[0] + k * along[0], base[1] + k * along[1], base[2] + k * along[2], 1.0], false);
     let (first, line) = with(|s| {
         // a push of the other slot on the same person ends with this one (one push a person)
@@ -150,7 +159,7 @@ pub(super) fn struck(npc: &Handle, side: i32, zone: f64, point: V3, motion: V3, 
                 let _ = strike(&p.npc, p.side, p.part, &[0.0; 4], false);
             }
         }
-        s.pushes[used as usize] = Some(Push { npc: npc.clone(), side: used, part: part as i32, base, along, at });
+        s.pushes[used as usize] = Some(Push { npc: npc.clone(), side: used, part: part as i32, base, along, onset, at });
         s.lines += 1;
         (!std::mem::replace(&mut s.said, true), s.lines <= LINES)
     });
@@ -188,14 +197,14 @@ pub(super) fn tick() {
     }
     let t = now();
     for side in 0..2 {
-        let Some((npc, s, part, base, along, at)) = with(|st| st.pushes[side].as_ref().map(|p| (p.npc.clone(), p.side, p.part, p.base, p.along, p.at))) else { continue };
+        let Some((npc, s, part, base, along, onset, at)) = with(|st| st.pushes[side].as_ref().map(|p| (p.npc.clone(), p.side, p.part, p.base, p.along, p.onset, p.at))) else { continue };
         let age = t - at;
         let over = !(age >= 0.0 && age < mf::FLINCH_SECS) || !mf::flinch_on() || !super::melee_force::can_flinch(&npc);
         let answer = if over {
             strike(&npc, s, part, &[0.0; 4], false);
             -1.0
         } else {
-            let k = mf::flinch_curve(age) as f32;
+            let k = mf::recoil_curve(age, onset) as f32;
             strike(&npc, s, part, &[base[0] + along[0] * k, base[1] + along[1] * k, base[2] + along[2] * k, 1.0], false)
         };
         if answer < 0.0 {

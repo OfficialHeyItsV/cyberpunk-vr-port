@@ -120,6 +120,7 @@ mod optics;
 mod cyberware;
 mod left_handed;
 mod held_hand;
+mod hammer;
 mod melee;
 mod melee_throw;
 // MEL-01 (r71): physical melee force (damage by swing speed, reactions by force, bodies pushed, force haptics).

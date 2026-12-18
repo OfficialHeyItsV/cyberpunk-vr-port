@@ -198,7 +198,7 @@ pub(super) fn raycast(sq: &Handle, start: &V4, end: &V4, preset: &str, dynamic_o
 }
 /// VrCyberwareContactMath.SweptTrace: rays along material points of the moving segment (one each 4 cm of its length,
 /// at most 33), the earliest contact's time along the motion (t); without one, the segment's end pose traced.
-pub(super) fn swept_trace(sq: &Handle, old_a: &V4, old_b: &V4, a: &V4, b: &V4, passive: bool, katana: bool, trace: &mut Trace) -> Option<f32> {
+pub(super) fn swept_trace(sq: &Handle, old_a: &V4, old_b: &V4, a: &V4, b: &V4, passive: bool, independent: bool, trace: &mut Trace) -> Option<f32> {
     let count = ((dist(old_a, old_b).max(dist(a, b)) / 0.04).ceil() as i32).clamp(1, 32);
     let mut t = 2.0f32;
     if !passive {
@@ -212,7 +212,7 @@ pub(super) fn swept_trace(sq: &Handle, old_a: &V4, old_b: &V4, a: &V4, b: &V4, p
             // At high rates one sample can land exactly on a surface. The
             // next ray then starts inside it. Back up only the lookup ray;
             // the hit shape still has to cross the exact original segment.
-            let lookup = if katana && squared > 0.000_001 {
+            let lookup = if independent && squared > 0.000_001 {
                 sub(&start, &mul(&delta, 0.025 / squared.sqrt()))
             } else { start };
             if squared > 0.000_001 && raycast(sq, &lookup, &end, "Melee", false, &mut hit) {
@@ -220,15 +220,15 @@ pub(super) fn swept_trace(sq: &Handle, old_a: &V4, old_b: &V4, a: &V4, b: &V4, p
                 if when < t {
                     // The first station is often inside V's or the enemy's
                     // equipped gear. It must not mask the independently
-                    // unobstructed rest of a katana. Each ray still stops at
-                    // its own first obstruction. Keep the old path for fists.
-                    if katana {
+                    // unobstructed rest of the blade, wire or fist. Each ray still stops at
+                    // its own first obstruction.
+                    if independent {
                         let owner = hit.entity();
                         if owner.is_null() || !r::is_a(&owner, "NPCPuppet") { continue; }
                     }
                     t = when;
                     *trace = hit;
-                    if katana && t == 0.0 { break; }
+                    if independent && t == 0.0 { break; }
                 }
             }
         }
@@ -428,6 +428,7 @@ pub(super) struct Weapon {
     family: i32,
     sword: bool,
     katana: bool,
+    hammer: bool,
     touch: WeakHandle,
     last_probe: Option<Sh<Impact>>,
     attempt: Option<Sh<Impact>>,
@@ -758,6 +759,7 @@ pub(super) fn kind(w: &Handle) -> i32 {
     s.family = family;
     s.sword = family == 2 && !is("Wea_Axe");
     s.katana = is("Wea_Katana");
+    s.hammer = is("Wea_Hammer");
     family
 }
 /// WeaponObject.VRBladeLocalEnd: the authored Impact marker in the item's frame (retried for the first seconds of a
@@ -766,6 +768,7 @@ pub(super) fn local_end(w: &Handle) -> V4 {
     let _g = lock();
     let family = kind(w);
     let state = weapon(w);
+    if state.borrow().hammer { return [0., 0., super::hammer::CENTER, 0.]; }
     let (measured, attempts, retry_at, end) = {
         let s = state.borrow();
         (s.measured, s.probe_attempts, s.retry_at, s.end)
@@ -815,6 +818,11 @@ pub(super) fn local_end(w: &Handle) -> V4 {
 pub(super) fn katana(w: &Handle) -> bool {
     let _g = lock();
     kind(w) == 2 && weapon(w).borrow().katana
+}
+
+pub(super) fn hammer(w: &Handle) -> bool {
+    let _g = lock();
+    kind(w) < 0 && weapon(w).borrow().hammer
 }
 
 pub(super) fn sword(w: &Handle) -> bool {
@@ -1001,7 +1009,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     // Human hit shapes are narrower than the character proxy. Use a
     // bounded radial tolerance without changing blade length, target
     // selection, or the exact surface used by the puncture and cut tests.
-    let skin = if katana { swipe::CONTACT_SKIN } else { 0.0 };
+    let skin = if katana { swipe::CONTACT_SKIN } else { 0.014 };
     let motion = tracked.into();
     let tracked = motion.hand;
     let start_fraction = if katana { 0.0254 / dist(a, b_).max(0.0254) } else { swipe::blade_start(sword, dist(a, b_)) };
@@ -1099,13 +1107,13 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
         let (cur_start, tip) = arc.at(step + 1);
         let (old_b, b_) = (&old_tip, &tip);
         let mut trace = Trace::zeroed();
-        let mut crossing = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, katana, &mut trace);
+        let mut crossing = swept_trace(&sq, &prev_start, old_b, &cur_start, b_, passive, true, &mut trace);
         // At grappling distance the hand and every short motion ray can start
         // inside the broad collision volume. Locate the entry from outside,
         // never displacing the segment used to test the actual hit shapes.
         // Do not substitute this for a blocker or for a known reversal.
         let mut enclosing = false;
-        if katana && crossing.is_none() && !turning {
+        if crossing.is_none() && !turning {
             for fraction in [0.20, 0.50, 0.80, 0.0, 1.0] {
                 let to = lerp(&cur_start, b_, fraction);
                 let from = lerp(&prev_start, old_b, fraction);
@@ -1173,7 +1181,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 let grip = p3(if sword { &cur_start } else { a });
                 let mut overlap = bn::swept_contact(comp.instance.cast(), &ends, Some(&grip));
                 // Keep the exact impact time and anatomical hit zone whenever possible.
-                if katana && overlap[3] < 0.5 {
+                if overlap[3] < 0.5 {
                     overlap = bn::blade_contact(comp.instance.cast(), &ends, Some(&grip), skin);
                 }
                 if overlap[3] < 0.5 {
@@ -1196,19 +1204,26 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                 let npc_id = eid(&npc);
                 // Physical release can clear attempt between two neighbouring
                 // shapes. Keep a single reservation for all probes on one pass.
-                let ongoing = if katana && !turning {
+                let ongoing = if !turning {
                     state.borrow().last_probe.as_ref().and_then(|p| {
                         let p = p.borrow();
                         if p.target != npc_id || p.cancelled { return None; }
                         let entry = p.entry.as_ref()?.clone();
                         // A repeated pose can finish the first contact,
                         // but solved recoil cannot start a second one.
-                        let same = entry.borrow().turn.continuing(motion.turn, now);
+                        let same = if katana {
+                            entry.borrow().turn.continuing(motion.turn, now)
+                        } else {
+                            // Ordinary tracking rearms on deliberate returns.
+                            // A solver correction alone cannot spend this pass
+                            // again, even if the first receipt was released.
+                            !begin_on_contact
+                        };
                         same.then_some(entry)
                     })
                 } else { None };
                 if ongoing.as_ref().is_some_and(|e| e.borrow().claimed) {
-                    why("continuation of the same katana stroke");
+                    why("continuation of the same blade stroke");
                     continue;
                 }
                 let retry = pending && previous.as_ref().is_some_and(|p| p.borrow().target == npc_id)
