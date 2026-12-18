@@ -632,17 +632,38 @@ extern "system" {
 /// The slot of a hooked function object (the engine's), when it is one, and whether its content is still ours.
 fn slot_of(function: *mut BaseFunction) -> Option<(usize, bool)> {
     let chains = CHAINS.read().unwrap_or_else(|p| p.into_inner());
-    let slot = chains.iter().position(|c| c.real == function as usize)?;
-    // SAFETY: a hooked function's object, of the chain's kind.
-    let reg = unsafe { reg_index(function as usize, chains[slot].global) };
-    Some((slot, reg == chains[slot].reg))
+    if let Some(slot) = chains.iter().position(|c| c.real == function as usize) {
+        // SAFETY: a hooked function's object, of the chain's kind.
+        let reg = unsafe { reg_index(function as usize, chains[slot].global) };
+        return Some((slot, reg == chains[slot].reg));
+    }
+    // If an external host (e.g. CET loaded after us) cloned `real` into a trampoline carrying our `reg_index`,
+    // match by `full_name` first (same layout/kind guaranteed) and then verify `reg_index == c.reg`.
+    // SAFETY: `function` is a live BaseFunction passed to ExecuteScripted.
+    let f = unsafe { function.as_ref()? };
+    for (slot, c) in chains.iter().enumerate() {
+        // SAFETY: `c.real` is a live registered RTTI BaseFunction.
+        if unsafe { (*(c.real as *const BaseFunction)).full_name } == f.full_name {
+            let reg = unsafe { reg_index(function as usize, c.global) };
+            if reg == c.reg {
+                return Some((slot, true));
+            }
+        }
+    }
+    None
 }
 fn is_native(function: *mut BaseFunction) -> bool {
     // SAFETY: the engine's function object.
     unsafe { function.as_ref() }.is_some_and(|f| f.flags & function_flags::IS_NATIVE != 0)
 }
-/// The outer hook: a function whose object is ours runs this chain; any other goes to the host (whose own overrides
-/// may sit over ours: it runs its chain and hands the call on to pure_inner), else on.
+thread_local! {
+    /// Re-entrancy guard when chaining an externally-overridden pure script function through `PURE_ORIGINAL`.
+    static EXT_PURE_GUARD: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+/// The outer hook: a function whose object is ours runs this chain; one overridden by the embedded Lua host
+/// (`PURE_HOST != 0`) goes to the host (which calls back into `pure_inner`); one overridden by an external host
+/// (standalone CET with `PURE_HOST == 0`) runs our Rust hooks around `PURE_ORIGINAL(function)` so neither our hooks
+/// nor external CET Observe/Override callbacks are skipped.
 unsafe extern "C" fn pure_detour(function: *mut BaseFunction, stack: *mut c_void, frame: *mut c_void) -> bool {
     let host = PURE_HOST.load(std::sync::atomic::Ordering::Acquire);
     if is_native(function) {

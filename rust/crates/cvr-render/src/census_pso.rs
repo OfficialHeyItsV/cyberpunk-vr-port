@@ -282,6 +282,17 @@ pub unsafe extern "C" fn cvr_census_sight_note(pso: *mut c_void, rva: u32, vrcam
         return 0;
     }
     let Some(ids) = ids_of(pso) else { return 0 };
+    static LOG_LENS: LazyLock<bool> = LazyLock::new(|| std::env::var_os("CVR_LENS_TRACE").is_some());
+    if *LOG_LENS && ids.ps == CyberpunkVR_SightPsHash.load(Relaxed) {
+        static SEEN: Mutex<Vec<(u64, usize, i32)>> = Mutex::new(Vec::new());
+        let path = unsafe { core::ptr::read_volatile(&raw const crate::used_moved_exports::CyberpunkVR_OpticsPath) };
+        let key = (ids.vs,pso as usize,path);
+        let mut seen = lock(&SEEN);
+        if seen.len()<64 && !seen.contains(&key) {
+            seen.push(key);
+            cvr_host::log!("[lens] VS {:016X}, PSO {:016X}, path {}, camera {}\n", ids.vs, pso as usize, path, vrcam);
+        }
+    }
     {
         let mut cands = lock(&SIGHT);
         let i = match cands

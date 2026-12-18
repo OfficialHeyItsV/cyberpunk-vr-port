@@ -186,13 +186,17 @@ pub struct LiveControlsUiState {
     pub xrStickDpadChord: i32,
     /// RLD-10: how easily a flick shuts a revolver's cylinder, percent (revolver_flick::sensitivity), after INP-02's.
     pub xrRevolverFlickSensitivity: i32,
+    pub xrMeleePierce: i32,
+    pub xrMeleePierceDrop: i32,
 }
 const _: () = {
     // r59 merge: 1540 + the FOV keys (96 bytes) = 1636; + HUD-02's three i32 and HUD-01's one = 1652.
     // HUD-05: + one i32 = 1656. INP-02: + one i32 = 1660. RLD-10: + one i32 = 1664.
     // r72 (0.2.6): 0.2.6's hudElements grew by 20 bytes (42 elements), so every member of ours sits 20 bytes later.
     // r102 (0.2.8.5): 0.2.8.5's xrWeaponGripHold (4 bytes, at 1556) comes before ours, so every member of ours sits 4 bytes later.
-    assert!(core::mem::size_of::<LiveControlsUiState>() == 1688);
+    assert!(core::mem::size_of::<LiveControlsUiState>() == 1696);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrMeleePierce) == 1688);
+    assert!(core::mem::offset_of!(LiveControlsUiState, xrMeleePierceDrop) == 1692);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrRevolverFlickSensitivity) == 1684);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrStickDpadChord) == 1680);
     assert!(core::mem::offset_of!(LiveControlsUiState, xrHudPhoneHand) == 1676);

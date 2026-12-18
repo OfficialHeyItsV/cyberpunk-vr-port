@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r157. See [the cumulative r157 release notes](RELEASE-157.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r158. See [the cumulative r157 release notes](RELEASE-157.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r158](RELEASE-158.md) | Backport compatible changes through 0.3.1.5, integrate Blade Protocol, improve scanner controls, protect occupied hands and align native sight marks. |
 | [r157](SCANNER-157.md) | Select by gaze, recover head aim after tracking loss and handle brief scanner report gaps. |
 | [r156](SCANNER-156.md) | Use scanner locks through security cameras, vehicle seats and remote cars. Separate driving from scan inputs. |
 | [r155](SCANNER-155.md) | Keep the scanner, outline and quickhack list on the same target and cycle through overlapping targets. |

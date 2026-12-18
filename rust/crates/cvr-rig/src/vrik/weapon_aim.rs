@@ -209,7 +209,10 @@ pub unsafe extern "C" fn Hooked_WaTargetingUpdate(rcx: usize, rdx: usize, r8: us
                     let smart_at = super::provider::SMART_WEAPON_STAMP_MS.load(Ordering::Relaxed);
                     let now = windows_sys::Win32::System::SystemInformation::GetTickCount64();
                     let scanner_open = super::xinput::cvr_input_scanner_vision() == 1;
-                    if !scanner_open && CyberpunkVR_SmartLockBarrel.load(Ordering::Relaxed) != 0 && smart_at != 0 && now.wrapping_sub(smart_at) < 250 {
+                    let barrel_at = PERK_SCALES.barrel_target_stamp_ms.load(Ordering::Relaxed);
+                    let fresh = |stamp: u64| stamp != 0 && now.wrapping_sub(stamp) < 250;
+                    if !scanner_open && CyberpunkVR_SmartLockBarrel.load(Ordering::Relaxed) != 0
+                        && (fresh(smart_at) || fresh(barrel_at)) {
                         let q = super::provider::muzzle_q();
                         smart_state = 2;
                         if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] > 0.5 {
@@ -1103,16 +1106,34 @@ pub unsafe extern "C" fn Hooked_WaPhysicalRayForward(rcx: usize, rdx: usize, out
             cone_centre = cone.1;
             have_cone = cone_centre[0] * cone_centre[0] + cone_centre[1] * cone_centre[1] + cone_centre[2] * cone_centre[2] > 1e-6;
         }
+        // Deadeye 5° Silent Aim cone (worker-thread safe; LoS pre-verified on main thread).
+        let aim_forward = sample_deadeye_aim(forward, left_gun).unwrap_or(forward);
+        // Optional VR perk spread reduction (Tunnel Vision -20%, Bullet Ballet, Spice of Life): shrink angular
+        // spread around `cone_centre` before mapping onto `aim_forward`.
+        let mut eff_raw = raw;
+        let spread_scale = f32::from_bits(PERK_SCALES.spread_scale.load(Ordering::Relaxed)).clamp(0.25, 1.5);
+        if have_cone && (spread_scale - 1.0).abs() > 0.01 {
+            let dot = (raw[0] * cone_centre[0] + raw[1] * cone_centre[1] + raw[2] * cone_centre[2]).clamp(-1.0, 1.0);
+            if dot > 0.90 && dot < 0.999_999 {
+                let bx = cone_centre[0] + (raw[0] - cone_centre[0]) * spread_scale;
+                let by = cone_centre[1] + (raw[1] - cone_centre[1]) * spread_scale;
+                let bz = cone_centre[2] + (raw[2] - cone_centre[2]) * spread_scale;
+                let bl = sqrt(bx * bx + by * by + bz * bz);
+                if bl > 1e-5 && bl.is_finite() {
+                    eff_raw = [bx / bl, by / bl, bz / bl];
+                }
+            }
+        }
         // ONE ROTATION, CONE AXIS -> BARREL AXIS, APPLIED TO THE PELLET AS IT CAME.
         let spread_delta = if have_cone {
-            let Some(q) = rotation_between(&cone_centre, &forward) else { return result };
+            let Some(q) = rotation_between(&cone_centre, &aim_forward) else { return result };
             count(&CyberpunkVR_DebugPhysicalRayConeRays);
             q
         } else {
-            let Some(q) = rotation_between(&raw, &forward) else { return result };
+            let Some(q) = rotation_between(&eff_raw, &aim_forward) else { return result };
             q
         };
-        let redirected = rotate_vector(&spread_delta, &raw);
+        let redirected = rotate_vector(&spread_delta, &eff_raw);
         let length_sq = redirected[0] * redirected[0] + redirected[1] * redirected[1] + redirected[2] * redirected[2];
         if length_sq < 1e-6 || !length_sq.is_finite() {
             return result;
@@ -1230,5 +1251,141 @@ pub unsafe extern "C" fn cvr_weapon_aim_install() -> bool {
         }
         CyberpunkVR_DebugWaInstalled = ok as i32;
         ok
+    }
+}
+
+// ---- VR Perks lock-free shooting hooks (cache-line separated + seqlock for Deadeye to prevent false sharing & torn reads) ----
+#[repr(align(64))]
+struct DeadeyeShared {
+    seq: core::sync::atomic::AtomicU32, // even = stable, odd = writer updating
+    dir_x: core::sync::atomic::AtomicU32,
+    dir_y: core::sync::atomic::AtomicU32,
+    dir_z: core::sync::atomic::AtomicU32,
+    cos_min: core::sync::atomic::AtomicU32,
+    side: core::sync::atomic::AtomicU8,
+    stamp_ms: core::sync::atomic::AtomicU64,
+    hit_seq: core::sync::atomic::AtomicU32,
+}
+static DEADEYE: DeadeyeShared = DeadeyeShared {
+    seq: core::sync::atomic::AtomicU32::new(0),
+    dir_x: core::sync::atomic::AtomicU32::new(0),
+    dir_y: core::sync::atomic::AtomicU32::new(0),
+    dir_z: core::sync::atomic::AtomicU32::new(0),
+    cos_min: core::sync::atomic::AtomicU32::new(0x3F7F_0638), // cos(5 deg)
+    side: core::sync::atomic::AtomicU8::new(0),
+    stamp_ms: core::sync::atomic::AtomicU64::new(0),
+    hit_seq: core::sync::atomic::AtomicU32::new(0),
+};
+
+#[repr(align(64))]
+struct PerkReadMostly {
+    spread_scale: core::sync::atomic::AtomicU32,
+    smart_cone_bonus_pct: core::sync::atomic::AtomicI32,
+    barrel_target_stamp_ms: core::sync::atomic::AtomicU64,
+}
+static PERK_SCALES: PerkReadMostly = PerkReadMostly {
+    spread_scale: core::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+    smart_cone_bonus_pct: core::sync::atomic::AtomicI32::new(0),
+    barrel_target_stamp_ms: core::sync::atomic::AtomicU64::new(0),
+};
+
+/// Publish a validated Deadeye Silent Aim target unit direction (from main thread, after LoS check).
+pub fn set_deadeye_silent_aim(dir: Option<[f32; 3]>, left_gun: bool, max_deg: f32) {
+    match dir {
+        Some(d) => {
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if n > 1e-4 && n.is_finite() {
+                // SAFETY: GetTickCount64 is a plain Win32 clock call.
+                let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+                let s = DEADEYE.seq.load(Ordering::Relaxed);
+                DEADEYE.seq.store(s.wrapping_add(1), Ordering::Release);
+                DEADEYE.dir_x.store((d[0] / n).to_bits(), Ordering::Relaxed);
+                DEADEYE.dir_y.store((d[1] / n).to_bits(), Ordering::Relaxed);
+                DEADEYE.dir_z.store((d[2] / n).to_bits(), Ordering::Relaxed);
+                DEADEYE.side.store(u8::from(left_gun), Ordering::Relaxed);
+                DEADEYE.cos_min.store(max_deg.to_radians().cos().to_bits(), Ordering::Relaxed);
+                DEADEYE.stamp_ms.store(now, Ordering::Relaxed);
+                DEADEYE.seq.store(s.wrapping_add(2), Ordering::Release);
+            }
+        }
+        None => {
+            if DEADEYE.stamp_ms.load(Ordering::Relaxed) != 0 {
+                DEADEYE.stamp_ms.store(0, Ordering::Release);
+            }
+        }
+    }
+}
+
+/// Monotonic sequence incremented each time a shot is adjusted by Deadeye Silent Aim (drives micro-haptics).
+pub fn deadeye_hit_seq() -> u32 {
+    DEADEYE.hit_seq.load(Ordering::Acquire)
+}
+
+/// Read active Deadeye Silent Aim direction if fresh (< 90 ms), matching side, and within cone of `live_fwd`.
+pub(super) fn sample_deadeye_aim(live_fwd: [f32; 3], left_gun: bool) -> Option<[f32; 3]> {
+    if DEADEYE.stamp_ms.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    // Seqlock read: at most 2 fast retries so worker threads never see a torn vector.
+    for _ in 0..2 {
+        let s1 = DEADEYE.seq.load(Ordering::Acquire);
+        if (s1 & 1) != 0 {
+            continue;
+        }
+        let stamp = DEADEYE.stamp_ms.load(Ordering::Relaxed);
+        if stamp == 0 || DEADEYE.side.load(Ordering::Relaxed) != u8::from(left_gun) {
+            return None;
+        }
+        let d = [
+            f32::from_bits(DEADEYE.dir_x.load(Ordering::Relaxed)),
+            f32::from_bits(DEADEYE.dir_y.load(Ordering::Relaxed)),
+            f32::from_bits(DEADEYE.dir_z.load(Ordering::Relaxed)),
+        ];
+        let cos_min = f32::from_bits(DEADEYE.cos_min.load(Ordering::Relaxed));
+        core::sync::atomic::fence(Ordering::Acquire);
+        if DEADEYE.seq.load(Ordering::Relaxed) != s1 {
+            continue;
+        }
+        // SAFETY: plain Win32 clock query.
+        let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        if now.wrapping_sub(stamp) > 90 {
+            return None;
+        }
+        let dot = d[0] * live_fwd[0] + d[1] * live_fwd[1] + d[2] * live_fwd[2];
+        if dot >= cos_min && dot.is_finite() {
+            DEADEYE.hit_seq.fetch_add(1, Ordering::Release);
+            return Some(d);
+        }
+        return None;
+    }
+    None
+}
+
+/// Set VR perk spread cone multiplier (`1.0` = vanilla, `0.80` = Tunnel Vision / Bullet Ballet / Spice of Life).
+pub fn set_perk_spread_scale(scale: f32) {
+    let bits = scale.clamp(0.25, 1.5).to_bits();
+    if PERK_SCALES.spread_scale.load(Ordering::Relaxed) != bits {
+        PERK_SCALES.spread_scale.store(bits, Ordering::Relaxed);
+    }
+}
+
+/// Set bonus smart-weapon lock cone percentage (Precision Subroutines per Max RAM).
+pub fn set_perk_smart_cone_bonus_pct(bonus_pct: i32) {
+    let v = bonus_pct.clamp(0, 80);
+    if PERK_SCALES.smart_cone_bonus_pct.load(Ordering::Relaxed) != v {
+        PERK_SCALES.smart_cone_bonus_pct.store(v, Ordering::Relaxed);
+    }
+}
+
+pub fn stamp_barrel_targeting(active: bool) {
+    if active {
+        // SAFETY: plain Win32 clock call.
+        let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        let prev = PERK_SCALES.barrel_target_stamp_ms.load(Ordering::Relaxed);
+        if prev == 0 || now.wrapping_sub(prev) >= 100 {
+            PERK_SCALES.barrel_target_stamp_ms.store(now, Ordering::Relaxed);
+        }
+    } else if PERK_SCALES.barrel_target_stamp_ms.load(Ordering::Relaxed) != 0 {
+        PERK_SCALES.barrel_target_stamp_ms.store(0, Ordering::Relaxed);
     }
 }

@@ -452,6 +452,8 @@ unsafe extern "system" fn hooked_present(
         unsafe { cvr_gpu::gpu_diag::cvr_dred_dump_once(swapchain, hr.0) };
     }
     static PRESENT_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
+    // Advance StreamingHeapCache frame epoch strictly once per presented frame (never per ExecuteCommandLists).
+    crate::device_creation::on_frame_present();
     // a failed Present always, the first one, and every 600th only with the verbose diagnostics
     let n = PRESENT_LOG_COUNTER.fetch_add(1, Relaxed).wrapping_add(1);
     if hr.0 != 0 || n == 1 || (cvr_host::log::verbose() && n % 600 == 1) {

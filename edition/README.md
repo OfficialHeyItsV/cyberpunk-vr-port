@@ -1,10 +1,10 @@
 # Cyberpunk VR for game 2.50
 
-**[r157 scanner and eye tracking](SCANNER-157.md)** · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[r158 controls, optics and validation](RELEASE-158.md)** · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
-**[Download the r157 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r157/CyberpunkVR-2.50-r157-MO2.zip)** · [Installation](INSTALL.md) · [All changes since r148](RELEASE-157.md)
+**[Download the r158 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r158/CyberpunkVR-2.50-r158-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-157.md)
 
-**[r157](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r158](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -14,18 +14,18 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 
 1. In MO2 install the original 0.2.8.5 release as `CyberpunkVRPort-0.2.8.5`. Keep the port's `cyberpunkvrport` directory at mod root. With Root Builder, the loader files go under `root/bin/x64`. Keep a backup of your working installation.
 2. Enable 2.50-compatible versions of RED4ext, redscript, Codeware, Cyber Engine Tweaks, ArchiveXL and TweakXL. Check the requirements for any optional integrations you use.
-3. Run the following in PowerShell. Substitute your own paths and use a new output directory.
+3. Download the [upstream 0.3.1.5 ZIP](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.3.1.5) for the packager. Keep the 0.2.8.5 loader installed. Run the following in PowerShell. Substitute your own paths and use a new output directory.
 
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r157"
+py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r158"
 ```
 
-4. Install **CyberpunkVR-2.50-r157-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-2.50-r158-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r157 DLL, input XML, CET and redscript files. The seven unchanged files listed alongside the base DLL in [stock.json](stock.json) come from 0.2.8.5. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r158 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
@@ -64,7 +64,8 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Sushi | Hold the tray on the left. Point the right hand at an uneaten piece and press right trigger. Eat all six in any order. |
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. The first accepted bite or sip spends one inventory unit and applies the normal game effects. Later portions only change that physical object. |
 | Set down or resume | Squeeze and release grip on a carried item, or use another trigger cycle for a detached lid or portion. Press grip near the resting object to recover it in either free hand. The item retains its opening and remaining portions even when inventory reaches zero. A second copy starts full. It stays available nearby without a timer. Leaving the area by more than 40 m, losing an unused inventory unit or unloading the world can retire it. |
-| Neck healing slot | Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth. For an injector, seat the tip against the body or arm, squeeze trigger once, then pull back to remove it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
+| Mantis Blades | Hold the trigger on the corresponding controller and flick the wrist to extend or retract the blade. |
+| Neck healing slot | Use a free hand. A weapon, magazine, held object or add-on hand claim blocks the draw on that side. Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth. For an injector, seat the tip against the body or arm, squeeze trigger once, then pull back to remove it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
 | Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press trigger. Successful use plays the game’s inhaler sound and health monitor effect. Each medication retains its own effect and leaves healing charges alone. Squeeze and release grip to drop the spent device. |
 | Health Booster | The case rests on the left palm. Take and discard the cover with two right trigger cycles. Press right trigger at the syringe and release to hold it. You can set down the case. Clear the tip, then touch the body or an arm to inject. Squeeze and release grip to drop the syringe. |
 | Capacity Booster, RAM Jolt, Stamina Booster | Take the lid with right trigger and repeat to discard it. Press right trigger again near the pills to take the handful. |

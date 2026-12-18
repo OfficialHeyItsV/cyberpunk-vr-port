@@ -73,7 +73,12 @@ mod smoke_toss{
 }
 mod reach{pub fn choice_hub_up()->bool{false}}
 mod holster{pub fn near_other_holster(_:usize,_:Option<usize>)->bool{false}pub fn grip_consumed(_:usize)->bool{false}}
-mod smoke{pub fn haptic(_:i32,_:usize){}}
+mod reload{pub fn mag_held_by(_:usize)->bool{false}}
+mod hand_collision{pub fn holding(_:usize)->bool{false}}
+mod blade_protocol{pub mod traversal{pub fn climbing(_:usize)->bool{false}}}
+mod vr_healing{pub fn holding_hand(_:usize)->bool{false}}
+mod vr_perks{pub fn finisher_action_active()->bool{false}}
+mod smoke{pub fn hand_owns_grip(_:&super::Handle,_:bool)->bool{false} pub fn haptic(_:i32,_:usize){}}
 mod cvr_rig{pub mod vrik{
  pub mod arm {
     /*injector_pins*/
@@ -96,7 +101,8 @@ mod cvr_rig{pub mod vrik{
         injector_pin(1,None);
     }
  }
- pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod hand_claim{pub fn claim(_:i32,_:bool){}}}}
+ pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod reach{pub fn hand_holds(_:i32)->bool{false}}
+ pub mod hand_claim{pub fn claimed(side:usize)->bool{crate::CLAIMED.get()==Some(side)} pub fn claim(_:i32,_:bool){}}}}
 macro_rules! vlog {($($t:tt)*)=>{{}}}
 mod cvr_host{pub(crate) use vlog;pub(crate) use vlog as log;}
 #[derive(Default)]struct Prop{id:u64,entity:Handle,mask:u64,scale:[f32;3],dirty:bool,shown:bool,mesh:&'static str,look:&'static str}
@@ -127,6 +133,7 @@ fn item(_: &[u64;2])->A<'_>{A::Id}
 thread_local!{
  static WORLD_ID:Cell<Option<[u64;2]>>=Cell::new(None);
  static WORLD_KIND:Cell<i32>=Cell::new(0);
+ static CLAIMED:Cell<Option<usize>>=Cell::new(None);
  static BUSY_HAND:Cell<Option<usize>>=Cell::new(None);
  static FIRST_HAND:Cell<usize>=Cell::new(1);
  static STOWS:Cell<usize>=Cell::new(0);
@@ -161,10 +168,10 @@ fn script_num(n:&str,a:&[A])->Option<f64>{
 mod test_world{
  use super::*;
  #[derive(Default)]
- struct State{loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,world_poll:f64,stowing_for:Option<[u64;2]>,next_heal:f64,dropped:Vec<Dropped>,opened:std::collections::HashMap<u64,bool>}
+ struct State{grasp:[Option<()>;2],loose:Vec<Offhand>,grip:[bool;2],tap:Option<KegTap>,second:Option<Offhand>,lid_bodies:std::collections::HashMap<(&'static str,u64),&'static smoke_toss::Body>,input:Interaction,held:[Option<Held>;2],clock:f64,world_poll:f64,stowing_for:Option<[u64;2]>,next_heal:f64,dropped:Vec<Dropped>,opened:std::collections::HashMap<u64,bool>}
  fn grasp_off(_:&mut State,_:usize){}
  fn body_of(_:&mut State,_:&Held)->&'static (){&()}
- fn hand_free(s:&State,_:&Handle,k:usize)->bool{s.held[k].is_none() && BUSY_HAND.get()!=Some(k)}
+ fn slot_busy_for(_:&Handle,k:usize,_:bool)->bool{BUSY_HAND.get()==Some(k)}
  fn say(_:&mut State,_:&str){}
 
  fn turn_to_mouth(_:&mut Held,_:&Handle,_:usize)->Option<f64>{None}
@@ -194,6 +201,37 @@ mod test_world{
  fn syringe_grip(_:usize,_:bool){}
  fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
  /*staged*/
+ #[test]
+ fn medical_draw_respects_an_occupied_palm_and_the_other_hand_stays_free() {
+     for hand in 0..2 {
+         for equip in [1,2] {
+             let mut s=State::default();
+             HAND.set(ZERO);
+             EQUIP.set(equip);
+             let mut grips=[GripAction::Idle;2];
+             grips[hand]=GripAction::Press;
+             BUSY_HAND.set(Some(hand));
+             neck_frame(&mut s,&(),grips,[false;2]);
+             assert!(s.held.iter().all(Option::is_none));
+             assert!(available(&s,&(),1-hand,true));
+             BUSY_HAND.set(None);
+             CLAIMED.set(Some(hand));
+             s.grasp[hand]=Some(());
+             neck_frame(&mut s,&(),grips,[false;2]);
+             assert!(s.held.iter().all(Option::is_none));
+             assert!(available(&s,&(),1-hand,true));
+             CLAIMED.set(None);
+             s.grasp[hand]=None;
+             neck_frame(&mut s,&(),grips,[false;2]);
+             assert_eq!(s.held[hand].as_ref().unwrap().kind,HEAL);
+             assert!(!available(&s,&(),hand,true));
+             grips[1-hand]=GripAction::Press;
+             neck_frame(&mut s,&(),grips,[false;2]);
+             assert!(s.held[1-hand].is_none());
+         }
+     }
+ }
+
  fn pickup(s:&mut State,pl:&Handle,side:usize,hand:V3)->bool{
      pickup_target(s,[hand;3],0.090).is_some_and(|(k,_)|recover(s,pl,side,k))
  }

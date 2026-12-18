@@ -5,7 +5,25 @@ mod melee_slow {
         Some(0.03)
     }
 }
+// Use default perk settings and no active finisher for these controller traces.
+mod vr_perks {
+    pub fn melee_cooldown_mult() -> f64 { 1.0 }
+    pub fn any_velocity_strong_enabled() -> bool { false }
+    pub fn finisher_action_active() -> bool { false }
+    pub fn velocity_strong_attack(_: f64, _: bool, _: bool) -> bool { unreachable!() }
+}
+mod lobby_rtti {
+    pub enum A { Name(u64) }
+    pub struct Val;
+    impl Val {
+        pub fn of(_: &()) -> Val { Val }
+        pub fn bool(self) -> bool { unreachable!() }
+    }
+    pub fn call(_: &super::blade::Handle, _: &str, _: &[A]) -> Option<()> { unreachable!() }
+}
 mod melee {
+    pub fn melee_trace_on() -> bool { false }
+    pub const MELEE_PUSHBACK_SPEED: f64 = 7.0;
     use super::blade::{self, swipe::Motion, Handle, V4};
     pub fn whoosh(_: &Handle, _: bool, _: bool) {}
     pub fn post_leap_strong(_: &Handle) -> bool {
@@ -55,6 +73,8 @@ mod melee_collide {
     pub fn note_motion(_: &super::blade::Handle, _: [f32; 4], _: f64, _: [f64; 3]) {}
 }
 mod tracking {
+    struct CName(u64);
+    impl CName { fn hashed(_: &str) -> Self { unreachable!() } }
     use super::blade::{Handle, V4};
     use std::cell::Cell;
     type V3 = [f64; 3];

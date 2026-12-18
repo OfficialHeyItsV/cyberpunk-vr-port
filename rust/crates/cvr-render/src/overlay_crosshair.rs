@@ -254,6 +254,11 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     let on_sight = unsafe {
         cvr_camera::sight_line::on_sight(get(core::ptr::addr_of!(CyberpunkVR_SightLineTick)), windows_sys::Win32::System::SystemInformation::GetTickCount64())
     };
+    // Invalidate both eyes before returning. The glass draws the actual
+    // attachment's collimated reticle, even when the user disabled the laser.
+    if cvr_camera::sight_line::uses_native_reticle(on_sight, launcher) {
+        return;
+    }
     let mut bf = BarrelFrame::default();
     // SAFETY: a plain read into a local.
     if !unsafe { cvr_camera_barrel_frame_read(&mut bf) } {

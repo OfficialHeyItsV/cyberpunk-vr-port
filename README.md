@@ -1,10 +1,10 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**[Download the r157 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r157/CyberpunkVR-2.50-r157-MO2.zip)** · [Installation](edition/INSTALL.md) · [Changes since r148](edition/RELEASE-157.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
+**[Download the r158 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r158/CyberpunkVR-2.50-r158-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-158.md) · [Earlier changes](edition/RELEASE-157.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-**r157** includes physical loot catches, shoulder stowing, trigger-operated healing injectors, improved melee contact, hammer reach and scanner controls for eye tracking, security cameras and vehicles.
+**r158** adds smaller native sight marks, Blade Protocol, free-hand healing and scanner controls to the 2.50 build. Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r158/Clear-Screens-VR-Sights-Compatibility-r158.zip).
 
-Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r157) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
+Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r158) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
 
 **r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.
 

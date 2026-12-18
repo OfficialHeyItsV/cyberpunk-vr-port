@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from world_items import make_world
@@ -63,6 +64,45 @@ def write_zip(folder, target):
     print(sha(target), target.name, flush=True)
 
 
+def add_r158(core, tmp, tool, game, upstream, neural):
+    """Select data only. The 2.50 loader and executable-specific code stay in place."""
+    base = "cyberpunkvrport/"
+    vr = base + "archive/cyberpunkvrport.archive"
+    xml = base + "config/input/CyberpunkVRPort_ScannerHud.xml"
+    helper = base + "nvngx.dll_dlssnr.dll"
+    nr = "bin/x64/nvngx_dlssnr.dll"
+    expected = {
+        xml: "5A3C501A59B27551D905EE28C18E0136D0D4393B4F359880127A856167F1F21A",
+        helper: "C53EBDD880FFEDE4C79383203EA226D214BD141FD322DC000BABD766A0CECE85",
+        nr: "CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED",
+    }
+    # Use named entries only. The optics builder independently verifies the source archive.
+    original = tmp / "original" / "cyberpunkvrport.archive"
+    with zipfile.ZipFile(upstream) as src:
+        for key in [vr, xml, helper] + ([nr] if neural else []):
+            dest = original if key == vr else core / key
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            with src.open(key) as data, dest.open("xb") as target:
+                shutil.copyfileobj(data, target)
+            if key in expected:
+                require(dest, expected[key])
+    work = tmp / "optics"
+    subprocess.run([sys.executable, "-B", ROOT.parent / "tools/optics_tests/build_compact_sights.py",
+                    tool, original, game / "archive/pc/content/basegame_4_gamedata.archive", work], check=True)
+    (core / vr).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(work / "out/cyberpunkvrport.archive", core / vr)
+    # Keep the Blender source out of the packed depot.
+    mesh = Path("betapatch/vr_blade/hybrid.mesh")
+    name = "betapatch_blade_protocol"
+    dest = tmp / name / mesh
+    dest.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "models" / name / mesh, dest)
+    wk(tool, "pack", tmp / name, "-o", (core / CELLAR).parent)
+    if not ((core / CELLAR).parent / (name + ".archive")).is_file():
+        raise SystemExit("Missing Blade Protocol mesh archive")
+    shutil.copyfile(ROOT.parent / "LICENSE", core / base / "LICENSE-port.txt")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--game", required=True, type=Path)
@@ -71,6 +111,8 @@ def main():
     p.add_argument("--mods", type=Path, help="Read-only MO2 mods directory")
     p.add_argument("--addon", action="append", default=[], help="Optional patch name from addons.json, or all")
     p.add_argument("--dll", type=Path, help="Use a locally built DLL in place of the included build")
+    p.add_argument("--upstream", required=True, type=Path, help="Unmodified VR Port 0.3.1.5 release ZIP")
+    p.add_argument("--with-neural", action="store_true", help="Include the optional NVIDIA runtime for local use")
     args = p.parse_args()
     game = args.game.resolve()
     tool = args.wk.resolve(strict=True)
@@ -117,7 +159,8 @@ def main():
         make_world(tool, game, tmp, core, wk, require)
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)
-        name = "CyberpunkVR-2.50-r157-MO2.zip"
+        add_r158(core, tmp, tool, game, args.upstream, args.with_neural)
+        name = "CyberpunkVR-2.50-r158-MO2.zip"
         write_zip(core, out / name)
         for name in chosen:
             folder = tmp / name

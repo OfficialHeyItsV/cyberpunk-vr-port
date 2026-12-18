@@ -1736,6 +1736,7 @@ pub(super) fn frame(s: &mut State, weapon: &Handle, slot_comp: &Handle, holder: 
         if s.frame.hatch.hc.is_some() {
             super::reload_parts::hatch_home(s); // ...nor its cover on the way shut over a magazine that is home
         }
+        set_trg(s, 0);
         s.frame.slide.preview_hand = None;
         cvr_rig::vrik::physhands::body::set_slide_preview(0, false);
         cvr_rig::vrik::physhands::body::set_slide_preview(1, false);
@@ -1963,7 +1964,7 @@ pub(super) fn has_pistol_slide_stop_anim(cfg: &J, sc: &J) -> bool {
         && (sc.g("grips").present() || sc.s("pressPose").is_some())
 }
 /// Physically unlocks a locked-back slide/bolt and slams it home with its release sound.
-fn execute_slide_release(s: &mut State, c: &Ctx) {
+pub(super) fn execute_slide_release(s: &mut State, c: &Ctx) {
     if s.frame.slide.locked && !(s.frame.slide.grabbed || s.frame.slide.releasing) {
         let lock_dist = match (c.sc.v3("restLocal"), c.sc.v3("lockLocal")) {
             (Some(rl), Some(lk)) => len3([rl[0] - lk[0], rl[1] - lk[1], rl[2] - lk[2]]),

@@ -531,7 +531,8 @@ unsafe extern "C" fn detour_view_scale(view: usize, a: f32, b: f32) -> f32 {
     // SAFETY: trampoline initialized before the detour was armed.
     let orig = unsafe { core::mem::transmute::<*mut core::ffi::c_void, ViewScaleFn>(ORIGINAL_VIEW_SCALE) };
     let getter = VIEW_SETTINGS_FN.load(Ordering::Acquire);
-    if view != 0 && getter != 0 {
+    if view == 0 || getter == 0 { return 0.0; }
+    {
         let mut record = Handle::null();
         // SAFETY: the game's getter (bytes checked in ensure_map_hooks) on the object the game is about to call it
         // on itself; it writes a counted handle, which `record` lets go of when it drops.
@@ -542,7 +543,7 @@ unsafe extern "C" fn detour_view_scale(view: usize, a: f32, b: f32) -> f32 {
             // SAFETY: the same object; `record` holds nothing.
             unsafe { lend_view_record(view, &mut record) };
         }
-        if record.is_null() {
+        if !scale_ready(view, getter, !record.is_null()) {
             if VIEW_NO_RECORD.fetch_add(1, Ordering::AcqRel) == 0 {
                 let flag = cvr_engine::code::read::<u8>(view + VIEW_MODE);
                 let id = cvr_engine::code::read::<u64>(view + VIEW_SETTINGS_ID);
@@ -740,13 +741,26 @@ struct SharedMap {
     saved_cursor: Option<[f32; 2]>,
     time_paused: bool,
     hints_hidden: bool,
+    fast_travel: bool,
 }
 // SAFETY: engine reference-counted handles accessed strictly under the mutex.
 unsafe impl Send for SharedMap {}
 
+struct HeldScenario(Handle);
+// SAFETY: game-thread-only scenario handle kept under mutex until the next VR menu tick.
+unsafe impl Send for HeldScenario {}
+
 static MAP_SHARED: Mutex<Option<SharedMap>> = Mutex::new(None);
 static EMBED_WANTED: AtomicBool = AtomicBool::new(false);
 static EMBED_CTRL_PTR: AtomicUsize = AtomicUsize::new(0);
+static CLOSING_CTRL_PTR: AtomicUsize = AtomicUsize::new(0);
+static FAST_TRAVEL_PENDING: AtomicBool = AtomicBool::new(false);
+static FAST_TRAVEL_SESSION: AtomicBool = AtomicBool::new(false);
+static FAST_TRAVEL_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
+static FAST_TRAVEL_CLEAR_NOW: AtomicBool = AtomicBool::new(false);
+static FAST_TRAVEL_HIDDEN: AtomicBool = AtomicBool::new(false);
+static FAST_TRAVEL_CLEAR_AT: Mutex<Option<f64>> = Mutex::new(None);
+static FAST_TRAVEL_SCENARIO: Mutex<Option<HeldScenario>> = Mutex::new(None);
 
 fn shared_lock() -> std::sync::MutexGuard<'static, Option<SharedMap>> {
     MAP_SHARED.lock().unwrap_or_else(|p| p.into_inner())
@@ -756,10 +770,119 @@ fn embedded_ctrl() -> Handle {
     shared_lock().as_ref().map_or_else(Handle::null, |s| s.ctrl.clone())
 }
 
+/// True while the embedded VR Map is hosting a Fast Travel dataterm visit.
+pub(super) fn fast_travel_active() -> bool {
+    FAST_TRAVEL_SESSION.load(Ordering::Acquire)
+}
+
+/// Queue `FastTravelMenuToggledEvent` on `FastTravelSystem` to toggle `IsFastTravelEnabledOnMap()`.
+fn set_fast_travel_on_map(enabled: bool) {
+    let container = super::game_system("GetScriptableSystemsContainer");
+    if container.is_null() {
+        return;
+    }
+    let fts = o(&container, "Get", &[A::Name(cname("FastTravelSystem"))]);
+    if fts.is_null() {
+        return;
+    }
+    let evt = ink::new("FastTravelMenuToggledEvent");
+    if evt.is_null() {
+        return;
+    }
+    hset(&evt, "isEnabled", if enabled { 1.0 } else { 0.0 });
+    rt::call(&fts, "QueueRequest", &[A::H(&evt)]);
+}
+
+/// Intercept a Fast Travel dataterm request (`UISystem.RequestFastTravelMenu`, `OnOpenFastTravel`,
+/// or `MenuScenario_FastTravel`) before the flatscreen menu opens.
+pub(super) fn begin_fast_travel_request(what: &str) -> bool {
+    if !super::menu_vendor::interface_enabled() {
+        return false;
+    }
+    FAST_TRAVEL_PENDING.store(true, Ordering::SeqCst);
+    cvr_host::log!("[VRMap] fast travel request ({what}) -> embedded VR Map\n");
+    true
+}
+
+/// Fallback intercept when `MenuScenario_FastTravel.OnEnterScenario` runs directly.
+pub(super) fn begin_fast_travel_scenario(scenario: Handle) -> bool {
+    if !super::menu_vendor::interface_enabled() {
+        return false;
+    }
+    *FAST_TRAVEL_SCENARIO.lock().unwrap_or_else(|p| p.into_inner()) = Some(HeldScenario(scenario));
+    hide_ahead();
+    FAST_TRAVEL_PENDING.store(true, Ordering::SeqCst);
+    cvr_host::log!("[VRMap] fast travel scenario intercepted -> embedded VR Map\n");
+    true
+}
+
+/// Hide the game's flatscreen menu window ahead of a fallback `MenuScenario_FastTravel` takeover.
+pub(super) fn hide_ahead() {
+    if !FAST_TRAVEL_HIDDEN.swap(true, Ordering::SeqCst) {
+        super::menu_vendor::hide_game_menus();
+    }
+}
+
+fn watch_hidden() {
+    if !FAST_TRAVEL_HIDDEN.load(Ordering::SeqCst) {
+        return;
+    }
+    let busy = FAST_TRAVEL_PENDING.load(Ordering::SeqCst)
+        || FAST_TRAVEL_SESSION.load(Ordering::Acquire)
+        || FAST_TRAVEL_SCENARIO.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    if !busy && FAST_TRAVEL_HIDDEN.swap(false, Ordering::SeqCst) {
+        super::menu_vendor::show_game_menus();
+    }
+}
+
+/// Per-frame VR menu poll for Fast Travel dataterm requests and deferred FastTravelSystem cleanup.
+/// Returns `true` when the VR menu should open directly into embedded VR Map Fast Travel mode.
+pub(super) fn poll_fast_travel(m: &Menu) -> bool {
+    watch_hidden();
+    let clear_now = FAST_TRAVEL_CLEAR_NOW.swap(false, Ordering::AcqRel);
+    let clear_due = !clear_now
+        && FAST_TRAVEL_CLEAR_PENDING.load(Ordering::Acquire)
+        && FAST_TRAVEL_CLEAR_AT.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| m.time >= t);
+    if (clear_now || clear_due) && FAST_TRAVEL_CLEAR_PENDING.swap(false, Ordering::AcqRel) {
+        *FAST_TRAVEL_CLEAR_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        set_fast_travel_on_map(false);
+        cvr_host::log!(
+            "[VRMap] fast travel mode cleared ({})\n",
+            if clear_now { "after map uninitialize" } else { "fallback timer" }
+        );
+    }
+    if let Some(HeldScenario(scenario)) = FAST_TRAVEL_SCENARIO.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let ctrl = m.shared.menu_controller.clone();
+        let sent = super::menu_data::menu_event(&ctrl, "OnBack");
+        let called = !sent && rt::call(&scenario, "GotoIdleState", &[]).is_some();
+        cvr_host::log!("[VRMap] fast travel scenario closed (event {sent}, idle {called})\n");
+        return false;
+    }
+    FAST_TRAVEL_PENDING.swap(false, Ordering::SeqCst)
+}
+
+/// Arm Fast Travel mode right before opening the VR menu onto `"map"`.
+pub(super) fn arm_fast_travel_session() {
+    FAST_TRAVEL_CLEAR_PENDING.store(false, Ordering::Release);
+    FAST_TRAVEL_CLEAR_NOW.store(false, Ordering::Release);
+    *FAST_TRAVEL_CLEAR_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    FAST_TRAVEL_SESSION.store(true, Ordering::Release);
+}
+
+/// Clear Fast Travel session if opening the VR menu failed or switched away before `enter()`.
+pub(super) fn finish_fast_travel() {
+    if FAST_TRAVEL_SESSION.swap(false, Ordering::AcqRel) && !FAST_TRAVEL_CLEAR_PENDING.load(Ordering::Acquire) {
+        set_fast_travel_on_map(false);
+    }
+}
+
 /// True when `ctrl` is our embedded VR menu WorldMapMenuGameController (suppresses flat-quad mode).
 pub(crate) fn is_embedded(ctrl: &Handle) -> bool {
-    let p = EMBED_CTRL_PTR.load(Ordering::Acquire);
-    p != 0 && ctrl.instance as usize == p
+    let ptr = ctrl.instance as usize;
+    if ptr == 0 {
+        return false;
+    }
+    EMBED_CTRL_PTR.load(Ordering::Acquire) == ptr || CLOSING_CTRL_PTR.load(Ordering::Acquire) == ptr
 }
 
 /// Called from `WorldMapMenuGameController::OnInitialize` hook. Claims the controller if we spawned `vr_world_map.ent`.
@@ -772,6 +895,7 @@ pub(crate) fn claim_on_init(ctrl: &Handle) -> bool {
         return false;
     }
     EMBED_CTRL_PTR.store(ctrl.instance as usize, Ordering::Release);
+    let ft = FAST_TRAVEL_SESSION.load(Ordering::Acquire);
     let mut g = shared_lock();
     let st = g.get_or_insert_with(|| SharedMap {
         ctrl: Handle::null(),
@@ -779,25 +903,41 @@ pub(crate) fn claim_on_init(ctrl: &Handle) -> bool {
         saved_cursor: None,
         time_paused: false,
         hints_hidden: false,
+        fast_travel: ft,
     });
     st.ctrl = ctrl.clone();
     st.entity_attached = false;
     st.hints_hidden = false;
-    cvr_host::vlog!("[VRMap] claimed embedded WorldMapMenuGameController {:016X}\n", ctrl.instance as usize);
+    st.fast_travel = ft;
+    cvr_host::log!("[VRMap] claimed embedded WorldMapMenuGameController {:016X} (fast_travel={ft})\n", ctrl.instance as usize);
     true
 }
 
-/// Called from `WorldMapMenuGameController::OnUninitialize` hook.
+/// Called from `WorldMapMenuGameController::OnUninitialize` hook (runs after `SaveFilters()` check).
 pub(crate) fn release_on_uninit(ctrl: &Handle) -> bool {
-    if !is_embedded(ctrl) {
+    let ptr = ctrl.instance as usize;
+    let was_live = ptr != 0 && EMBED_CTRL_PTR.load(Ordering::Acquire) == ptr;
+    let was_closing = ptr != 0 && CLOSING_CTRL_PTR.load(Ordering::Acquire) == ptr;
+    if !was_live && !was_closing {
         return false;
     }
-    EMBED_CTRL_PTR.store(0, Ordering::Release);
-    if let Some(st) = shared_lock().as_mut() {
-        st.ctrl = Handle::null();
-        st.entity_attached = false;
+    if was_live {
+        EMBED_CTRL_PTR.store(0, Ordering::Release);
+        if let Some(st) = shared_lock().as_mut() {
+            st.ctrl = Handle::null();
+            st.entity_attached = false;
+        }
     }
-    cvr_host::vlog!("[VRMap] released embedded WorldMapMenuGameController\n");
+    if was_closing {
+        CLOSING_CTRL_PTR.store(0, Ordering::Release);
+    }
+    if EMBED_CTRL_PTR.load(Ordering::Acquire) == 0 {
+        cvr_render::frame_graph::set_vr_map_rtt_clamp(false);
+    }
+    if FAST_TRAVEL_CLEAR_PENDING.load(Ordering::Acquire) {
+        FAST_TRAVEL_CLEAR_NOW.store(true, Ordering::Release);
+    }
+    cvr_host::log!("[VRMap] released embedded WorldMapMenuGameController\n");
     true
 }
 
@@ -809,7 +949,7 @@ pub(crate) fn on_entity_attached(ctrl: &Handle) {
     if let Some(st) = shared_lock().as_mut() {
         st.entity_attached = true;
     }
-    cvr_host::vlog!("[VRMap] embedded 3D world map entity attached and live\n");
+    cvr_host::log!("[VRMap] embedded 3D world map entity attached and live\n");
 }
 
 // ---- Time dilation & invulnerability pause while map is open
@@ -831,7 +971,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = true;
         }
-        cvr_host::vlog!("[VRMap] time paused (TimeDilation=0.0 + Invulnerable)\n");
+        cvr_host::log!("[VRMap] time paused (TimeDilation=0.0 + Invulnerable)\n");
     } else {
         if !ts.is_null() {
             rt::call(&ts, "UnsetTimeDilation", &[A::Name(cname("VRMap"))]);
@@ -846,7 +986,7 @@ fn pause_time(on: bool) {
         if let Some(st) = shared_lock().as_mut() {
             st.time_paused = false;
         }
-        cvr_host::vlog!("[VRMap] time resumed (TimeDilation unset)\n");
+        cvr_host::log!("[VRMap] time resumed (TimeDilation unset)\n");
     }
 }
 
@@ -1001,6 +1141,54 @@ fn track_or_waypoint(ctrl: &Handle, click_xy: Option<(f64, f64)>) {
     }
 }
 
+fn apply_quick_filter_dynamic(ctrl: &Handle) {
+    if ctrl.is_null() {
+        return;
+    }
+    let fl = so("TweakDBInterface", "GetWorldMapFiltersListRecord", &[p64(&tdb("WorldMap.WorldMapQuickFiltersList"))]);
+    let no_filter = ev("gamedataWorldMapFilter", "NoFilter");
+    let mut chosen_idx = 0i32;
+    let mut chosen_group = Handle::null();
+    if !fl.is_null() {
+        let count = n(&fl, "GetListCount", &[]) as i32;
+        for i in 0..count {
+            let fg = o(&fl, "GetListItem", &[A::N(f64::from(i))]);
+            if fg.is_null() {
+                continue;
+            }
+            if chosen_group.is_null() {
+                chosen_idx = i;
+                chosen_group = fg.clone();
+            }
+            let ft = o(&fg, "FilterType", &[]);
+            if !ft.is_null() && (n(&ft, "Type", &[]) - no_filter).abs() < 0.5 {
+                chosen_idx = i;
+                chosen_group = fg;
+                break;
+            }
+        }
+    }
+    hset(ctrl, "m_currentQuickFilterIndex", f64::from(chosen_idx));
+    hset(ctrl, "m_currentCustomFilterIndex", -1.0);
+    rt::call(ctrl, "SetQuickFilterIndicator", &[A::N(f64::from(chosen_idx))]);
+    if !chosen_group.is_null() {
+        rt::call(ctrl, "SetQuickFilterFromRecord", &[A::H(&chosen_group)]);
+    } else {
+        rt::call(ctrl, "SetQuickFilter", &[A::N(no_filter)]);
+    }
+    rt::call(ctrl, "UpdateFastTravelVisiblity", &[A::B(false)]);
+    cvr_host::log!("[VRMap] default quick filter set to Dynamic (idx={chosen_idx})\n");
+}
+
+fn apply_quick_filter_fast_travel(ctrl: &Handle) {
+    if ctrl.is_null() {
+        return;
+    }
+    rt::call(ctrl, "UpdateFastTravelVisiblity", &[A::B(true)]);
+    rt::call(ctrl, "SetQuickFilter", &[A::N(ev("gamedataWorldMapFilter", "FastTravel"))]);
+    cvr_host::log!("[VRMap] fast travel mode active: quick filter set to FastTravel\n");
+}
+
 fn try_fast_travel(m: &mut Menu, ctrl: &Handle) -> bool {
     if ctrl.is_null() {
         return false;
@@ -1037,13 +1225,19 @@ fn try_fast_travel(m: &mut Menu, ctrl: &Handle) -> bool {
     super::menu_main::set_handle_prop(&req, "pointData", &point_data);
     super::menu_main::set_handle_prop(&req, "player", &pl);
     rt::call(&fts, "QueueRequest", &[A::H(&req)]);
+    let load_evt = ink::new("inkSetNextLoadingScreenEvent");
+    if !load_evt.is_null() {
+        rt::call(&load_evt, "SetNextLoadingScreenType", &[A::N(ev("inkLoadingScreenType", "FastTravel"))]);
+        rt::call(ctrl, "QueueBroadcastEvent", &[A::H(&load_evt)]);
+    }
     super::menu_main::close(m);
     true
 }
 
 /// Hide flat bottom keyboard hints inside WorldMapRoot (replaced by our VR bottom bar + HUD hints),
-/// refresh native inline prompt icons (e.g. Quick Filter arrows) to VR controller glyphs, and sync clock.
-fn polish_embedded_widgets(ctrl: &Handle, map_root: &Handle) {
+/// refresh native inline prompt icons (e.g. Quick Filter arrows) to VR controller glyphs, apply the
+/// initial quick filter (Dynamic on normal open, FastTravel from dataterms), and sync clock.
+fn polish_embedded_widgets(ctrl: &Handle, map_root: &Handle, fast_travel: bool) {
     if !map_root.is_null() {
         let hints = o(map_root, "GetWidgetByPathName", &[A::Name(cname("InputHintsContainer"))]);
         if !hints.is_null() {
@@ -1052,6 +1246,11 @@ fn polish_embedded_widgets(ctrl: &Handle, map_root: &Handle) {
     }
     cvr_rig::vrik::input_prompts::refresh_prompt_icons_vr();
     if !ctrl.is_null() {
+        if fast_travel {
+            apply_quick_filter_fast_travel(ctrl);
+        } else {
+            apply_quick_filter_dynamic(ctrl);
+        }
         let ts = super::game_system("GetTimeSystem");
         if !ts.is_null() {
             if let Some(gt) = rt::call(&ts, "GetGameTime", &[]) {
@@ -1155,6 +1354,10 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
         return;
     }
     ensure_map_hooks();
+    let ft = FAST_TRAVEL_SESSION.load(Ordering::Acquire);
+    // Sync FastTravelSystem before spawning vr_world_map.ent so OnEntityAttached sees the exact mode
+    // (Dynamic on normal VR Map open even if an earlier dataterm left fast travel enabled on map).
+    set_fast_travel_on_map(ft);
     m.map.active = true;
     m.map.prev_btns = current_btn_mask();
     EMBED_WANTED.store(true, Ordering::Release);
@@ -1164,11 +1367,6 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
     }
     MAP_CAM_DATA[14].store(0, Ordering::Release);
     MAP_CAM_LOGGED.store(false, Ordering::Release);
-    // MAP-02: the guard's line once per opening
-    VIEW_NO_RECORD.store(0, Ordering::Release);
-    // MAP-03: each site's line once per opening
-    VIEW_RECORD_LENT.store(0, Ordering::Release);
-    *MAP_OPENED_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
     cvr_render::frame_graph::set_vr_map_rtt_clamp(true);
     let prev_cursor = read_ink_cursor();
     {
@@ -1179,6 +1377,7 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
             saved_cursor: prev_cursor,
             time_paused: false,
             hints_hidden: false,
+            fast_travel: ft,
         });
     }
     pause_time(true);
@@ -1186,7 +1385,7 @@ pub(super) fn enter(m: &mut Menu, c: V3, r: V3, u: V3) {
     let n_dir = cross(r, u);
     let (p, q) = pose(add(c, mul(n_dir, -BACK_DEPTH)), r, u);
     m.map.surf = spawn(m, MAP_ENT, p, q);
-    cvr_host::vlog!("[VRMap] spawned embedded {MAP_ENT} id={:?}\n", m.map.surf.id);
+    cvr_host::log!("[VRMap] spawned embedded {MAP_ENT} id={:?} (fast_travel={ft})\n", m.map.surf.id);
 }
 
 /// Leave embedded VR Map mode: despawn `vr_world_map.ent`, restore time, release sticks/grips, restore Ink cursor.
@@ -1195,13 +1394,31 @@ pub(super) fn leave(m: &mut Menu) {
     if !was_active {
         return;
     }
+    let was_ft = FAST_TRAVEL_SESSION.swap(false, Ordering::AcqRel);
+    if was_ft {
+        // Because vr_world_map.ent is an entEntity (not GameObject), WorldMapMenuGameController::OnUninitialize
+        // sees IsFastTravelEnabled()==false and runs SaveFilters() reading *(ctrl + 1032). Restore NoFilter (11)
+        // right before despawn so UserSettings.QuickMapFilter is never polluted with FastTravel (8).
+        let ctrl_ptr = EMBED_CTRL_PTR.load(Ordering::Acquire);
+        if ctrl_ptr != 0 && cvr_engine::game_build::supported() {
+            // SAFETY: verified WorldMapMenuGameController::m_quickFilter u32 at +0x408 (sub_142D5C584 on 2.5).
+            unsafe { *(ctrl_ptr.wrapping_add(1032) as *mut u32) = 11 };
+        }
+        FAST_TRAVEL_CLEAR_PENDING.store(true, Ordering::Release);
+        *FAST_TRAVEL_CLEAR_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(m.time + 0.35);
+    }
     EMBED_WANTED.store(false, Ordering::Release);
     MAP_RTT_COMP.store(0, Ordering::Release);
     for s in &GPS_LAST_SEGS {
         s.store(0, Ordering::Release);
     }
     MAP_CAM_DATA[14].store(0, Ordering::Release);
-    cvr_render::frame_graph::set_vr_map_rtt_clamp(false);
+    // Keep VR_MAP_RTT_CLAMP active until release_on_uninit() if a controller is still tearing down,
+    // preventing a 1-frame 3584x2016 RTT resize right as 3dmap_view.ent despawns.
+    let had_ctrl = EMBED_CTRL_PTR.load(Ordering::Acquire) != 0;
+    if !had_ctrl {
+        cvr_render::frame_graph::set_vr_map_rtt_clamp(false);
+    }
     cvr_rig::vrik::vr_menu::set_map_stick_capture(false);
     let mut surf = std::mem::take(&mut m.map.surf);
     despawn(m, &mut surf);
@@ -1210,10 +1427,13 @@ pub(super) fn leave(m: &mut Menu) {
         write_ink_cursor(cx, cy);
     }
     pause_time(false);
-    EMBED_CTRL_PTR.store(0, Ordering::Release);
+    let prev_ptr = EMBED_CTRL_PTR.swap(0, Ordering::AcqRel);
+    if prev_ptr != 0 {
+        CLOSING_CTRL_PTR.store(prev_ptr, Ordering::Release);
+    }
     *shared_lock() = None;
     m.map = MapState::default();
-    cvr_host::vlog!("[VRMap] left embedded VR Map cleanly\n");
+    cvr_host::log!("[VRMap] left embedded VR Map cleanly (fast_travel={was_ft})\n");
 }
 
 fn hud_icon(host: &Handle, part: &str, x: f64, y: f64, size: f64, col: [f64; 3]) -> Handle {
@@ -1400,7 +1620,7 @@ pub(super) fn draw(m: &mut Menu, layer: &Handle, frame_pose: Option<(V3, V3, V3)
                             let var = n(&hit, "GetMappinVariant", &[]);
                             let is_ft = (var - ev("gamedataMappinVariant", "FastTravelVariant")).abs() < 0.5
                                 || (var - ev("gamedataMappinVariant", "Zzz17_NCARTVariant")).abs() < 0.5;
-                            if is_ft && b(&ctrl, "IsFastTravelEnabled", &[]) {
+                            if is_ft && (fast_travel_active() || b(&ctrl, "IsFastTravelEnabled", &[])) {
                                 try_fast_travel(m, &ctrl);
                                 return;
                             }
@@ -1612,9 +1832,9 @@ pub(super) fn update(m: &mut Menu, _dt: f64, c: V3, r: V3, u: V3, moving: bool) 
     }
 
     // One-time cleanup once entity preview has attached
-    let need_polish = shared_lock().as_ref().is_some_and(|s| s.entity_attached && !s.hints_hidden);
-    if need_polish {
-        polish_embedded_widgets(&ctrl, &map_root);
+    let need_polish = shared_lock().as_ref().and_then(|s| (s.entity_attached && !s.hints_hidden).then_some(s.fast_travel));
+    if let Some(ft_mode) = need_polish {
+        polish_embedded_widgets(&ctrl, &map_root, ft_mode);
         if let Some(st) = shared_lock().as_mut() {
             st.hints_hidden = true;
         }
@@ -1651,8 +1871,22 @@ pub(super) fn update(m: &mut Menu, _dt: f64, c: V3, r: V3, u: V3, moving: bool) 
         play(m, "click");
     }
     if pressed & BTN_A != 0 {
-        track_or_waypoint(&ctrl, active_mx_my);
-        play(m, "click");
+        if fast_travel_active() || b(&ctrl, "IsFastTravelEnabled", &[]) {
+            if let Some((mx, my)) = active_mx_my {
+                write_ink_cursor(mx as f32, my as f32);
+                let hit = hit_test_mappin(&ctrl, mx, my);
+                if !hit.is_null() {
+                    rt::call(&ctrl, "SetSelectedMappin", &[A::H(&hit)]);
+                }
+            }
+            if try_fast_travel(m, &ctrl) {
+                play(m, "click");
+                return;
+            }
+        } else {
+            track_or_waypoint(&ctrl, active_mx_my);
+            play(m, "click");
+        }
     }
     if pressed & BTN_LB != 0 {
         cycle_filter(&ctrl, false);
@@ -1804,6 +2038,24 @@ pub(super) fn dev(arg: &str) -> String {
         "filter_next" => {
             cycle_filter(&ctrl, true);
             "filter_next ok".into()
+        }
+        "filter" => {
+            if ctrl.is_null() {
+                return "no ctrl".into();
+            }
+            let qf = n(&ctrl, "GetQuickFilter", &[]);
+            let qf_name = enum_name("gamedataWorldMapFilter", qf);
+            let idx = pnum(&ctrl, "m_currentQuickFilterIndex") as i32;
+            let container = super::game_system("GetScriptableSystemsContainer");
+            let fts = if !container.is_null() { o(&container, "Get", &[A::Name(cname("FastTravelSystem"))]) } else { Handle::null() };
+            let ft_en = !fts.is_null() && b(&fts, "IsFastTravelEnabledOnMap", &[]);
+            let ft_sess = fast_travel_active();
+            let txt = pf(&ctrl, "m_filterText")
+                .map(|wref| fh(&wref, "widget"))
+                .filter(|w| !w.is_null())
+                .map(|w| s(&w, "GetText", &[]))
+                .unwrap_or_default();
+            format!("qf={qf_name}({}) idx={idx} ft_on_map={ft_en} ft_session={ft_sess} label={txt:?}", qf as i32)
         }
         "player" => {
             jump_to_player(&ctrl);
@@ -1974,6 +2226,51 @@ pub(super) fn dev(arg: &str) -> String {
                 !hit.is_null()
             )
         }
+        rest if rest == "select_ft" || rest.starts_with("select_ft ") => {
+            if ctrl.is_null() {
+                return "no ctrl".into();
+            }
+            let c = o(&ctrl, "GetSpawnContainer", &[]);
+            if c.is_null() {
+                return "no container".into();
+            }
+            let nth: usize = rest.strip_prefix("select_ft ").and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            let ft_var = ev("gamedataMappinVariant", "FastTravelVariant");
+            let count = (n(&c, "GetNumChildren", &[]) as usize).min(600);
+            let mut seen = 0usize;
+            for i in 0..count {
+                let w = o(&c, "GetWidgetByIndex", &[A::N(i as f64)]);
+                if w.is_null() || !b(&w, "IsVisible", &[]) {
+                    continue;
+                }
+                let mc = o(&w, "GetController", &[]);
+                if mc.is_null() || (n(&mc, "GetMappinVariant", &[]) - ft_var).abs() > 0.5 {
+                    continue;
+                }
+                let Some(mg) = rt::call(&w, "GetMargin", &[]) else { continue };
+                let mv = Val::of(&mg);
+                let mut wx = fnum(&mv, "left");
+                let mut wy = fnum(&mv, "top");
+                if let Some(tr) = rt::call(&w, "GetTranslation", &[]) {
+                    let tv = Val::of(&tr);
+                    wx += fnum(&tv, "X");
+                    wy += fnum(&tv, "Y");
+                }
+                if wx > 200.0 && wx < 3640.0 && wy > 200.0 && wy < 1900.0 {
+                    if seen == nth {
+                        write_ink_cursor(wx as f32, wy as f32);
+                        let hit = hit_test_mappin(&ctrl, wx, wy);
+                        rt::call(&ctrl, "SetSelectedMappin", &[A::H(&hit)]);
+                        let mappin = o(&hit, "GetMappin", &[]);
+                        let pd = if !mappin.is_null() { o(&mappin, "GetPointData", &[]) } else { Handle::null() };
+                        let name = if !pd.is_null() { loc(&s(&pd, "GetPointDisplayName", &[])) } else { String::new() };
+                        return format!("ft#{idx}({wx:.0},{wy:.0}) hit={} name={name:?}", !hit.is_null(), idx = i);
+                    }
+                    seen += 1;
+                }
+            }
+            format!("no visible FastTravel pin #{nth} in bounds (found {seen})")
+        }
         "track" => {
             track_or_waypoint(&ctrl, None);
             "track ok".into()
@@ -2013,9 +2310,39 @@ pub(super) fn dev(arg: &str) -> String {
 pub(super) fn detach() {
     EMBED_WANTED.store(false, Ordering::Release);
     EMBED_CTRL_PTR.store(0, Ordering::Release);
+    CLOSING_CTRL_PTR.store(0, Ordering::Release);
+    FAST_TRAVEL_PENDING.store(false, Ordering::Release);
+    FAST_TRAVEL_SESSION.store(false, Ordering::Release);
+    FAST_TRAVEL_CLEAR_PENDING.store(false, Ordering::Release);
+    FAST_TRAVEL_CLEAR_NOW.store(false, Ordering::Release);
+    FAST_TRAVEL_HIDDEN.store(false, Ordering::Release);
+    cvr_render::frame_graph::set_vr_map_rtt_clamp(false);
+    *FAST_TRAVEL_CLEAR_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    let old_sc = FAST_TRAVEL_SCENARIO.lock().unwrap_or_else(|p| p.into_inner()).take();
     MAP_RTT_COMP.store(0, Ordering::Release);
     GPS_SYS_PTR.store(0, Ordering::Release);
     MAP_CAM_DATA[14].store(0, Ordering::Release);
     let old = shared_lock().take();
-    drop(old);
+    drop((old, old_sc));
+}
+
+// Game 2.50 has a validated view getter and record fallback. Keep the
+// no-record rule on this build without calling the 2.51 scale trampoline.
+fn scale_ready(view: usize, getter: usize, record: bool) -> bool {
+    view != 0 && getter != 0 && record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn embedded_scale_skips_native_reads_until_the_record_exists() {
+        for v in [0,1] {
+            for g in [0,1] {
+                for r in [false,true] {
+                    assert_eq!(scale_ready(v,g,r), (v,g,r)==(1,1,true));
+                }
+            }
+        }
+    }
 }

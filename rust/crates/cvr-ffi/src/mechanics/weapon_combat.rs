@@ -433,7 +433,10 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         let count = if side == 0 { left_n } else { right_n };
         let points: Vec<V4> = data[offset..offset + count].to_vec();
         offset += count;
-        if cvr_rig::vrik::reach::hand_holds(side as i32) || cvr_rig::vrik::hand_claim::claimed(side) {
+        // A folded blade, or a hand committed to a prop, must lose its old stroke
+        // before the next deployment. Never sweep the full deployment arc as an attack.
+        let folded = kind == 2 && super::blade_protocol::mantis_deploy_for_hand(side) < 0.85;
+        if folded || super::vr_perks::finisher_action_active() || cvr_rig::vrik::reach::hand_holds(side as i32) || cvr_rig::vrik::hand_claim::claimed(side) {
             s.hands[side] = None;
             continue;
         }
@@ -604,7 +607,10 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         }
         h.episode = step.active;
         if step.begin {
-            h.strong = shared(if side == 0 { 154 } else { 160 }) > 0.5 || super::melee::post_leap_strong(player);
+            let trigger = shared(if side == 0 { 154 } else { 160 }) > 0.5;
+            h.strong = (trigger && !(kind == 2 && super::blade_protocol::suppress_mantis_strong(side)))
+                || super::melee::post_leap_strong(player)
+                || super::vr_perks::velocity_strong_attack(speed, kind == 1, false);
             h.began_on_hit = false;
             h.whoosh = false;
             h.peak = speed;
@@ -612,7 +618,7 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
         if h.episode {
             h.peak = h.peak.max(speed);
         }
-        if h.episode && sound_speed >= sound_threshold && !h.whoosh && now - h.last_whoosh >= MIN_GAP {
+        if h.episode && sound_speed >= sound_threshold && !h.whoosh && now - h.last_whoosh >= MIN_GAP * super::vr_perks::melee_cooldown_mult() {
             super::melee::whoosh(weapon, sound_speed >= FAST_SPEED, h.strong);
             (h.whoosh, h.last_whoosh) = (true, now);
         }
@@ -635,7 +641,12 @@ fn cyber_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, kind: 
                 1 => 0.067,     // Gorilla knuckles
                 FISTS => 0.060, // clenched fist and thumb
                 2 => 0.014,     // forearm blade
-                _ => 0.006,     // wire
+                // A flexible wire is reconstructed as chords between knots.
+                // Allow the gap between a curved arc and its sampled chord,
+                // bounded by the existing 35 mm trace. Still require a real
+                // swing, a hostile trace and an anatomical shape crossing.
+                3 => radius as f32,
+                _ => 0.006,
             };
             let hit = super::melee::contacts(player, weapon, side as i32, &d3(&points), &d3(&prev), radius, !active, !h.began_on_hit, h.strong, peak, skin);
             if hit > 0 {
@@ -1099,6 +1110,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     let clock = s.ordinary_clock + span.min(0.25);
     sample.time = clock;
     let mut leap_reset = false;
+    let mut settled_reset = false;
     // MEL-38 (r113): a jump, a long gap or lost tracking mid-play starts over muted 0.05 s and armed, not as an equip
     let mut jump_reset = false;
     if let Some(p) = &previous {
@@ -1116,13 +1128,17 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
                 // A new XR packet can still carry the exact same pose. It
                 // neither confirms nor invalidates a rapid cut. Allow just
                 // one such packet, then require substantial follow-through.
-                if waited.is_none() && !o.lost && tail < 0.001 && age(sample.stamp, first.stamp) <= 0.025
-                    && span <= 0.050 && first.line.is_some() == sample.line.is_some()
+                // The same halfway pose can be published several times on
+                // fast render loops. Budget real time, not a single repeat.
+                // Nothing hits until a distinct, aligned follow-through passes
+                // follows_cut including its distance and tracking bounds.
+                if !o.lost && tail < 0.001 && age(sample.stamp, first.stamp) <= 0.040
+                    && span <= 0.060 && first.line.is_some() == sample.line.is_some()
                     && angle(sample.rotation, first.rotation) < 0.025
                 {
                     *waited = Some(sample.epoch);
                     if trace() {
-                        log!("[melee-trace] waiting through one repeated grip position\n");
+                        log!("[melee-trace] waiting through a repeated grip position\n");
                     }
                     return Ok(tracking);
                 }
@@ -1157,7 +1173,14 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         }
         if bad_track || origin_jump {
             leap_reset = leap_move && origin_jump && !bad_track;
-            jump_reset = bad_track && !origin_jump;
+            // A first-impact hitch can leave the same resting grip in place
+            // for more than 100 ms. Discard the whole gap in all cases. On
+            // the same tracked origin and a stationary grip the next valid
+            // stroke can start at this sample without a cascading jump mute.
+            settled_reset = katana && !origin_jump && !changed && p.line.is_some() == sample.line.is_some()
+                && s.ordinary.as_ref().is_some_and(|o| !o.lost && p.time >= o.mute)
+                && super::blade::swipe::rest_after_hitch(span, moved, angle(sample.rotation, p.rotation));
+            jump_reset = bad_track && !origin_jump && !settled_reset;
             if jump_reset {
                 if let Some(n) = fast_told(1) {
                     log!(
@@ -1184,15 +1207,15 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             sample: sample.clone(),
             geometry: sample.clone(),
             history: vec![sample],
-            mute: if leap_reset {
+            mute: if leap_reset || settled_reset {
                 clock
             } else if jump_reset {
                 clock + JUMP_MUTE
             } else {
                 clock + EQUIP_MUTE
             },
-            armed: leap_reset || jump_reset,
-            sound_armed: leap_reset || jump_reset,
+            armed: leap_reset || settled_reset || jump_reset,
+            sound_armed: leap_reset || settled_reset || jump_reset,
             last_begin: -10.0,
             last_sound: -10.0,
             quiet: None,
@@ -1261,9 +1284,10 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
             speed = speed.max(travel / span);
         }
     }
+    let recovery = super::vr_perks::melee_cooldown_mult().clamp(0.1,1.0);
     let can_rearm = if sample.hammer.is_some() {
         let recent = o.history.iter().rev().take_while(|p| clock-p.time <= 0.05);
-        !repeated && clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS &&
+        !repeated && clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS * recovery &&
             recent.filter(|p| p.time >= o.last_begin).any(|p| {
                 let drive = hammer_drive(&sample,p);
                 len(drive) >= 0.028 && dot(drive,velocity) > 0.5 * len(drive) * len(velocity)
@@ -1271,7 +1295,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
     } else if sword {
         clock - o.last_begin >= super::blade::swipe::RETURN_SECONDS
     } else {
-        super::gesture_time::rearmed(clock - o.last_begin, slowed)
+        super::gesture_time::rearmed((clock - o.last_begin) / recovery, slowed)
     };
     if speed < REARM_SPEED {
         let q = *o.quiet.get_or_insert(clock);
@@ -1287,7 +1311,15 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         }
     }
     if clock >= o.mute && speed >= SWING_SPEED && o.armed && can_rearm {
-        o.strong = weapon_trigger() || super::melee::post_leap_strong(player);
+        let vel_strong = if speed >= 4.2 && super::vr_perks::any_velocity_strong_enabled() {
+            let is_knife = super::lobby_rtti::call(weapon, "WeaponHasTag", &[super::lobby_rtti::A::Name(CName::hashed("Throwable").0)])
+                .is_some_and(|o| super::lobby_rtti::Val::of(&o).bool());
+            let is_blunt = !is_knife && super::blade::kind(weapon) == 0;
+            super::vr_perks::velocity_strong_attack(speed, is_blunt, is_knife)
+        } else {
+            false
+        };
+        o.strong = weapon_trigger() || super::melee::post_leap_strong(player) || vel_strong || speed >= super::melee::MELEE_PUSHBACK_SPEED;
         (o.episode, o.began_on_hit, o.peak) = (true, false, speed);
         (o.armed, o.last_begin, o.direction) = (false, clock, Some(velocity));
     }
@@ -1300,7 +1332,7 @@ fn ordinary_update(s: &mut State, dt: f64, player: &Handle, weapon: &Handle, pos
         super::melee::whoosh(weapon, speed >= FAST_SPEED, weapon_trigger());
         (o.sound_armed, o.last_sound) = (false, clock);
     }
-    let active = o.episode && clock <= o.live_until;
+    let active = o.episode && clock <= o.live_until && !super::vr_perks::finisher_action_active();
     if trace() && (speed >= REARM_SPEED || active) {
         log!("[melee-trace] stroke: speed {speed:.2} m/s, armed {}, episode {}, active {active}, peak {:.2}\n", o.armed, o.episode, o.peak);
     }

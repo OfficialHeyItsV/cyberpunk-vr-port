@@ -597,7 +597,7 @@ pub(super) fn smart_markers_tick() {
     }
 }
 
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 15] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 17] = [
     ("gameCameraSystem", "ProjectPoint", Kind::After, project_point),
     ("gameaiCyberwareBreachGameController", "OnBreachDataChanged", Kind::After, breach_changed),
     ("NpcNameplateGameController", "OnScreenProjectionUpdate", Kind::After, nameplate),
@@ -613,4 +613,6 @@ pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 15] = [
     ("CrosshairGameController_Smart_Rifl", "ReturnAllTargetsToPool", Kind::After, smart_return_all),
     ("CrosshairGameController_Smart_Rifl", "OnPreIntro", Kind::After, smart_state_change),
     ("CrosshairGameController_Smart_Rifl", "OnCrosshairStateChange", Kind::After, smart_state_change),
+    ("CrosshairGameController_Jailbreak_Smart", "OnPreIntro", Kind::After, smart_state_change),
+    ("CrosshairGameController_Jailbreak_Smart", "OnCrosshairStateChange", Kind::After, smart_state_change),
 ];

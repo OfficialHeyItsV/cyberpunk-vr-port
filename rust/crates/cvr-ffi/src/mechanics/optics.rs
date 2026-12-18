@@ -296,7 +296,7 @@ struct State {
     short05: Option<bool>,
     short05_visibility: std::collections::HashMap<String, bool>,
     /// Per-attachment correction added to REDengine's `GetScopeOffset()` when a collimator's
-    /// floating hologram glass sits off its `pos_scope` bone (e.g. `short_03` Add-Vantage: +9.80 mm Z).
+    /// floating hologram glass sits off its `pos_scope` bone.
     scope_offset_delta: V3,
     /// The component whose slot follows the aperture's bone (FRAMES), and whether the hinge is requested.
     optic_slot: Option<Handle>,
@@ -319,7 +319,7 @@ struct State {
     o: V3,
     f: Option<V3>,
     line_on: bool,
-    dot: bool,
+    attachment: bool,
     camera_frame: Option<bool>,
     published: Option<i32>,
     error: Option<String>,
@@ -700,6 +700,8 @@ fn restore_weapon(s: &mut State) {
     s.integrated = None;
     s.integrated_visibility.clear();
     s.scope_offset_delta = [0.0; 3];
+    s.attachment = false;
+    cvr_camera::sight_line::through_attachment(false);
 }
 fn set_translation(panel: &Handle, x: f32, y: f32) {
     if let Ok(root) = h(panel, "GetWidget", &[]) {
@@ -758,8 +760,8 @@ fn scan(s: &mut State, player: &Handle, weapon: &Handle) -> R<()> {
             list.len()
         );
     }
-    // `w_att_scope_short_03` ("Add-Vantage"): its floating rear & front hologram panes
-    // sit at Z = +24.78 mm in scope space while `pos_scope` sits at Z = +14.98 mm (+9.80 mm Z delta).
+    // Add-Vantage's rear and front panes sit 24.78 mm above the scope origin.
+    // The pos_scope bone is at 14.98 mm. Other attachments use their own offsets.
     s.scope_offset_delta = if mounted && profile.is_none() && list.iter().any(|(n, _)| n.starts_with("w_att__scope_short_03")) {
         [0.0, 0.0, 0.00980]
     } else {
@@ -886,6 +888,7 @@ fn scan(s: &mut State, player: &Handle, weapon: &Handle) -> R<()> {
     s.path = path;
     s.magnification = mag;
     s.profile = profile;
+    s.attachment = mounted && !sniper && !profile_key(s).is_some_and(|key| key.starts_with("sniper_"));
     if let Some(g) = integrated {
         s.error = None;
         if s.path != Path::Camera {
@@ -1129,12 +1132,6 @@ fn send_sight_zoom(player: &Handle, level: f64, zoomed: bool, aiming: bool) -> R
         .ok_or("ApplyFeatureToReplicate failed")?;
     Ok(())
 }
-fn sight_dot(s: &mut State, on: bool) {
-    if s.dot != on {
-        cvr_rig::vrik::provider::set_sight_dot(on);
-        s.dot = on;
-    }
-}
 fn sync_weapon_layer(s: &mut State, on: bool) {
     if s.synced != on {
         cvr_rig::vrik::provider::set_sight_zoom(on);
@@ -1204,7 +1201,7 @@ fn update_sight_zoom(s: &mut State, player: &Handle, weapon: Option<&Handle>, de
         s.iron_looking = false;
         sight_line(s, None, [0.0; 3]);
     }
-    sight_dot(s, false);
+    cvr_camera::sight_line::through_attachment(s.attachment && s.looking && s.line_on);
     // Eased both ways; leaving, the last axis carries it back out.
     s.approach += (approach - s.approach) * (delta / APPROACH_TIME).min(1.0);
     if (s.approach - approach).abs() < 0.0005 {
@@ -1314,6 +1311,7 @@ fn update(s: &mut State, delta: f64) -> R<()> {
         *s = fresh();
         s.published = path;
         sync_weapon_layer_force_off();
+        cvr_camera::sight_line::through_attachment(false);
         cvr_rig::vrik::provider::set_sight_dot(false);
         cvr_rig::vrik::provider::set_sight_line(0.0, 0.0, 0.0);
         cvr_rig::vrik::provider::set_sight_approach(0.0, 0.0, 0.0);
@@ -1393,7 +1391,7 @@ fn fresh() -> State {
         o: [0.0; 3],
         f: None,
         line_on: false,
-        dot: false,
+        attachment: false,
         camera_frame: None,
         published: None,
         error: None,
@@ -1406,17 +1404,26 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
     let s = guard.get_or_insert_with(fresh);
     if let Err(e) = update(s, f64::from(dt)) {
+        cvr_camera::sight_line::through_attachment(false);
         if s.error.as_deref() != Some(e.as_str()) {
             log!("[mechanics] optics: {e}\n");
         }
         s.error = Some(e);
     }
     let code = s.path.code();
+    VR_EYE_ADS.store(s.looking || s.iron_looking, std::sync::atomic::Ordering::Relaxed);
     if s.published != Some(code) {
         cvr_rig::vrik::provider::set_optics_path(code);
         s.published = Some(code);
     }
 }
+static VR_EYE_ADS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while the player's eye is physically aligned behind a mounted optic, integrated sight, or open iron sights.
+pub(in crate::mechanics) fn is_vr_ads() -> bool {
+    VR_EYE_ADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// PlayerPuppet.OnDetach: drop all cached widget and optic-slot handles before the old world tears down.
 pub(in crate::mechanics) fn detach() {
     let mut dropped = None;
@@ -1426,6 +1433,8 @@ pub(in crate::mechanics) fn detach() {
             s.weapon_id = None;
             s.applied = None;
             s.profile = None;
+            s.attachment = false;
+            cvr_camera::sight_line::through_attachment(false);
             s.originals.clear();
             s.integrated = None;
             s.integrated_visibility.clear();
@@ -1433,6 +1442,9 @@ pub(in crate::mechanics) fn detach() {
             s.short05_visibility.clear();
             s.widget_key = None;
             s.hinge_requested = false;
+            s.looking = false;
+            s.iron_looking = false;
+            VR_EYE_ADS.store(false, std::sync::atomic::Ordering::Relaxed);
             dropped = Some((
                 s.optic_slot.take(),
                 std::mem::take(&mut s.hidden_widgets),
@@ -1453,9 +1465,11 @@ pub(in crate::mechanics) fn shutdown() {
             restore_weapon(s);
         }
     }
+    VR_EYE_ADS.store(false, std::sync::atomic::Ordering::Relaxed);
     cvr_rig::vrik::provider::set_optics_path(0);
     cvr_rig::vrik::provider::set_sight_approach(0.0, 0.0, 0.0);
     cvr_rig::vrik::provider::set_sight_line(0.0, 0.0, 0.0);
+    cvr_camera::sight_line::through_attachment(false);
     cvr_rig::vrik::provider::set_sight_dot(false);
     cvr_rig::vrik::provider::set_sight_zoom(false);
 }
