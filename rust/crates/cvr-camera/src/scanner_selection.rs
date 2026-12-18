@@ -12,9 +12,89 @@ pub fn take_page(now: u64) -> Option<bool> {
     fresh(word >> 1, now).then_some(word & 1 != 0)
 }
 
+// A security camera is a distinct viewpoint. The device system also owns turrets and quest
+// devices, which retain their own controls and must never opt in just because a panel is up.
+static CAMERA: AtomicU64 = AtomicU64::new(0);
+static REMOTE_CAR: AtomicU64 = AtomicU64::new(0);
+pub fn camera(id: u64) {
+    CAMERA.store(id, Ordering::Release);
+}
+pub fn remote_car(id: u64) {
+    REMOTE_CAR.store(id, Ordering::Release);
+}
+pub fn remote_driving() -> bool {
+    REMOTE_CAR.load(Ordering::Acquire) != 0
+}
+pub fn remote_source() -> u64 {
+    let camera = CAMERA.load(Ordering::Acquire);
+    if camera != 0 {
+        camera
+    } else {
+        REMOTE_CAR.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Default)]
+pub struct SeatControls {
+    active: bool,
+    source: u64,
+    entered_down: bool,
+    pedal: bool,
+    exit: bool,
+    stick: bool,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeatInput {
+    pub trigger: f32,
+    pub block_fire: bool,
+    pub block_exit: bool,
+    pub block_stick: bool,
+}
+impl SeatControls {
+    /// Entering a scan on the gas pedal isn't a lock. Closing it while locked isn't a new
+    /// accelerator, shot or exit command. Release each input independently to hand it back.
+    pub fn poll(&mut self, source: u64, seated: bool, active: bool, rt: f32, x: bool, axis: f32) -> SeatInput {
+        let rt = if rt.is_finite() { rt.clamp(0.0, 1.0) } else { 0.0 };
+        let down = rt > 0.10;
+        let scanning = active && (seated || source != 0);
+        if !scanning || !down {
+            self.entered_down = false;
+        } else if !self.active || self.source != source {
+            self.entered_down = true;
+        }
+        self.pedal = down && (scanning || self.pedal);
+        self.exit = x && (scanning || self.exit);
+        self.stick = axis > 0.28 && ((scanning && seated) || self.stick);
+        self.active = scanning;
+        self.source = source;
+        SeatInput {
+            trigger: if self.entered_down { 0.0 } else { rt },
+            block_fire: scanning || self.pedal,
+            block_exit: scanning || self.exit,
+            block_stick: self.stick && !scanning,
+        }
+    }
+}
+
+// The targeting state can still describe V's body when the view is on a remote vehicle.
+// Carry only the pre-lock eye offset between threads and apply it to the live lens.
+static EYES: std::sync::Mutex<(u64, super::GazeTangents)> =
+    std::sync::Mutex::new((0, super::GazeTangents { x: 0., y: 0. }));
+pub fn publish_eyes(eyes: Option<super::GazeTangents>, now: u64) {
+    *EYES.lock().unwrap_or_else(|p| p.into_inner()) = (now, eyes.unwrap_or_default());
+}
+pub fn remote_ray(frame: &CameraFrame, now: u64) -> [f32; 3] {
+    let (at, eyes) = *EYES.lock().unwrap_or_else(|p| p.into_inner());
+    if fresh(at, now) && eyes.x.is_finite() && eyes.y.is_finite() {
+        frame.ray(eyes)
+    } else {
+        frame.forward
+    }
+}
+
 static CONTROLS: AtomicU64 = AtomicU64::new(0);
 
-/// One coherent sample. The on-foot input owner excludes vehicles, takeovers, braindances and modal UI.
+/// One coherent sample from the active scanner, excluding modal UI and unrelated takeovers.
 pub fn publish_controls(active: bool, trigger: f32, now: u64) {
     let word = if active && trigger.is_finite() {
         (now << 16) | (trigger.clamp(0.0, 1.0) * 65535.0).round() as u64
@@ -156,6 +236,18 @@ mod tests {
         Target { id, point: [x, y, 0.] }
     }
     #[test]
+    fn remote_chase_view_uses_the_lens_not_the_body() {
+        let lens = CameraFrame {
+            origin: [-6., 0., 2.2], forward: [1., 0., 0.], right: [0., -1., 0.], up: [0., 0., 1.],
+        };
+        let crowd = [Target { id: 2, point: [5., 0., 1.5] }, Target { id: 3, point: [5., -2., 1.5] }];
+        publish_eyes(None, 9_500);
+        assert_eq!(lens.scan_order(&crowd, None, remote_ray(&lens, 9_501), 0), vec![0]);
+        publish_eyes(Some(super::super::GazeTangents { x: 0.18, y: -0.06 }), 9_502);
+        assert_eq!(lens.scan_order(&crowd, None, remote_ray(&lens, 9_503), 0), vec![1]);
+        assert_eq!(remote_ray(&lens, 11_000), lens.forward);
+    }
+    #[test]
     fn the_same_overlapping_group_cycles_both_ways() {
         let mut a = [
             t(4, 2., 5.),
@@ -213,6 +305,41 @@ mod tests {
         assert_eq!(trigger(12_010), Some(1.0));
         publish_controls(false, 1.0, 12_020);
         assert_eq!(trigger(12_021), None);
+    }
+    #[test]
+    fn driving_and_scanning_require_distinct_presses() {
+        for source in [0, 42] {
+            let mut state = SeatControls::default();
+            for _ in 0..30 {
+                assert!(!state.poll(source, true, false, 0.82, false, 0.).block_fire);
+            }
+            let entered = state.poll(source, true, true, 0.82, false, 0.);
+            assert_eq!(entered.trigger, 0.);
+            assert!(entered.block_fire);
+            state.poll(source, true, true, 0., false, 0.);
+            assert_eq!(state.poll(source, true, true, 0.93, true, 1.).trigger, 0.93);
+            for _ in 0..150 {
+                let tail = state.poll(source, true, false, 0.93, true, 1.);
+                assert!(tail.block_fire && tail.block_stick && tail.block_exit);
+            }
+            let partial = state.poll(source, true, false, 0., true, 1.);
+            assert!(partial.block_exit && !partial.block_fire && partial.block_stick);
+            state.poll(source, true, false, 0., false, 0.);
+            let fresh = state.poll(source, true, false, 1., true, 1.);
+            assert!(!fresh.block_fire && !fresh.block_exit && !fresh.block_stick);
+        }
+    }
+    #[test]
+    fn moving_between_cameras_does_not_carry_a_lock() {
+        let mut s = SeatControls::default();
+        s.poll(4, false, true, 0., false, 0.);
+        assert_eq!(s.poll(4, false, true, 1., false, 0.).trigger, 1.);
+        assert_eq!(s.poll(5, false, true, 1., false, 0.).trigger, 0.);
+        s.poll(5, false, true, 0., false, 0.);
+        assert_eq!(s.poll(5, false, true, 1., false, 0.).trigger, 1.);
+        let on_foot = SeatControls::default().poll(0, false, true, 1., false, 1.);
+        assert_eq!(on_foot.trigger, 1.);
+        assert!(!on_foot.block_stick && !on_foot.block_exit);
     }
     #[test]
     fn one_press_per_neutral_excursion() {

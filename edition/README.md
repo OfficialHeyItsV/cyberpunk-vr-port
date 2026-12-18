@@ -1,6 +1,6 @@
 # Cyberpunk VR for game 2.50
 
-**[Local r155 scanner and quickhacking](SCANNER-155.md)** · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[Local r156 camera and vehicle quickhacking](SCANNER-156.md)** · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
 **[Install the public r148 ZIP](INSTALL.md)**. This release includes 24 new can lids and 30 revised labels. The printed nutrition values are fictional packaging details.
 

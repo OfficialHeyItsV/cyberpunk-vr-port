@@ -26,6 +26,7 @@ const VEHICLE_AIM_HEIGHT: f32 = 0.8;
 struct Feed {
     /// The held object's EntityID, from the frame the targeting first held the ray.
     hold: Option<u64>,
+    source: u64,
     /// The outlined object.
     marked: Option<WeakHandle>,
     flip: bool,
@@ -39,6 +40,7 @@ struct Feed {
     last_check: u64,
     blocked_since: u64,
     last_pick_try: u64,
+    preview: bool,
     /// The outline's context on the marked object (HOLD_CONTEXT or PICK_CONTEXT).
     marked_context: i32,
     /// SCN-01d: the held object is a D-pad pick, made at this time, with the eyes' ray at the press (what moving away
@@ -51,6 +53,7 @@ struct Feed {
 unsafe impl Send for Feed {}
 static FEED: Mutex<Feed> = Mutex::new(Feed {
     hold: None,
+    source: 0,
     marked: None,
     flip: false,
     renew_in: 0.0,
@@ -61,6 +64,7 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     last_check: 0,
     blocked_since: 0,
     last_pick_try: 0,
+    preview: false,
     marked_context: HOLD_CONTEXT,
     pick: false,
     pick_base: None,
@@ -200,6 +204,7 @@ fn release(f: &mut Feed, why: &str) {
     f.gone = false;
     f.pick = false;
     f.pick_base = None;
+    f.preview = false;
     f.last_check = 0;
     f.blocked_since = 0;
     f.corrected = false;
@@ -219,6 +224,17 @@ pub(super) fn scanner_changed(call: &mut crate::script_hooks::Call) {
     }
 }
 
+pub(super) fn stale_reveal(owner: u64) -> bool {
+    // SAFETY: a monotonic OS clock.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if owner == 0 || selection::trigger(now).is_none() {
+        return false;
+    }
+    let (id, at, lost) = *ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+    owner == selection::remote_source()
+        || (now.saturating_sub(at) <= scan::FRESH_MS && (lost || (id != 0 && owner != id)))
+}
+
 // Reject an old list row during the interval between target selection and the asynchronous menu rebuild.
 pub(super) fn can_upload(owner: u64) -> bool {
     let (id, at, lost) = *ROUTE.lock().unwrap_or_else(|p| p.into_inner());
@@ -227,7 +243,7 @@ pub(super) fn can_upload(owner: u64) -> bool {
     if selection::trigger(now).is_none() || now.saturating_sub(at) > scan::FRESH_MS {
         return true;
     }
-    if lost {
+    if lost || (owner != 0 && owner == selection::remote_source()) {
         return false;
     }
     if id == 0 {
@@ -269,10 +285,19 @@ fn clear(f: &mut Feed, now: u64, why: &str) {
     release(f, why);
 }
 
-fn candidate_list(pl: &Handle, origin: [f64; 3]) -> Vec<Target> {
+fn candidate_list(pl: &Handle, origin: [f64; 3], source: u64) -> Vec<Target> {
     let hud = super::belt::h(pl, "GetHudManager", &[]);
     let mut out = Vec::new();
-    for e in super::hand_collision::targets_near(pl, scan::PICK_RANGE) {
+    // The native query is centred on V even when the lens is across the room. Expand
+    // the broad phase on explicit switches only. Range and occlusion still start at the lens.
+    let extra = if source == 0 {
+        0.0
+    } else {
+        m::<[f32; 4]>(pl, "GetWorldPosition", &[])
+            .map(|p| super::belt::dist(origin, super::belt::f3(p)) as f32)
+            .unwrap_or(0.0)
+    };
+    for e in super::hand_collision::targets_near(pl, scan::PICK_RANGE + extra.min(200.0)) {
         if e.instance == pl.instance {
             continue;
         }
@@ -285,7 +310,7 @@ fn candidate_list(pl: &Handle, origin: [f64; 3]) -> Vec<Target> {
         }
         let Ok(id) = m::<u64>(&e, "GetEntityID", &[]) else { continue };
         let Some(point) = aim_point(&e) else { continue };
-        if id == 0 || super::belt::dist(origin, point.map(f64::from)) > f64::from(scan::PICK_RANGE) {
+        if id == 0 || id == source || super::belt::dist(origin, point.map(f64::from)) > f64::from(scan::PICK_RANGE) {
             continue;
         }
         if !matches!(m::<bool>(&e, "ShouldShowScanner", &[]), Ok(true))
@@ -321,25 +346,30 @@ fn in_sight(origin: [f64; 3], point: [f32; 3]) -> bool {
     }
 }
 
+fn active_frame() -> Option<CameraFrame> {
+    let (origin, forward, up) = super::view::camera_axes().ok()??;
+    let right = super::view::norm(super::view::cross(forward, up))?;
+    Some(CameraFrame {
+        origin: origin.map(|x| x as f32),
+        forward: forward.map(|x| x as f32),
+        right: right.map(|x| x as f32),
+        up: up.map(|x| x as f32),
+    })
+}
+
 fn choose(f: &mut Feed, steps: i32, now: u64) {
     let pl = super::menu_rt::player();
     if pl.is_null() {
         return;
     }
-    let Ok(Some((origin, forward, up))) = super::view::camera_axes() else {
-        return;
+    let Some(frame) = active_frame() else { return };
+    let origin = frame.origin.map(f64::from);
+    let base = if f.source != 0 {
+        selection::remote_ray(&frame, now)
+    } else {
+        scan::base_ray(now).unwrap_or(frame.forward)
     };
-    let Some(right) = super::view::norm(super::view::cross(forward, up)) else {
-        return;
-    };
-    let frame = CameraFrame {
-        origin: origin.map(|x| x as f32),
-        forward: forward.map(|x| x as f32),
-        right: right.map(|x| x as f32),
-        up: up.map(|x| x as f32),
-    };
-    let base = scan::base_ray(now).unwrap_or(frame.forward);
-    let all = candidate_list(&pl, origin);
+    let all = candidate_list(&pl, origin, f.source);
     let mut current = f.hold.or_else(scanned_id);
     let mut chosen = None;
     for _ in 0..steps.abs().max(1) {
@@ -355,6 +385,7 @@ fn choose(f: &mut Feed, steps: i32, now: u64) {
     if let Some(id) = chosen {
         f.hold = Some(id);
         f.pick = !f.down;
+        f.preview = !f.down && steps == 0;
         f.pick_base = Some(base);
         f.gone = false;
         f.corrected = false;
@@ -362,7 +393,9 @@ fn choose(f: &mut Feed, steps: i32, now: u64) {
         f.blocked_since = 0;
         f.generation = f.generation.wrapping_add(1).max(1);
     }
-    cvr_host::vlog!("[scanner-gaze] step {steps}, {} candidates, result {:?}\n", all.len(), chosen);
+    if steps != 0 || chosen.is_some() || f.down {
+        cvr_host::vlog!("[scanner-gaze] step {steps}, {} candidates, result {:?}\n", all.len(), chosen);
+    }
 }
 
 fn blocked(f: &mut Feed, point: [f32; 3], now: u64) -> bool {
@@ -389,7 +422,20 @@ pub(super) fn tick(dt: f64) {
     let mut f = FEED.lock().unwrap_or_else(|p| p.into_inner());
     let open = cvr_rig::vrik::xinput::cvr_input_scanner_vision() == 1;
     let input = selection::trigger(now).filter(|_| open);
-    let steps = scan::take_switches();
+    let remote = selection::remote_source();
+    let source = if open && remote == 0 {
+        let vehicle = super::menu_data::mounted();
+        super::belt::entity_hash(&vehicle).unwrap_or(0)
+    } else {
+        remote
+    };
+    let mut steps = scan::take_switches();
+    if source != f.source {
+        clear(&mut f, now, "viewpoint changed");
+        f.source = source;
+        f.trigger = TriggerHold::NEW;
+        steps = 0;
+    }
     scan::publish_quickhack_panel(if open { quickhack_panel_open() } else { None }, now);
     let (down, kept) = f.trigger.step(
         input.is_some() && cvr_settings::scanner_gaze::keys().lock != 0,
@@ -402,6 +448,9 @@ pub(super) fn tick(dt: f64) {
         }
         f.last_pick_try = 0;
     }
+    if down && !f.down {
+        f.last_pick_try = 0;
+    }
     f.down = down;
     if !open {
         scan::publish_target(None, now);
@@ -411,15 +460,43 @@ pub(super) fn tick(dt: f64) {
         choose(&mut f, steps, now);
     }
     if f.pick {
-        if down {
+        let lens = (source != 0).then(active_frame).flatten();
+        let base = if source != 0 {
+            lens.as_ref().map(|frame| selection::remote_ray(frame, now))
+        } else {
+            scan::base_ray(now)
+        };
+        // A moving car can leave an enemy behind even if the player never turns.
+        let passed = f.preview && !lens.as_ref().is_some_and(|frame| {
+            f.hold.and_then(alive).and_then(|e| aim_point(&e)).is_some_and(|point| {
+                let delta = std::array::from_fn(|i| f64::from(point[i] - frame.origin[i]));
+                super::view::norm(delta).is_some_and(|dir| {
+                    scan::degrees_between(dir.map(|v| v as f32), base.unwrap_or(frame.forward)) < 7.0
+                })
+            })
+        });
+        let release = if f.preview { 3.0 } else { scan::PICK_RELEASE_DEG };
+        let moved = base.zip(f.pick_base).is_some_and(|(b, at)| scan::degrees_between(b, at) > release);
+        if passed || ((f.preview || !down) && moved) {
+            clear(&mut f, now, "looked away");
+        } else if down {
             f.pick = false;
-        } else if let (Some(base), Some(at)) = (scan::base_ray(now), f.pick_base) {
-            if scan::degrees_between(base, at) > scan::PICK_RELEASE_DEG {
-                clear(&mut f, now, "looked away");
-            }
+            f.preview = false;
         }
     }
-    let raw = scanned_id();
+    let native = scanned_id();
+    let raw = native.filter(|&id| id != source);
+    // A chase camera looks through its own vehicle. A seat or headrest can also
+    // return no scanner hit. Only fill these gaps inside the usual acquisition cone.
+    let self_hit = selection::remote_driving() && native == Some(source);
+    let seat_gap = remote == 0 && raw.is_none();
+    if source != 0 && (self_hit || seat_gap)
+        && input.is_some() && !down && !f.gone && f.hold.is_none()
+        && now.saturating_sub(f.last_pick_try) >= 150
+    {
+        choose(&mut f, 0, now);
+        f.last_pick_try = now;
+    }
     if down && f.hold.is_none() && !f.gone {
         if let Some(id) = raw {
             f.hold = Some(id);

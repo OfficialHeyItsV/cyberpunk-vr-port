@@ -184,6 +184,7 @@ impl Work {
         // cabin, which would hold it (and the support hand) at the glass and the pillars.
         let vehicle_weapon = in_vehicle && weapon;
         let world = !scanner
+            && !cvr_camera::scanner_gaze::selection::remote_driving()
             && !super::in_moving_elevator()
             && s.enabled != 0
             && lc!(xrHandPhysics) != 0

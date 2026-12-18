@@ -508,6 +508,7 @@ fn hold_lens_fov(s: &mut State, p: &Handle) {
 fn publish_remote_camera(s: &mut State, p: &Handle) {
     let obj = h(&scriptable_system("TakeOverControlSystem"), "GetControlledObject", &[]);
     if obj.is_null() {
+        cvr_camera::scanner_gaze::selection::camera(0);
         if s.ctx_av {
             devcam_apply(s, false);
         }
@@ -555,6 +556,8 @@ fn publish_remote_camera(s: &mut State, p: &Handle) {
     // The identity, not the place: the entity id, when it changes.
     if let Ok(id) = m::<u64>(&obj, "GetEntityID", &[]) {
         if s.last_entity != Some(id) {
+            let lens = super::menu_rt::is_a(&obj, "SurveillanceCamera");
+            cvr_camera::scanner_gaze::selection::camera(if lens { id } else { 0 });
             set_takeover_entity(id);
             s.last_entity = Some(id);
         }
