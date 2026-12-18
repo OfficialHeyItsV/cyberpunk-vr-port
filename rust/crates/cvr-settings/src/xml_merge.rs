@@ -523,8 +523,12 @@ mod tests {
     #[test]
     #[ignore]
     fn the_game_files_merge_byte_for_byte() {
-        let game =
-            std::path::Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077");
+        // The fixture can be a private copy of r6/config and the two port XML files.
+        // Keep the original C++ baseline as the default for older checkouts.
+        let game = std::env::var_os("CVR_INPUT_GAME").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077"));
+        let binding_count = std::env::var("CVR_INPUT_BINDING_COUNT")
+            .map(|n| n.parse::<usize>().expect("invalid reference binding count")).unwrap_or(16);
         let reference = std::path::PathBuf::from(
             std::env::var("CVR_INPUT_REFERENCE").expect("reference folder"),
         );
@@ -553,7 +557,7 @@ mod tests {
                 &mut skipped,
             );
         }
-        assert_eq!(merged, 16);
+        assert_eq!(merged, binding_count);
         std::fs::write(reference.join("rust_inputContexts.xml"), write(&contexts)).unwrap();
         std::fs::write(
             reference.join("rust_inputUserMappings.xml"),

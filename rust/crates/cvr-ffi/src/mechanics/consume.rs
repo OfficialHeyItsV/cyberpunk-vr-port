@@ -276,14 +276,24 @@ fn blocked() -> bool {
 fn is_type(id: &[u64; 2], ty: &str) -> bool {
     rt::static_call("WeaponObject", "IsOfType", &[A::P(id.as_ptr().cast()), A::N(super::menu_rt::ev("gamedataItemType", ty))]).is_some_and(|o| Val::of(&o).bool())
 }
-/// An item in the hand's weapon slot: a weapon, the cigarette, the lighter (bare fists and Gorilla Arms are a free
-/// hand).
+/// An arm implant can occupy a weapon slot without filling the palm.
+/// Only the heel-of-hand medical props can share that attachment. Other items
+/// retain the ordinary slot policy. A real weapon still owns its own hand.
+fn slot_busy_for(pl: &Handle, side: usize, medical: bool) -> bool {
+    slot_item_busy(&super::belt::in_slot(pl, WEAPON_SLOT[side]), medical)
+}
+/// Both heal gestures must classify the actual slot item the same way. An
+/// unresolved weapon record is still a held object until its type is known.
+pub(super) fn slot_item_busy(it: &Handle, medical: bool) -> bool {
+    if it.is_null() { return false; }
+    super::belt::item_id(it).is_none_or(|id| {
+        !(is_type(&id, "Wea_Fists") || is_type(&id, "Cyb_StrongArms") ||
+            (medical && ["Cyb_MantisBlades", "Cyb_NanoWires", "Cyb_Launcher"]
+                .iter().any(|ty| is_type(&id, ty))))
+    })
+}
 fn slot_busy(pl: &Handle, side: usize) -> bool {
-    let it = super::belt::in_slot(pl, WEAPON_SLOT[side]);
-    if it.is_null() {
-        return false;
-    }
-    super::belt::item_id(&it).is_none_or(|id| !(is_type(&id, "Wea_Fists") || is_type(&id, "Cyb_StrongArms")))
+    slot_busy_for(pl,side,false)
 }
 fn slots(pl: &Handle) -> Handle {
     sp::find_comp(pl, SLOTS)
@@ -311,10 +321,13 @@ fn v3(a: [f32; 3]) -> V3 {
 
 // ---------------------------------------------------------------- the drawn entity
 fn prop_spawn(pl: &Handle, mesh: &'static str, look: &'static str) -> Option<Prop> {
+    prop_with_tag(pl, mesh, look, TAG)
+}
+fn prop_with_tag(pl: &Handle, mesh: &'static str, look: &'static str, tag: &'static str) -> Option<Prop> {
     let p = m::<[f32; 4]>(pl, "GetWorldPosition", &[]).ok()?;
     // out of sight under the floor until it is the model and on the hand
     let at = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2]) - 10.0];
-    let id = sp::spawn_tagged(HOST, HOST_LOOK, at, [0.0, 0.0, 0.0, 1.0], &[TAG])?;
+    let id = sp::spawn_tagged(HOST, HOST_LOOK, at, [0.0, 0.0, 0.0, 1.0], &[tag])?;
     Some(Prop {
         id,
         entity: Handle::null(),
@@ -435,6 +448,46 @@ fn prop_detach(p: &mut Prop) {
         native::<bool>("VRDetachFromSlot", &[Value::Handle(&p.entity)]);
     }
     p.attached = false;
+}
+/// An independent, non-inventory attachment for a blade when the optional
+/// arm components are absent. Reuse only the native mesh carrier lifecycle.
+#[derive(Default)]
+pub(super) struct WristBlade(Option<Prop>);
+impl WristBlade {
+    pub(super) fn clear(&mut self) {
+        if let Some(p) = self.0.take() { prop_drop(p); }
+    }
+    pub(super) fn place(&mut self, pl: &Handle, side: usize, base: [f32;3], forward: [f32;3], up: [f32;3]) -> bool {
+        let Some((wp, wq)) = slot_pose(pl, side) else { self.clear(); return false };
+        if self.0.is_none() {
+            self.0 = prop_with_tag(pl, r"betapatch\vr_blade\hybrid.mesh", "default", "CVRHybridArm");
+        }
+        let Some(p) = self.0.as_mut() else { return false };
+        if !prop_frame(p) { return false }
+        if crate::engine_objects::component_resource(&p.comp) != Some(red4ext_abi::resource::resource_path(p.mesh)) {
+            prop_show(p, false);
+            return false;
+        }
+        let y = sp::norm(forward.map(f64::from));
+        let x = sp::norm(sp::cross(y, up.map(f64::from)));
+        let z = sp::cross(x, y);
+        let qi = super::belt::conj(wq);
+        let local = qrot(qi, sub(base.map(f64::from), wp));
+        let rot = qmul(qi, sp::quat_from_basis(x, y, z));
+        let ok = local.iter().all(|n| n.is_finite() && n.abs()<0.8)
+            && rot.iter().all(|n| n.is_finite()) && prop_attach(p,pl,side,local,rot);
+        prop_show(p,ok);
+        if ok && super::melee::melee_trace_on() {
+            static SAMPLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n=SAMPLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n%40==20 && n < 3000 {
+                let observed=m::<[f32;4]>(&p.entity,"GetWorldOrientation",&[]).map(f4).unwrap_or([0.;4]);
+                let rendered=qrot(observed,[0.,1.,0.]);
+                cvr_host::log!("[blade-axis] requested {y:.3?} observed {rendered:.3?} root {local:.3?} rotation {rot:.3?}\n");
+            }
+        }
+        ok
+    }
 }
 fn prop_drop(mut p: Prop) {
     prop_detach(&mut p);
@@ -1406,7 +1459,7 @@ fn held_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, release: bool,
         return;
     }
     // a weapon, the cigarette or the lighter came into this hand
-    if slot_busy(pl, side) {
+    if slot_busy_for(pl, side, h.kind == HEAL) {
         put_away(s, side, "something else came into that hand");
         return;
     }
@@ -2146,6 +2199,7 @@ include!("consume_pours.rs");
 // CON-21. Each hand has its own trigger latch. Haptics are edge triggered.
 #[derive(Default)]
 struct Interaction {
+    medical_down: [bool; 2],
     armed_drop: [Option<u64>;2],
     backpack: [Option<u64>;2],
     tab_down: [bool;2],
@@ -2707,10 +2761,18 @@ fn offhand_frame(s:&mut State,pl:&Handle,trig:[f64;2],_grips:[GripAction;2],dt:f
 
 // ---------------------------------------------------------------- the neck, the vendor, the scene
 fn hand_free(s: &State, pl: &Handle, side: usize) -> bool {
+    available(s, pl, side, false)
+}
+fn available(s: &State, pl: &Handle, side: usize, medical: bool) -> bool {
     s.held[side].is_none() && !occupied(s,side)
-        && !slot_busy(pl, side)
+        && !super::vr_healing::holding_hand(side)
+        && !slot_busy_for(pl, side, medical)
+        && (!medical || (!super::reload::mag_held_by(side)
+            && !super::hand_collision::holding(side)
+            && !super::blade_protocol::traversal::climbing(side)
+            && !super::vr_perks::finisher_action_active()))
         && !cvr_rig::vrik::reach::hand_holds(side as i32)
-        && !(cvr_rig::vrik::hand_claim::claimed(side) && s.grasp[side].is_none())
+        && !((medical || s.grasp[side].is_none()) && cvr_rig::vrik::hand_claim::claimed(side))
         && !super::smoke::hand_owns_grip(pl, side == 0)
 }
 /// The front of the neck in the world, from the eyes: None without the view.
@@ -2724,8 +2786,12 @@ fn neck() -> Option<V3> {
 /// weapon (the chest's throwing knife) and not a grip the holsters took this frame: V's healing item into that hand.
 fn neck_frame(s: &mut State, pl: &Handle, grips: [GripAction; 2], used:[bool;2]) {
     for side in 0..2 {
+        if s.held.iter().flatten().any(|h| h.kind == HEAL) || super::vr_healing::holding_hand(0) {
+            s.input.pickup[side] = Cue::default();
+            continue;
+        }
         let fresh = grips[side] == GripAction::Press;
-        let Some(hand)=hand_world(side).filter(|_|!used[side] && hand_free(s,pl,side)) else {
+        let Some(hand)=hand_world(side).filter(|_|!used[side] && available(s,pl,side,true)) else {
             s.input.pickup[side]=Cue::default();
             continue;
         };
@@ -2865,7 +2931,15 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         // The receiving grip is sampled before ownership changes. Its own
         // release must not arm a drop or draw a healing device.
         let previous=s.grip;
+        let wire = cvr_rig::vrik::xinput::wire_med_grips();
+        let med_down = [0,1].map(|i| grip[i] || wire[i]);
+        let prior_med = core::mem::replace(&mut s.input.medical_down, med_down);
+        // A wire grip outside the neck must never pick up a loose item.
+        let grip = [0,1].map(|i| grip[i] || (wire[i] && s.held[i].as_ref().is_some_and(|h| h.kind == HEAL)));
         let grips=grip_frame(s,grip,block);
+        let neck_actions = [0,1].map(|i| {
+            if med_down[i] && !prior_med[i] { GripAction::Press } else { GripAction::Idle }
+        });
         let owned=[0,1].map(|k|s.held[k].is_some() || occupied(s,k));
         let grabbed=transfer_frame(s,pl,grips,block);
         let mut used=offhand_frame(s,pl,trig,grips,dt,block);
@@ -2892,10 +2966,10 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
             if block || (!occupied(s,side) && s.held[side].is_none()){s.input.mouth[side]=Cue::default();}
         }
         if !block {
-            neck_frame(s, pl, grips,used);
+            neck_frame(s, pl, neck_actions,used);
             if !world_frame(s, pl) { given_frame(s, pl); }
         } else {
-            s.input=Interaction::default();
+            s.input=Interaction { medical_down: med_down, ..Interaction::default() };
         }
         output_feedback(dt,block);
         grasp_frame(s, dt);
@@ -3040,4 +3114,11 @@ pub(super) fn stow(pl: &Handle, side: usize) {
 pub(super) fn hand_owns_grip(left: bool) -> bool {
     let Ok(g) = STATE.try_lock() else { return false };
     g.as_ref().is_some_and(|s| s.held[usize::from(!left)].is_some() || occupied(s,usize::from(!left)) || s.input.nearby[usize::from(!left)])
+}
+
+/// Called from other mechanics without taking a second blocking lock.
+pub(super) fn occupied_hand(side: usize, any_medical: bool) -> bool {
+    let Ok(g) = STATE.try_lock() else { return true };
+    g.as_ref().is_some_and(|s| s.held[side].is_some() || occupied(s,side)
+        || (any_medical && s.held.iter().flatten().any(|h| h.kind == HEAL)))
 }

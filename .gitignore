@@ -184,6 +184,7 @@ tools/optics_tests/*
 !tools/optics_tests/CMakeLists.txt
 !tools/optics_tests/pso_lifetime_test.cpp
 !tools/optics_tests/add_optics_camera.py
+!tools/optics_tests/build_compact_sights.py
 !tools/optics_tests/build_integrated_sights.py
 !tools/optics_tests/build_scope_assets.py
 !tools/optics_tests/embed_scope_optics.py

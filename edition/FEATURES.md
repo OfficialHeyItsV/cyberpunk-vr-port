@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r149–r157](RELEASE-157.md) for the current controls and the complete update since r148. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r158](RELEASE-158.md) for the current changes and [r149–r157](RELEASE-157.md) for the previous update. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |

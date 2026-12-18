@@ -11,7 +11,7 @@ use crate::stereo_profiler::cvr_stereo_prof_now as prof_now;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::cell::Cell;
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 #[allow(non_upper_case_globals)]
 extern "C" {
@@ -106,7 +106,9 @@ struct PresentWorker {
     queue: Mutex<Option<DeferredPresent>>,
     wake: Condvar,
 }
-static PRESENT_WORKER: LazyLock<Option<&'static PresentWorker>> = LazyLock::new(|| {
+// Shutdown can inspect the worker without starting it, including on Rust 1.93.
+static PRESENT_WORKER: OnceLock<Option<&'static PresentWorker>> = OnceLock::new();
+fn start_present_worker() -> Option<&'static PresentWorker> {
     let worker: &'static PresentWorker = Box::leak(Box::new(PresentWorker {
         queue: Mutex::new(None),
         wake: Condvar::new(),
@@ -138,7 +140,7 @@ static PRESENT_WORKER: LazyLock<Option<&'static PresentWorker>> = LazyLock::new(
             }
         });
     thread.ok().map(|_| worker)
-});
+}
 static PRESENT_ISSUED: AtomicU64 = AtomicU64::new(0);
 static PRESENT_DONE: AtomicU64 = AtomicU64::new(0);
 /// The view object of the presenting view's graph.
@@ -449,7 +451,7 @@ unsafe fn defer_present(output: *mut u8, handle: u64) -> bool {
     }
     // Fall back to synchronous presentation on startup failure or a drain timeout.
     if present_pending() || chain_pending() { return false; }
-    let Some(worker) = *PRESENT_WORKER else { return false; };
+    let Some(worker) = *PRESENT_WORKER.get_or_init(start_present_worker) else { return false; };
     // The node's own clearing of the output's busy byte, done here as it would have been before the Present.
     *((busy_host + 498) as *mut u8) = 0;
     let seq = PRESENT_ISSUED.load(Relaxed) + 1;
@@ -591,7 +593,7 @@ pub extern "C" fn CyberpunkVR_SubmitChainShutdown() {
     }
     // SAFETY: the module's own waits.
     let (presented, submitted) = unsafe { (wait_presented(), wait_submitted()) };
-    if let Some(Some(worker)) = LazyLock::get(&PRESENT_WORKER) {
+    if let Some(Some(worker)) = PRESENT_WORKER.get() {
         let _guard = worker.queue.lock().unwrap_or_else(|p| p.into_inner());
         worker.wake.notify_one();
     }

@@ -52,14 +52,16 @@ extern "C" {
 /// descriptors::MutationScope: the audit's borrowed ranges told a descriptor mutates (left when it was entered).
 struct Mutation(bool);
 impl Mutation {
+    #[inline]
     fn new() -> Self {
-        Mutation(crate::descriptor_audit::tracking_call(4, 0))
+        Mutation(crate::descriptor_audit::mutation_begin_fast())
     }
 }
 impl Drop for Mutation {
+    #[inline]
     fn drop(&mut self) {
         if self.0 {
-            crate::descriptor_audit::tracking_call(5, 0);
+            crate::descriptor_audit::mutation_end_fast();
         }
     }
 }

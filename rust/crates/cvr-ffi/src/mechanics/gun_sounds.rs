@@ -61,7 +61,14 @@ fn own_event(thing: Thing, soft: bool, speed: f64) -> &'static str {
 /// The surface's event for a material name (lower case); none for an unknown one (the thing's own sound alone).
 pub(super) fn surface_event(material: &str) -> Option<&'static str> {
     let m = material.to_lowercase();
-    SURFACES.iter().find(|(parts, _)| parts.iter().any(|p| m.contains(p))).map(|(_, e)| *e)
+    // "car" is a material token, not the prefix of carpet or cardboard.
+    SURFACES.iter().find(|(parts, _)| parts.iter().any(|p| {
+        if *p == "car" {
+            m.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| token == "car")
+        } else {
+            m.contains(p)
+        }
+    })).map(|(_, e)| *e)
 }
 fn soft(event: Option<&str>) -> bool {
     matches!(event, Some("ph_sand_soft" | "ph_carpet_soft" | "ph_trash_soft" | "lcm_fs_global_water_land"))
@@ -149,6 +156,9 @@ mod tests {
         assert_eq!(surface_event("dirt"), Some("ph_sand_soft"));
         assert_eq!(surface_event("unknown_thing"), None);
         assert!(soft(surface_event("carpet")));
+        assert_eq!(surface_event("mat_carpet.physmat"), Some("ph_carpet_soft"));
+        assert_eq!(surface_event("cardboard"), Some("ph_trash_soft"));
+        assert_eq!(surface_event("car_door"), Some("ph_metal_plate_hard"));
     }
     #[test]
     fn a_pistol_falls_and_knocks_not_rings() {

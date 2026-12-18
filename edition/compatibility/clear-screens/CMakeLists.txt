@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(ClearScreensVR LANGUAGES CXX)
+add_library(ClearScreensExposureMask SHARED Compatibility.cpp)
+target_include_directories(ClearScreensExposureMask PRIVATE "${SDK}/include")
+target_compile_features(ClearScreensExposureMask PRIVATE cxx_std_20)
+target_compile_definitions(ClearScreensExposureMask PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX RED4EXT_HEADER_ONLY)
+set_property(TARGET ClearScreensExposureMask PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

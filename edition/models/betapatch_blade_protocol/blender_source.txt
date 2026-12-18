@@ -1,0 +1,89 @@
+"""Blender 5.2. Build the standalone hybrid blade using our existing metal and graphite palette."""
+import bpy,bmesh,numpy as np,json,math,hashlib,copy,base64,sys
+from pathlib import Path as P
+w=P(__file__).parent
+def args():
+    a=sys.argv[sys.argv.index('--')+1:]
+    return P(a[0]),P(a[1]),P(a[2])
+template,palette,out=args()
+colors=np.array([list(bytes.fromhex(c)) for c in json.loads(palette.read_text())],dtype=float)
+doc=json.loads(template.read_bytes());r=doc['Data']['RootChunk'];b=r['renderResourceBlob']['Data'];h=b['header']
+bpy.ops.wm.read_factory_settings(use_empty=True)
+mesh=bpy.data.meshes.new('Mantis sliding edge')
+g=bmesh.new()
+paints=[]
+def mat(hex,metal=True):
+    val=(hex,metal)
+    if val not in paints:paints.append(val)
+    return paints.index(val)
+def point(x,y,z):return g.verts.new((x*.001,y*.001,z*.001))
+steel=mat('8495a1');honed=mat('e0ebf0');blued=mat('3d4856');graph=mat('171e25',False);black=mat('10151c'); red=mat('e74628',False)
+def face(v,m):
+    f=g.faces.new(v);f.material_index=m
+def rail(loop,colors,caps):
+    for a,c in zip(loop,loop[1:]):
+        for i,m in enumerate(colors):
+            j=(i+1)%len(a);face([a[i],a[j],c[j],c[i]],m)
+    face(loop[0][::-1],caps);face(loop[-1],caps)
+# Ground bevels, asymmetrical curved spine and needle tip. The local Y axis is the damage segment.
+profiles=[(-9,7,12,-10),(17,7,14,-13),(38,5.7,17,-15),(58,5.6,14,-19),(112,5,15,-23),(201,4.4,11,-24),(285,3.9,3,-23),(351,3.1,-3,-20),(397,2,-4,-14),(424,.9,-1,-7),(440,.16,.12,-.13)]
+rows=[]
+for y,a,top,low in profiles:
+    span=top-low
+    rows.append([point(x*a,y,low+z*span) for x,z in [(-.72,1),(.72,1),(1,.92),(.97,.78),(.63,.68),(.8,.46),(.67,.28),(.08,0),(-.08,0),(-.67,.28),(-.8,.46),(-.63,.68),(-.97,.78),(-1,.92)]])
+rail(rows,[blued,honed,steel,black,graph,steel,honed,honed,honed,steel,graph,black,steel,honed],blued)
+def plate(x,thick,shape,m):
+    rail([[point(x+dx,y,z) for y,z in shape] for dx in [-thick/2,thick/2]],[m]*len(shape),m)
+def ring(y,z,rad,width,metal,x=0):
+    rail([[point(x+dx,y+v*math.cos(a),z+v*math.sin(a)) for a in [math.tau*i/32 for i in range(32)]] for dx,v in [(-width/2,rad*.89),(-width*.44,rad),(width*.44,rad),(width/2,rad*.89)]],[metal]*32,metal)
+# Recessed root plates, articulated wrist linkage, pins and insulated actuator.
+plate(0,19,[(-68,-64),(-73,-51),(-26,1),(7,11),(17,-7),(-19,-26),(-51,-68)],blued)
+plate(0,14,[(-105,-90),(-107,-79),(-43,-52),(-17,-2),(1,-6),(-22,-65)],black)
+for sign in [-1,1]:
+    plate(sign*10,2,[(-69,-57),(-65,-49),(-24,-4),(1,5),(3,-9),(-21,-20),(-53,-61)],steel)
+    plate(sign*11.3,.75,[(-58,-50),(-23,-11),(-13,-9),(-19,-15),(-54,-52)],graph)
+    plate(sign*7.6,2,[(-12,9),(10,17),(30,16),(50,11),(44,-6),(23,-13),(-5,-8)],blued)
+    plate(sign*8.8,.6,[(16,9),(44,8),(30,4),(16,4)],red)
+    for y in range(56,135,11):
+        plate(sign*(5.8-(y-56)*.01),.7,[(y,12),(y+6,12),(y+9,8),(y+3,8)],black)
+for y,z,a in [(-60,-55,13),(-28,-16,8),(0,0,17),(32,1,6)]:
+    ring(y,z,a,25,black);ring(y,z,a*.83,27,steel);ring(y,z,a*.56,28,graph);ring(y,z,a*.27,29,red if a==17 else blued)
+g.normal_update();bmesh.ops.recalc_face_normals(g,faces=list(g.faces));assert all(e.is_manifold for e in g.edges)
+g.to_mesh(mesh);g.free()
+for color,_ in paints:
+    m=bpy.data.materials.new(color);m.diffuse_color=tuple((v/255)**2.2 for v in bytes.fromhex(color))+(1,);mesh.materials.append(m)
+bpy.context.collection.objects.link(bpy.data.objects.new(mesh.name,mesh));mesh.calc_loop_triangles()
+bpy.ops.wm.save_as_mainfile(filepath=str(w/'hybrid.blend'))
+points=np.array([v.co[:] for v in mesh.vertices]);norm=np.array([n.vector[:] for n in mesh.corner_normals])
+tan=np.cross(np.where((abs(norm[:,2])>.96)[:,None],[0,1,0],[0,0,1]),norm);tan/=np.maximum(np.linalg.norm(tan,axis=1,keepdims=True),1e-8)
+def pack(n,w):
+    v=np.rint((n.clip(-1,1)+1)*511.5).astype('<u4')
+    return v[:,0]+(v[:,1]<<10)+(v[:,2]<<20)+(np.uint32(w)<<30)
+lo=points.min(0);hi=points.max(0);off=(lo+hi)*.5;scale=(hi-lo)*.5001
+for j,k in enumerate('XYZ'):
+    h['quantizationScale'][k]=float(scale[j]);h['quantizationOffset'][k]=float(off[j])
+    r['boundingBox']['Min'][k]=float(lo[j]-.00001);r['boundingBox']['Max'][k]=float(hi[j]+.00001)
+vb=bytearray();ib=bytearray();chunks=[];lookup=r['appearances'][0]['Data']
+keep=[2,3];names=[]
+for n,j in enumerate(keep):
+    tag=r['materialEntries'][j]['name'];names.append(tag);r['materialEntries'][j]['index']=n
+    assert tag['$value']==('metal' if not n else 'matte')
+    tri=[t for t in mesh.loop_triangles if paints[t.material_index][1]==(not n)]
+    ids=np.array([idx for t in tri for idx in t.loops[::-1]])
+    pos=points[[mesh.loops[int(idx)].vertex_index for idx in ids]]
+    nv=len(pos);xyz=np.zeros((nv,4),'<i2');xyz[:,:3]=np.rint((pos-off)/scale*32767);xyz[:,3]=32767
+    def cell(p):return int(np.argmin(((colors-list(bytes.fromhex(p)))**2).sum(1)))
+    uv=np.array([((v%32+.5)/32,(31-v//32+.5)/32) for c,m in paints for v in [cell(c)]],'<f2')
+    vals=uv[[t.material_index for t in tri for k in range(3)]]
+    c=copy.deepcopy(h['renderChunkInfos'][j]);ov=c['chunkVertices']['byteOffsets']['Elements']
+    assert nv<65536
+    for a,data in enumerate([xyz.tobytes(),vals.tobytes(),np.stack([pack(norm[ids],1),pack(tan[ids],0)],axis=1).astype('<u4').tobytes(),bytes(nv*8)]):
+        vb+=bytes(-len(vb)%16);ov[a]=len(vb);vb+=data
+    ib+=bytes(-len(ib)%4);c['chunkIndices']['teOffset']=len(ib)
+    ib+=np.arange(nv,dtype='<u2').tobytes();c['numVertices']=c['numIndices']=nv;chunks.append(c)
+for k in ['materialEntries','externalMaterials']:r[k]=[r[k][i] for i in keep]
+lookup['chunkMaterials']=names;r['appearances']=r['appearances'][:1];h['renderChunkInfos']=chunks;h['topology']=h['topology'][:2]
+h['vertexBufferSize']=len(vb);vb+=bytes(-len(vb)%1024);h['indexBufferOffset']=len(vb);h['indexBufferSize']=len(ib)
+buf=vb+ib;b['renderBuffer']['Bytes']=base64.b64encode(buf).decode();r['geometryHash']=str(int.from_bytes(hashlib.sha256(buf).digest()[:8],'little'))
+out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(doc))
+print('Blade',lo,hi,len(mesh.loop_triangles),out)

@@ -4,6 +4,26 @@
 //!
 //! The Rust build's overlay reads it through `sight_line_offset`; the unit tests below cover each condition.
 
+// Native reticle panels supply the only aim mark inside a mounted, non-sniper sight.
+// The renderer checks the separately timestamped bore offset before hiding the laser.
+static THROUGH_ATTACHMENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn through_attachment(active: bool) {
+    THROUGH_ATTACHMENT.store(active, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn uses_native_reticle(fresh_line: bool, launcher: bool) -> bool {
+    fresh_line && !launcher && THROUGH_ATTACHMENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn only_a_live_attachment_hides_the_laser() {
+    through_attachment(true);
+    assert!(uses_native_reticle(true, false));
+    assert!(!uses_native_reticle(false, false));
+    assert!(!uses_native_reticle(true, true));
+    through_attachment(false);
+    assert!(!uses_native_reticle(true, false));
+}
+
 /// The offset for a shot along `forward`, from the published `offset` at `tick` (0 none), `now` the current tick.
 pub fn sight_line_offset(enabled: bool, tick: u64, now: u64, offset: [f32; 3], forward: [f32; 3]) -> Option<[f32; 3]> {
     if !enabled || tick == 0 || now.wrapping_sub(tick) > 250 {

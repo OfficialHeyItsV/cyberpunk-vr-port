@@ -12,6 +12,20 @@ pub(in crate::mechanics) fn tracked_limit(seconds: f64) -> f64 {
     ((seconds + 1.0 / 90.0) * 42.0).min(0.85)
 }
 
+// No gap is ever used as an attack. Only the next, independently
+// verified stroke may start from an unchanged pose after a short hitch.
+pub(in crate::mechanics) fn rest_after_hitch(dt: f64, travel: f64, turn: f64) -> bool {
+    dt > 0.100 && dt <= 0.200 && (0.0..=0.015).contains(&travel) && (0.0..=0.05).contains(&turn)
+}
+
+#[test]
+fn hitch_is_not_a_tracking_jump() {
+    assert!(rest_after_hitch(0.148, 0.0, 0.0));
+    for (dt, travel, turn) in [(0.098,0.,0.), (0.205,0.,0.), (0.148,0.49,0.), (0.148,0.,0.2), (0.148,f64::NAN,0.)] {
+        assert!(!rest_after_hitch(dt,travel,turn));
+    }
+}
+
 // w_katana__common in hand_collision/weapon_shapes.json. Use the centre of
 // the last mesh section when the attachment is missing or still at the grip.
 pub(super) const KATANA_TIP: [f32; 4] = [0.0, -0.0551, 0.9177, 0.0];

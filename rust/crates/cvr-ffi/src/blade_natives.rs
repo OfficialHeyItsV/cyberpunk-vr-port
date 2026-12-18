@@ -383,6 +383,7 @@ fn visit_padded_contacts(
     if component.is_null() {
         return -1;
     }
+    let pad = skin.clamp(0.0, 0.25);
     let mut missing = 0;
     visit_shapes(component, |item| {
         // a capsule (a person's shapes), else a box (a mech's): its centre and largest half extent, its first axis and
@@ -413,7 +414,8 @@ fn visit_padded_contacts(
                 **occupied = match &obb {
                     Some((bc_, bax, h)) => {
                         let (g2, e2) = (in_box(&g, bc_, bax), in_box(&local[3], bc_, bax));
-                        bc::sweep_box(&g2, &e2, &g2, &e2, h).depth > 0.0
+                        let hp = [h[0] + pad, h[1] + pad, h[2] + pad];
+                        bc::sweep_box(&g2, &e2, &g2, &e2, &hp).depth > 0.0
                     }
                     None => bc::sweep_capsule(&g, &local[3], &g, &local[3], &c, &ax, center[3] + skin, axis[3]).depth > 0.0,
                 };
@@ -422,7 +424,8 @@ fn visit_padded_contacts(
         let hit = match &obb {
             Some((bc_, bax, h)) => {
                 let b = local.map(|p| in_box(&p, bc_, bax));
-                bc::sweep_box(&b[0], &b[1], &b[2], &b[3], h)
+                let hp = [h[0] + pad, h[1] + pad, h[2] + pad];
+                bc::sweep_box(&b[0], &b[1], &b[2], &b[3], &hp)
             }
             None => bc::sweep_capsule(&local[0], &local[1], &local[2], &local[3], &c, &ax, center[3] + skin, axis[3]),
         };

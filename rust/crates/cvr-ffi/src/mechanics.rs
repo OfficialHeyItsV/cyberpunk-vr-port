@@ -88,11 +88,14 @@ mod belt_pin_contact;
 mod belt_poses;
 mod boards;
 mod braindance_hud;
+mod door_panel;
+mod door_panel_poses;
 mod force_fpp;
 mod hand_collision;
 mod vehicle_hands;
 mod blade;
 mod blade_probe;
+mod blade_protocol;
 mod subtitle_probe;
 mod car_hands_probe;
 mod hold;
@@ -152,6 +155,7 @@ mod dev_devices;
 pub(crate) mod quickboot;
 pub(crate) mod arm_b;
 mod aim_threat;
+mod camera_assist_guard;
 mod attachment_recoil;
 pub(crate) mod launcher_ready;
 pub(crate) mod journal_watch;
@@ -199,6 +203,8 @@ mod menu_data;
 #[allow(dead_code)]
 mod menu_gsettings;
 #[allow(dead_code)]
+mod menu_modsettings;
+#[allow(dead_code)]
 mod menu_pictures;
 #[allow(dead_code)]
 mod menu_ink;
@@ -224,6 +230,8 @@ mod menu_crafting;
 mod menu_trade;
 mod menu_appearance;
 mod menu_frame;
+#[allow(dead_code)]
+mod menu_shard;
 mod menu_wardrobe;
 mod phone_badge;
 pub(crate) mod menu_tooltip;
@@ -279,7 +287,9 @@ mod smoke;
 mod smoke_toss;
 mod story_attention;
 mod view;
+mod vr_healing;
 mod vr_overlay;
+mod vr_perks;
 mod vrcam_select;
 mod vrik;
 mod vrik_mirror;
@@ -450,6 +460,51 @@ pub unsafe extern "C" fn VRBallStatus(_this: *mut c_void, frame: *mut StackFrame
     }
 }
 
+/// Ensure our self-contained CET Lua bridge for Native Settings UI / MCM is synced when CET is installed.
+pub(crate) fn ensure_mod_settings_cet_bridge() {
+    menu_modsettings::ensure_cet_bridge();
+}
+
+/// VRModSettingsPoll() -> String: next JSON command from the VR Mod Settings UI for the CET Lua bridge ("" when idle).
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn VRModSettingsPoll(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    // SAFETY: the engine's frame and result slot (a constructed String).
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.finish_params();
+        }
+        if !out.is_null() {
+            let cmd = menu_modsettings::bridge_poll();
+            red4ext_abi::cstring::CString::assign(out.cast(), &cmd);
+        }
+    }
+}
+
+/// VRModSettingsSubmit(payload: String) -> Bool: receives JSON response from the CET Lua bridge.
+///
+/// # Safety
+/// The engine's native call.
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn VRModSettingsSubmit(_this: *mut c_void, frame: *mut StackFrame, out: *mut c_void, _unused: i64) {
+    let mut payload = red4ext_abi::cstring::CString::empty();
+    // SAFETY: the engine's frame and Bool result slot.
+    unsafe {
+        if let Some(frame) = frame.as_mut() {
+            frame.get_parameter(&mut payload);
+            frame.finish_params();
+        }
+        let ok = menu_modsettings::bridge_submit(payload.as_str());
+        if !out.is_null() {
+            *out.cast::<bool>() = ok;
+        }
+    }
+}
+
 /// VRIKCyberwareStatus() -> String: the change's state (idle, holstering, equipping, drawing, ready, an error).
 ///
 /// # Safety
@@ -510,7 +565,7 @@ pub unsafe extern "C" fn update(_app: *mut GameApplication) -> bool {
     // 2.50 has no validated 2.51 ReflexSleep address. Pace once at the start of the
     // main-thread Running callback, before sampling poses, outside every mod lock.
     // The upstream presenter falls back to render-thread pacing when this stops ticking.
-    cvr_gpu::framegen_core::cvr_framegen_pace_game_thread();
+    cvr_gpu::framegen_core::pace_game_thread(cvr_gpu::framegen_core::cvr_framegen_now_ms());
     let span = cvr_host::hitch::start();
     crate::record_guard::start();
     let keep = cvr_host::guard::guard("the mechanics' update", false, update_frame);
@@ -538,9 +593,26 @@ macro_rules! each {
     };
 }
 
+#[inline]
+pub(in crate::mechanics) fn is_lobby_active() -> bool {
+    cvr_render::menu_lobby::active()
+}
+
+#[inline]
+pub(in crate::mechanics) fn weapon_in_left_hand() -> bool {
+    cvr_rig::vrik::cyberware_natives::weapon_in_left_hand()
+}
+
+#[inline]
+pub(in crate::mechanics) fn is_left_handed() -> bool {
+    // SAFETY: live control read (same as VRLeftHanded native).
+    unsafe { cvr_rig::vrik::cyberware_natives::left_handed() }
+}
+
 fn update_frame() -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    // the frame's one GetActiveWeapon and its entity ids (frame_active_weapon), let go when this returns
+    // the frame's one GetPlayer, GetActiveWeapon and entity ids, all released when this returns
+    let _player_frame = crate::anim_lookup::player_frame_begin();
     let _weapon_frame = weapon_frame_begin();
     {
         // The lobby is the main menu's: it ticks before the world's player exists.
@@ -592,6 +664,7 @@ fn update_frame() -> bool {
     let dt = dt.unwrap_or(0.016);
     each! {
         vrik::tick(dt);
+        vr_perks::tick(dt);
         vrik_mirror::tick(f64::from(dt));
         // SAFETY: C++ face tracking tick (src/Anim/FaceTracking.cpp).
         unsafe { cvr_cpp_face_tick() };
@@ -599,12 +672,16 @@ fn update_frame() -> bool {
         world_markers::coop_markers_tick();
         world_markers::smart_markers_tick();
         force_fpp::tick(dt);
+        camera_assist_guard::tick();
         weapon::tick(dt);
+        blade_protocol::tick(dt);
         weapon_combat::tick(dt);
         weapon_grip::tick(dt);
+        blade::pierce::tick(dt);
         gun_flight::tick(dt);
         holster::tick(dt);
         belt::tick(dt);
+        vr_healing::tick(dt);
         reload::tick(dt);
         smoking::tick(dt);
         basketball::tick(dt);
@@ -654,6 +731,7 @@ fn update_frame() -> bool {
         // CMP-01..04 (r105): after the keypad's panel is known, before reach (the pointing hand's trigger is this frame's)
         computer_pointer::tick(dt);
         world_touch::tick(dt);
+        door_panel::tick(dt);
         reach::tick(dt);
         optics::tick(dt);
         hands_only::tick(dt);
@@ -679,6 +757,8 @@ fn update_frame() -> bool {
 /// `Handle<gameItemData>` / `Handle<gameItemObject>` / `InventoryDataManagerV2` is ever dropped
 /// after `gameStatsSystem` has cleared (which NULL-derefs at `Cyberpunk2077.exe+0x196725`).
 pub(in crate::mechanics) fn detach_session_handles() {
+    crate::anim_lookup::clear_frame_player();
+    crate::anim_lookup::clear_animation_system_cache();
     coop_props::forget();
     holster::ask_release();
     hand_collision::detach();
@@ -689,9 +769,11 @@ pub(in crate::mechanics) fn detach_session_handles() {
     melee::detach();
     blade::detach();
     blade::pose_reset();
+    blade_protocol::detach();
     boards::detach();
     weapon::detach();
     reach::detach_session();
+    door_panel::detach();
     ball::detach();
     world_touch::detach();
     // CMP-02 (r105): the laser's handles
@@ -700,11 +782,14 @@ pub(in crate::mechanics) fn detach_session_handles() {
     hud_hints::detach();
     hud_panel::detach();
     force_fpp::detach();
+    camera_assist_guard::detach();
     aim_threat::detach();
     menu_wheel::detach();
     menu_main::detach();
     ladder::clear_captured();
     driving::modal_list(None);
+    vr_healing::detach();
+    vr_perks::detach();
 }
 
 /// Once, from the first frame with a player: every class static, scripted static, game system getter and plugin
@@ -803,7 +888,9 @@ pub unsafe extern "C" fn exit(_app: *mut GameApplication) -> bool {
         // SHD-06: the data shard's scroll listener let go (hud_panel.lua M.shutdown)
         data_shard::shutdown();
         vr_overlay::shutdown();
+        vr_perks::shutdown();
         world_touch::shutdown();
+        door_panel::shutdown();
         reach::shutdown();
         optics::shutdown();
         hands_only::shutdown();
@@ -1577,7 +1664,7 @@ pub unsafe extern "C" fn VRWorldMapController(_this: *mut c_void, frame: *mut St
 /// previous one's effect. A failure releases the effect and warns once; the Running state's exit releases it.
 mod physical_crouch {
     use super::Held;
-    use crate::script_call::{call_handle, method, static_function, invoke, Value};
+    use crate::script_call::{call_handle, invoke, method, static_function_for, Value};
     use cvr_host::log;
     use red4ext_abi::cname::CName;
     use red4ext_abi::handle::Handle;
@@ -1633,6 +1720,9 @@ mod physical_crouch {
         Ok(())
     }
     /// A static helper called for its effect, whatever it returns.
+    /// Uses `static_function_for` so Redscript/CET mod overload reordering (e.g. placing 4-arg
+    /// `StatusEffectHelper::ApplyStatusEffect;GameObjectTweakDBIDEntityIDEntityID` before the 2-arg
+    /// overload) still resolves the exact matching overload.
     fn static_call(class: &str, name: &str, values: &[Value]) -> Result<(), String> {
         // ApplyStatusEffect also has overloads with a required instigator.
         // The two-argument call needs the variant with an optional delay.
@@ -1642,9 +1732,11 @@ mod physical_crouch {
         unsafe { invoke::<()>(core::ptr::null_mut(), f, values) }.ok_or_else(|| format!("{class}.{name} failed"))
     }
     fn has_tag(player: &Handle, tag: &core::ffi::CStr) -> Result<bool, String> {
-        let f = static_function("StatusEffectSystem", "ObjectHasStatusEffectWithTag").ok_or("no ObjectHasStatusEffectWithTag")?;
+        let values = [Value::Handle(player), Value::U64(CName::add(tag).0)];
+        let f = static_function_for("StatusEffectSystem", "ObjectHasStatusEffectWithTag", &values)
+            .ok_or("no ObjectHasStatusEffectWithTag")?;
         // SAFETY: as in static_call.
-        unsafe { invoke::<bool>(core::ptr::null_mut(), f, &[Value::Handle(player), Value::U64(CName::add(tag).0)]) }
+        unsafe { invoke::<bool>(core::ptr::null_mut(), f, &values) }
             .ok_or_else(|| "ObjectHasStatusEffectWithTag failed".into())
     }
 
@@ -1716,7 +1808,7 @@ mod physical_crouch {
             if anchor[3] > 0.5 {
                 static_call("AnimationControllerComponent", "SetInputVector",
                     &[Value::Handle(player), Value::U64(CName::add(c"vr_physical_crouch_camera_anchor").0), Value::Ptr(anchor.as_ptr().cast())])?;
-                static_call("StatusEffectHelper", "ApplyStatusEffect", &[Value::Handle(player), Value::Ptr((&effect as *const u64).cast())])?;
+                static_call("StatusEffectHelper", "ApplyStatusEffect", &[Value::Handle(player), Value::U64(effect)])?;
             }
         } else if applied && !wanted {
             release(player.instance)?;
@@ -1731,13 +1823,18 @@ mod physical_crouch {
             return;
         }
         s.elapsed = 0.0;
-        if let Err(error) = update(&mut s) {
-            if s.owner.as_ref().is_none_or(|owner| release(owner.0.instance).is_ok()) {
-                feedback(-1, 0);
+        match update(&mut s) {
+            Ok(()) => {
+                s.warned = false;
             }
-            if !s.warned {
-                s.warned = true;
-                log!("[PhysicalCrouch] {error}\n");
+            Err(error) => {
+                if s.owner.as_ref().is_none_or(|owner| release(owner.0.instance).is_ok()) {
+                    feedback(-1, 0);
+                }
+                if !s.warned {
+                    s.warned = true;
+                    log!("[PhysicalCrouch] {error}\n");
+                }
             }
         }
     }
@@ -2529,8 +2626,10 @@ pub(crate) mod crosshair {
 /// never the car already driven. A failure reports once until it passes.
 mod driving {
     use super::belt::{cn, h, m, model_basis, qmul, qrot, WorldTransform};
+    use super::lobby_rtti as rt;
     use crate::script_call::{call_handle, game_instance, invoke_handle, method, native_class_function, Value};
     use cvr_host::log;
+    use cvr_rig::vrik::steer_curve::{set_vehicle_steer_class, VehicleSteerClass};
     use red4ext_abi::cname::CName;
     use red4ext_abi::handle::Handle;
     use std::sync::Mutex;
@@ -2553,6 +2652,8 @@ mod driving {
         horn_said: bool,
         /// r34: the crash and bump knocks' reading of the car (jolt_tick).
         jolt: Jolt,
+        last_class_vehicle: usize,
+        last_class_summary: String,
     }
     // SAFETY: the game thread's alone (the mechanics' frame and the popup's script hooks).
     unsafe impl Send for State {}
@@ -2568,6 +2669,8 @@ mod driving {
             horn_on: false,
             horn_said: false,
             jolt: Jolt::new(),
+            last_class_vehicle: 0,
+            last_class_summary: String::new(),
         })
     }
 
@@ -2684,7 +2787,225 @@ mod driving {
         cvr_rig::vrik::wheel_grab::set_cabin_slot(p.map(|v| v as f32), q.map(|v| v as f32));
     }
 
+    /// Classifies a car into `Sport`, `Standard`, or `Heavy` from shipped TweakDB runtime fields
+    /// (`player_audio_resource`, `twintoneModelName`, optional `ToStringDEBUG` record name, drive-model mass, UI horsepower).
+    fn classify_vehicle_steer_class(
+        audio_res: &str,
+        twintone: &str,
+        record_debug: &str,
+        has_tank_drive: bool,
+        mass_kg: f32,
+        horsepower: f32,
+    ) -> VehicleSteerClass {
+        if has_tank_drive {
+            return VehicleSteerClass::Heavy;
+        }
+        let hay = format!("{} {} {}", audio_res, twintone, record_debug).to_ascii_lowercase();
+        let has_any = |tokens: &[&str]| tokens.iter().any(|t| hay.contains(t));
+
+        // 1. Heavy trucks, armored APCs, heavy SUVs, delivery vans, and >= 2450 kg chassis.
+        const HEAVY_TOKENS: &[&str] = &[
+            "utility4",
+            "kaukaz",
+            "bratsk",
+            "zeya",
+            "centurion",
+            "legatus",
+            "atilla",
+            "behemoth",
+            "hellhound",
+            "emperor",
+            "merrimac",
+            "larimore",
+            "supron_kurtz",
+            "columbus",
+            "truck",
+            "van",
+            "bus",
+            "coach",
+            "tank",
+            "apc",
+            "heavy",
+            "cargo",
+            "basilisk",
+            "manticore",
+        ];
+        if has_any(HEAVY_TOKENS) || mass_kg >= 2450.0 {
+            return VehicleSteerClass::Heavy;
+        }
+
+        // 2. Hypercars, sports cars, rally/performance builds (excluding the heavy 6-wheel Alvarado cruiser).
+        const SPORT_TOKENS: &[&str] = &[
+            "v_sport1",
+            "rayfield",
+            "caliburn",
+            "aerondight",
+            "herrera",
+            "outlaw",
+            "riptide",
+            "quadra",
+            "turbo_r",
+            "type_66",
+            "type66",
+            "sport_r7",
+            "porsche",
+            "911",
+            "shion",
+            "semimaru",
+            "deleon",
+            "hozuki_sti",
+            "hozuki_sport",
+            "quartz_nomad",
+            "quartz_bandit",
+            "hypercar",
+            "supercar",
+            "ferrari",
+            "lambo",
+            "lamborghini",
+            "mclaren",
+            "bugatti",
+            "pagani",
+            "koenigsegg",
+            "corvette",
+            "viper",
+            "gt3",
+            "gt4",
+            "gtr",
+            "gt_r",
+            "formula",
+            "race",
+            "aston",
+            "maserati",
+            "lotus",
+            "nsx",
+            "supra",
+            "skyline",
+            "silvia",
+            "camaro",
+            "mustang",
+            "challenger",
+            "charger",
+            "huracan",
+            "aventador",
+            "chiron",
+            "veyron",
+            "senna",
+        ];
+        let is_alvarado = hay.contains("alvarado");
+        if !is_alvarado && (has_any(SPORT_TOKENS) || (hay.contains("v_sport2") && !is_alvarado)) {
+            return VehicleSteerClass::Sport;
+        }
+        // Physics fallback for modded sports/supercars with arbitrary names: high power-to-weight on light/mid chassis.
+        if !is_alvarado && mass_kg > 0.0 && mass_kg <= 2000.0 && (horsepower >= 450.0 || (horsepower / mass_kg) >= 0.27) {
+            return VehicleSteerClass::Sport;
+        }
+        VehicleSteerClass::Standard
+    }
+
+    /// Reads the mounted car's TweakDB record once per mount and publishes its steering class to `steer_curve`.
+    fn publish_steer_class(s: &mut State, mounted_id: usize, vehicle: &Handle) {
+        s.last_class_vehicle = mounted_id;
+        if m::<bool>(vehicle, "IsA", &[cn("vehicleCarBaseObject")]) != Ok(true) {
+            set_vehicle_steer_class(mounted_id, VehicleSteerClass::Standard);
+            return;
+        }
+        let rec = rt::obj(vehicle, "GetRecord", &[]);
+        if rec.is_null() {
+            set_vehicle_steer_class(mounted_id, VehicleSteerClass::Standard);
+            return;
+        }
+        let audio_res = rt::call(&rec, "Player_audio_resource", &[]).map(|o| rt::Val::of(&o).text()).unwrap_or_default();
+        let twintone = rt::call(&rec, "TwintoneModelName", &[]).map(|o| rt::Val::of(&o).text()).unwrap_or_default();
+        let rec_id = rt::call(&rec, "GetID", &[]).map_or(0u64, |o| {
+            // SAFETY: TweakDBID is an 8-byte value.
+            unsafe { *(o.as_ptr() as *const u64) }
+        });
+        let record_debug = if rec_id != 0 {
+            rt::static_call("TDBID", "ToStringDEBUG", &[rt::A::Name(rec_id)])
+                .map(|o| rt::Val::of(&o).text())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let has_tank_drive = !rt::obj(&rec, "TankDriveModelDataHandle", &[]).is_null();
+        let drive = rt::obj(&rec, "VehDriveModelDataHandle", &[]);
+        let ui = rt::obj(&rec, "VehicleUIDataHandle", &[]);
+        let mut mass_kg = if !drive.is_null() {
+            let tm = rt::num(&drive, "Total_mass", &[]).unwrap_or(0.0) as f32;
+            if tm > 0.0 { tm } else { rt::num(&drive, "Chassis_mass", &[]).unwrap_or(0.0) as f32 }
+        } else {
+            0.0
+        };
+        let mut hp = 0.0f32;
+        if !ui.is_null() {
+            if mass_kg <= 0.0 {
+                mass_kg = rt::num(&ui, "Mass", &[]).unwrap_or(0.0) as f32;
+            }
+            hp = rt::num(&ui, "Horsepower", &[]).unwrap_or(0.0) as f32;
+        }
+        let class = classify_vehicle_steer_class(&audio_res, &twintone, &record_debug, has_tank_drive, mass_kg, hp);
+        set_vehicle_steer_class(vehicle.instance as usize, class);
+        if mounted_id != vehicle.instance as usize {
+            set_vehicle_steer_class(mounted_id, class);
+        }
+        let summary = format!(
+            "{} (audio={:?}, twintone={:?}, mass={:.0}kg, hp={:.0})",
+            class.label(),
+            audio_res,
+            twintone,
+            mass_kg,
+            hp
+        );
+        s.last_class_summary = summary.clone();
+        log!("[driving] steer class: {summary}\n");
+    }
+
+    pub(in crate::mechanics) fn dev_status() -> String {
+        let mounted_id = crate::player_camera_state::cvr_mounted_vehicle_identity();
+        let live_class = cvr_rig::vrik::steer_curve::vehicle_steer_class(mounted_id);
+        let summary = {
+            let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
+            let s = state(&mut guard);
+            if mounted_id == 0 {
+                "on foot".to_string()
+            } else if s.last_class_summary.is_empty() {
+                "unclassified".to_string()
+            } else {
+                s.last_class_summary.clone()
+            }
+        };
+        // SAFETY: read-only diagnostic snapshot of exported floats.
+        let dbg = unsafe { core::ptr::read_volatile(&raw const cvr_rig::vrik::steer_curve::CyberpunkVR_WheelRoadDebug) };
+        format!(
+            "mounted={mounted_id:#x} live_class={} detail=[{summary}] debug(applied={:.0} own_max={:.1} M={:.1} |n|={:.2} c0={:.2} taper={:.2} road={:.1}deg alt={:.0})",
+            live_class.label(),
+            dbg[0],
+            dbg[1],
+            dbg[2],
+            dbg[3],
+            dbg[4],
+            dbg[5],
+            dbg[6],
+            dbg[7]
+        )
+    }
+
     fn update(s: &mut State, dt: f32) -> Result<(), String> {
+        let mounted_id = crate::player_camera_state::cvr_mounted_vehicle_identity();
+        if mounted_id == 0 {
+            if s.last_class_vehicle != 0 {
+                s.last_class_vehicle = 0;
+                s.last_class_summary.clear();
+                set_vehicle_steer_class(0, VehicleSteerClass::Standard);
+            }
+        } else if mounted_id != s.last_class_vehicle {
+            let mut player = Handle::null();
+            // SAFETY: GetPlayer(GameInstance) into a handle of ours.
+            unsafe { crate::anim_lookup::get_player(&mut player) };
+            if let Some(vehicle) = (!player.is_null()).then(|| mounted_vehicle(&player)).flatten() {
+                publish_steer_class(s, mounted_id, &vehicle);
+            }
+        }
         // SAFETY: the wheel's state.
         let state = unsafe { cvr_anim_wheel_control_state() };
         if state % 4 != 0 {
@@ -2977,6 +3298,88 @@ mod driving {
         if let Some(s) = guard.as_mut() {
             s.modal_list = None;
             jolt_stop(&mut s.jolt, "the mod was shut down");
+            s.last_class_vehicle = 0;
+            s.last_class_summary.clear();
+        }
+        set_vehicle_steer_class(0, VehicleSteerClass::Standard);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn classifies_vanilla_and_modded_vehicle_classes() {
+            // Sport / Hypercars (including armored Caliburn!)
+            assert_eq!(classify_vehicle_steer_class("v_car_rayfield_caliburn", "rayfield.caliburn", "", false, 1750.0, 1660.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_porsche_911_turbo", "", "", false, 1290.0, 296.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_quadra_turbo_r_vtek", "quadra.turbo", "", false, 1500.0, 740.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_mizutani_shion", "", "", false, 1500.0, 320.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_herrera_outlaw", "herrera.outlaw", "", false, 1895.0, 755.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_yaiba_semimaru", "yaiba.semimaru", "", false, 1750.0, 1690.0), VehicleSteerClass::Sport);
+            assert_eq!(classify_vehicle_steer_class("v_car_villefort_deleon", "", "", false, 1930.0, 390.0), VehicleSteerClass::Sport);
+            // Modded supercar via physics power-to-weight fallback
+            assert_eq!(classify_vehicle_steer_class("v_car_custom_mod", "", "", false, 1450.0, 580.0), VehicleSteerClass::Sport);
+
+            // Standard sedans, compacts, coupes, cruisers
+            assert_eq!(classify_vehicle_steer_class("v_car_archer_hella", "", "", false, 1800.0, 212.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_villefort_cortes", "villefort.cortes", "", false, 1930.0, 333.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_makigai_maimai", "makigai.maimai", "", false, 960.0, 70.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_thorton_galena", "", "", false, 1100.0, 150.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_chevalier_thrax", "chevalier.thrax", "", false, 2140.0, 388.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_villefort_alvarado_cabrio", "villefort.alvarado.basic", "", false, 2350.0, 407.0), VehicleSteerClass::Standard);
+            assert_eq!(classify_vehicle_steer_class("v_car_makigai_tanishi", "makigai.tanishi", "", false, 1480.0, 275.0), VehicleSteerClass::Standard);
+
+            // Heavy trucks, APCs, heavy SUVs, delivery vans
+            assert_eq!(classify_vehicle_steer_class("v_car_kaukaz_bratsk", "", "", false, 8000.0, 547.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_chevalier_emperor", "chevalier.emperor", "", false, 2860.0, 529.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_militech_hellhound", "", "", false, 3500.0, 820.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_militech_atilla", "", "", false, 9380.0, 515.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_thorton_merrimac", "", "", false, 2690.0, 633.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_mahir_supron_kurtz", "", "", false, 2400.0, 349.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_villefort_columbus", "villefort.columbus", "", false, 2100.0, 210.0), VehicleSteerClass::Heavy);
+            assert_eq!(classify_vehicle_steer_class("v_car_custom_rig", "", "", true, 1800.0, 400.0), VehicleSteerClass::Heavy);
+        }
+
+        #[test]
+        fn steer_curve_classes_are_ordered_monotonic_and_lock_preserving() {
+            use cvr_rig::vrik::steer_curve::{boosted_input, steer_ratio, vehicle_steer_class};
+
+            let base_share = 0.48f32;
+            let eval_road_frac = |n: f32, class: VehicleSteerClass| -> f32 {
+                let x = boosted_input(n, class);
+                steer_ratio(n, n, x, base_share, class) * n
+            };
+            let baseline = |n: f32| n * (base_share + (1.0 - base_share) * n);
+
+            for cabin_deg in [20.0f32, 40.0, 60.0, 80.0] {
+                let n = cabin_deg / 162.5;
+                let sp = eval_road_frac(n, VehicleSteerClass::Sport);
+                let st = eval_road_frac(n, VehicleSteerClass::Standard);
+                let old = baseline(n);
+                let hv = eval_road_frac(n, VehicleSteerClass::Heavy);
+                assert!(sp > st, "at {cabin_deg}deg: sport ({sp}) > standard ({st})");
+                assert!(st > old, "at {cabin_deg}deg: standard ({st}) > baseline ({old})");
+                assert!(hv < old && hv > old * 0.80, "at {cabin_deg}deg: heavy ({hv}) slightly calmer than baseline ({old})");
+            }
+            for class in [VehicleSteerClass::Heavy, VehicleSteerClass::Standard, VehicleSteerClass::Sport] {
+                let mut prev = 0.0f32;
+                for step in 0..=100 {
+                    let n = step as f32 / 100.0;
+                    let frac = eval_road_frac(n, class);
+                    assert!(frac >= prev - 1e-5, "{class:?} regressed at n={n}");
+                    assert!(frac <= 1.0001, "{class:?} overshot lock at n={n}");
+                    prev = frac;
+                }
+                assert!((eval_road_frac(1.0, class) - 1.0).abs() < 1e-4);
+                assert_eq!(eval_road_frac(0.0, class), 0.0);
+            }
+
+            set_vehicle_steer_class(0xCAFE, VehicleSteerClass::Sport);
+            assert_eq!(vehicle_steer_class(0xCAFE), VehicleSteerClass::Sport);
+            assert_eq!(vehicle_steer_class(0xBEEF), VehicleSteerClass::Standard);
+            set_vehicle_steer_class(0, VehicleSteerClass::Standard);
+            assert_eq!(vehicle_steer_class(0xCAFE), VehicleSteerClass::Standard);
         }
     }
 }
@@ -3043,8 +3446,8 @@ struct WeaponFrame {
 thread_local! {
     static FRAME_WEAPON: core::cell::RefCell<WeaponFrame> = core::cell::RefCell::new(WeaponFrame::default());
 }
-/// The ids kept a frame: the weapon, a last weapon, a blade, the hand slots' items (a few at most).
-const WEAPON_FRAME_IDS: usize = 16;
+/// The ids kept a frame: the player, active/last weapons, blades, hand slots, and nearby combat NPCs.
+const WEAPON_FRAME_IDS: usize = 32;
 /// update_frame's hold on the frame's weapon answers: dropped when it returns (an early return or a panic included),
 /// letting go of every handle kept.
 struct WeaponFrameScope;
