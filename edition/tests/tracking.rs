@@ -14,8 +14,23 @@ mod melee {
     pub fn is_leap_movement(_: &Handle) -> bool {
         false
     }
-    pub fn reach(_: &Handle) -> f64 {
-        0.919
+    pub fn reach(w: &Handle) -> f64 {
+        if blade::hammer(w) { super::hammer::CENTER as f64 } else { 0.919 }
+    }
+    // A stationary test plane at x=0. Count a single contact when the
+    // head passes through the plane and the stroke authorizes a new hit.
+    pub fn contacts(
+        _: &Handle, w: &Handle, _: i32, to: &[[f64; 3]], from: &[[f64; 3]],
+        _: f64, passive: bool, begin: bool, _: bool, _: f64, skin: f32
+    ) -> i32 {
+        assert!(blade::hammer(w) && !passive);
+        assert_eq!(skin, super::hammer::SKIN);
+        assert_eq!(to.len(), 18);
+        let hit = from.iter().zip(to).any(|(p,q)| p[0] * q[0] <= 0. && (p[0]-q[0]).abs() > 1e-6);
+        if begin && hit {
+            super::tracking::HITS.set(super::tracking::HITS.get() + 1);
+            1
+        } else { 0 }
     }
     pub fn sweep_hit(
         p: &Handle,
@@ -48,6 +63,7 @@ mod tracking {
         static INPUT: Cell<[V4;5]>=const{Cell::new([[0.;4];5])};
         static MID: Cell<(f32,[f32;3])>=const{Cell::new((-1.,[0.;3]))};
         static PRIOR: Cell<(f32,[f32;3])>=const{Cell::new((-1.,[0.;3]))};
+        pub(super) static HAMMER: Cell<bool>=const{Cell::new(false)};
         pub(super) static HITS: Cell<i32>=const{Cell::new(0)};
     }
     #[derive(Default)]
@@ -77,8 +93,10 @@ mod tracking {
     fn fast_told(_: i32) -> Option<i32> {
         None
     }
-    fn m<T>(_: &Handle, _: &str, _: &[()]) -> R<T> {
-        Err(String::new())
+    fn m<T: From<V4>>(_: &Handle, field: &str, _: &[()]) -> R<T> {
+        if field == "GetWorldOrientation" && HAMMER.get() {
+            Ok(T::from([0.,0.,0.,1.]))
+        } else { Err(String::new()) }
     }
     macro_rules! log {
         ($($tt:tt)*) => {{}};
@@ -92,6 +110,46 @@ mod tracking {
         }
     }
     /*INPUT*/
+    #[test]
+    fn hammer_reversals_require_controller_input() {
+        HAMMER.set(true);
+        for hz in [30, 45, 60, 72, 90, 120, 144, 180] {
+            for copies in [1, 2, 4] {
+                for scale in [1., 0.2, 0.03] {
+                    let mut state = State::default();
+                    let p = Handle::npc();
+                    let mut j = 0;
+                    HITS.set(0);
+                    let mut tick = |ctrl: f32, solved: f32| {
+                        j += 1;
+                        let time = j as f64 / hz as f64;
+                        INPUT.set([
+                            [(time * 1000.).round() as f32, j as f32, 0., 0.], [0.; 4],
+                            [ctrl, 0., 0., 1.], [0.; 4], [0., 0., 0., 1.]
+                        ]);
+                        super::gesture_time::TIME.set(time);
+                        for _ in 0..copies {
+                            ordinary_update(&mut state, scale / hz as f64, &p, &p,
+                                [solved, 0., 0., 1.], [0., 0., 1., 0.], [0.; 3]).unwrap();
+                        }
+                    };
+                    for _ in 0..hz { tick(-0.40,-0.40); }
+                    for pass in 0..4 {
+                        let n = (hz as f32 * 0.085).ceil() as i32;
+                        for i in 1..=n {
+                            let x = (i as f32/n as f32 - 0.5) * if pass%2==0 {0.8} else {-0.8};
+                            tick(x,x);
+                        }
+                    }
+                    assert_eq!(HITS.get(), 4, "hz {hz} copies {copies} scale {scale}");
+                    // A bounce across the target after tracking has stopped.
+                    for x in [-0.26,-0.13,0.07,0.11,0.04,-0.22,-0.4] { tick(-0.4,x); }
+                    assert_eq!(HITS.get(),4);
+                }
+            }
+        }
+        HAMMER.set(false);
+    }
     fn replay(rate: i32, copies: i32, scale: f64, wrist: bool, moving: bool, speed: f32) -> i32 {
         super::blade::reset();
         HITS.set(0);

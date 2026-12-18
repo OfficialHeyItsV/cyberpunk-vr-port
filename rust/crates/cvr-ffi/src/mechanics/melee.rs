@@ -19,7 +19,7 @@ use crate::script_call::{Owned, Value};
 use crate::script_hooks::{Call, HookFn, Kind};
 use cvr_settings::melee_force as mf;
 use red4ext_abi::cname::CName;
-use red4ext_abi::handle::Handle;
+use red4ext_abi::handle::{Handle, WeakHandle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -215,7 +215,7 @@ pub(super) struct Combat {
     pub last_speed: f64,
     pub last_two_handed: bool,
     /// The gameHitEvent's claimed ticket (by the event object, its serial).
-    hit_ticket: HashMap<usize, u64>,
+    hit_ticket: HashMap<usize, (WeakHandle, u64)>,
     pub swings: [Option<Swing>; 2],
     tickets: Vec<AttackTicket>,
     pub swing_count: i32,
@@ -446,15 +446,9 @@ pub(super) fn begin_swing(pl: &Handle, weapon: &Handle, side: i32, strong: bool,
         return false;
     }
     let mut swing = Swing { weapon: weapon.clone(), record: record.clone(), targets: Vec::new(), number, peak_speed: speed.clamp(0.0, 30.0), chain: chained, landed: false, id: 0 };
-    let wptr = weapon.instance as usize;
+    // Each hand starts a fresh target list on a verified controller
+    // stroke. Keep the list across all segments and frames of that stroke.
     with(pl, |c| {
-        if k != 0 {
-            if let Some(old) = &c.swings[side as usize] {
-                if old.weapon.instance as usize == wptr {
-                    swing.targets = old.targets.clone();
-                }
-            }
-        }
         c.swing_count += 1;
         swing.id = c.swing_count;
         c.swings[side as usize] = Some(swing);
@@ -543,7 +537,7 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
         }
         dir = norm(sub(target, start));
         radius = f64::from(super::blade::box_half_extent());
-        if i.edge_stroke == 0 && i.parent_serial == 0 && !i.thrust && super::blade::katana(&swing.weapon) {
+        if i.edge_stroke == 0 && i.parent_serial == 0 && !i.thrust {
             // Start outside a grazing contact, even if a fast return began
             // inside the target. Only the validated target and its original
             // segment can claim this query in the damage hook.
@@ -552,6 +546,21 @@ fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radiu
             radius = radius.max(f64::from(super::blade::swipe::CONTACT_SKIN) + 0.012);
         }
         i.swing = Some((side, swing.clone()));
+    }
+    // The rig has already verified the swept contact against this NPC's
+    // hit representation. Give the native effect room to intersect that
+    // same shape at grazing entry, including a very short contact chord.
+    // The pipeline still rejects every other target and repeated callbacks.
+    if impact.is_none() {
+        // A club can traverse just 2-3 cm before first contact. The game
+        // effect can miss that entry even though the NPC shape was crossed.
+        // Pad the delivery box only, never the eligibility sweep above it.
+        let club = ["Wea_OneHandedClub", "Wea_TwoHandedClub", "Wea_Melee"]
+            .iter().any(|kind| weapon_is_type(&swing.weapon, kind));
+        let pad = if club { 0.10 } else { 0.05 };
+        start = sub(start, mul(dir, pad));
+        target = add(target, mul(dir, pad));
+        radius = radius.max(if club { 0.10 } else { 0.085 });
     }
     // A MECH'S HIT SHAPES ARE BOXES lying deeper than its armour's surface: a sweep with the blade's few centimetres
     // of box that touches the body finds none of them (the effect hands no hit at all); with a box of WIDE_HALF it
@@ -722,33 +731,35 @@ pub(super) fn sweep_hit(pl: &Handle, weapon: &Handle, start: [f32; 4], end: [f32
     if super::blade::kind(weapon) > 0 {
         return super::blade::sweep(pl, weapon, &prev_start, &prev_end, &start, &end, passive, begin_on_contact, tracked, strong, speed);
     }
-    contacts(pl, weapon, 1, &[f3(start), f3(end)], &[f3(prev_start), f3(prev_end)], radius, passive, begin_on_contact, strong, speed)
+    // Blunt weapons share a claim for the whole physical stroke. A gap
+    // between a shoulder and chest must not authorize a second impact.
+    contacts(pl, weapon, 1, &[f3(start), f3(end)], &[f3(prev_start), f3(prev_end)], radius, passive, begin_on_contact, strong, speed, 0.0)
 }
 /// PlayerPuppet.VRCyberwareContacts: each segment of the arm's (or the weapon's) points swept from the last check by
-/// "Melee" rays; a hostile person's hit shape crossed (VRBladeSweptContact) is struck once while it stays in touch --
+/// "Melee" rays; a hostile person's hit shape crossed (VRBladeSweptContact) is struck once per stroke --
 /// beginning the stroke on that contact when asked.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], previous: &[V3], radius: f64, passive: bool, mut begin_on_contact: bool, strong: bool, speed: f64) -> i32 {
+pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], previous: &[V3], radius: f64, passive: bool, mut begin_on_contact: bool, strong: bool, speed: f64, skin: f32) -> i32 {
+    if passive { return 0; }
+    let rails = points.len() == super::hammer::POINTS && !weapon.is_null() && super::blade::hammer(weapon);
     let sq = super::game_system("GetSpatialQueriesSystem");
     if weapon.is_null() || !(0..=1).contains(&side) || points.len() < 2 || points.len() > 46 || previous.len() != points.len() || holster_intent(pl) || sq.is_null() {
         return 0;
     }
     let w = weapon.instance as usize;
     let has_swing = |pl: &Handle| with(pl, |c| c.swings[side as usize].as_ref().is_some_and(|s| s.weapon.instance as usize == w));
-    if passive && !with(pl, |c| c.swings[side as usize].as_ref().is_some_and(|s| s.weapon.instance as usize == w && !s.targets.is_empty())) {
-        return 0;
-    }
     let item = held_item(pl);
     if item.is_null() || item.instance != weapon.instance {
         return 0;
     }
     let p4 = |v: V3| [v[0] as f32, v[1] as f32, v[2] as f32, 1.0f32];
-    let (mut touching, mut count) = (Vec::new(), 0);
-    for i in 0..points.len() - 1 {
+    let mut count = 0;
+    // A hammer supplies independent pairs, never sweep between rails.
+    for i in (0..points.len() - 1).step_by(if rails { 2 } else { 1 }) {
         let (old_a, old_b, a, b) = (p4(previous[i]), p4(previous[i + 1]), p4(points[i]), p4(points[i + 1]));
         let moving = super::blade::dist(&old_a, &a) > 0.001 || super::blade::dist(&old_b, &b) > 0.001;
         let mut trace = super::blade::Trace::zeroed();
-        if super::blade::swept_trace(&sq, &old_a, &old_b, &a, &b, passive || !moving, false, &mut trace).is_none() {
+        if super::blade::swept_trace(&sq, &old_a, &old_b, &a, &b, !moving, true, &mut trace).is_none() {
             continue;
         }
         let npc = trace.entity();
@@ -777,18 +788,22 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
         }
         let id = entity_id(&npc);
         let shapes = super::blade::hit_representation(&npc);
-        let overlap = crate::blade_natives::swept_contact(shapes.instance.cast(), &[super::blade::p3(&old_a), super::blade::p3(&old_b), super::blade::p3(&a), super::blade::p3(&b)], Some(&super::blade::p3(&a)));
+        let ends = [old_a, old_b, a, b].map(|p| super::blade::p3(&p));
+        let mut overlap = crate::blade_natives::swept_contact(shapes.instance.cast(), &ends, Some(&ends[2]));
+        // Retain the anatomical contact if the centre line caught it.
+        // Otherwise sweep the knuckle or blade thickness against this
+        // same hostile NPC's hit shapes. A ray alone never awards a hit.
+        if skin > 0. && overlap[3] < 0.5 {
+            overlap = crate::blade_natives::blade_contact(shapes.instance.cast(), &ends, Some(&ends[2]), skin);
+        }
         if trace_on {
             cvr_host::log!("[melee-trace] contacts: segment {i} traced a person (hit shapes {}): overlap {overlap:?}\n", !shapes.is_null());
         }
-        // Keep the per-frame claim through all segments. Only carry it to the
-        // next frame if the solved hand is still in contact at the end.
-        if super::gesture_time::still_touching(overlap[3]) {
-            touching.push(id);
-        } else if overlap[3] <= 0.5 && dead && moving && !passive {
+        // All tracked strokes retain a claim through brief gaps in contact.
+        if overlap[3] <= 0.5 && dead && moving && !passive {
             super::melee_force::corpse_missed("its trace crossed none of the body's hit shapes");
         }
-        let already = with(pl, |c| c.swings[side as usize].as_ref().filter(|s| s.weapon.instance as usize == w).is_some_and(|s| s.targets.contains(&id)));
+        let already = !begin_on_contact && with(pl, |c| c.swings[side as usize].as_ref().filter(|s| s.weapon.instance as usize == w).is_some_and(|s| s.targets.contains(&id)));
         // SLO-01 (r103): in slow motion, an active stroke that crossed a person and did not strike is told
         if moving && !passive && (overlap[3] <= 0.5 || already) && super::melee_slow::slowed().is_some() {
             super::melee_slow::passed(
@@ -823,14 +838,10 @@ pub(super) fn contacts(pl: &Handle, weapon: &Handle, side: i32, points: &[V3], p
                 if dead {
                     super::melee_force::struck_corpse(pl, weapon, &npc);
                 }
+                if rails { return count; }
             }
         }
     }
-    with(pl, |c| {
-        if let Some(s) = c.swings[side as usize].as_mut().filter(|s| s.weapon.instance as usize == w) {
-            s.targets.retain(|t| touching.contains(t));
-        }
-    });
     count
 }
 
@@ -839,14 +850,11 @@ fn two_hand_eligible(weapon: &Handle) -> bool {
     let id = item_id(weapon);
     !weapon.is_null() && ["Wea_Katana", "Wea_OneHandedClub", "Wea_TwoHandedClub"].iter().any(|t| is_type(&id, t))
 }
-fn multiplier(hit: i32, speed: f64, fast: f64, two_handed: bool) -> f64 {
+fn multiplier(hit: i32, speed: f64, fast: f64, two_handed: bool, weapon_kind: &str) -> f64 {
     let combo = 1.0 + f64::from(hit.clamp(1, 10) - 1) / 9.0;
-    // MEL-01 (r71): "Damage follows swing speed" -- the stroke's speed sets the damage (a tap a quarter, a full swing
-    // the record's, a very hard one up to x1.6) in place of the fast stroke's x1.5; Gorilla Arms' full speed lower by
-    // their fast stroke's (4 of 6 m/s)
     if cvr_settings::melee_force::damage_on() {
-        let full = f64::from(cvr_settings::melee_force::full_speed()) * fast / 6.0;
-        return combo * if two_handed { 2.0 } else { 1.0 } * cvr_settings::melee_force::damage_factor(speed, full);
+        let full = f64::from(cvr_settings::melee_force::full_speed());
+        return combo * if two_handed { 2.0 } else { 1.0 } * cvr_settings::melee_force::swing_factor(weapon_kind, speed, full);
     }
     combo * if two_handed { 2.0 } else { 1.0 } * if speed >= fast { 1.5 } else { 1.0 }
 }
@@ -857,6 +865,7 @@ fn register_attack(pl: &Handle, att: &Handle, weapon: &Handle, target: u64, spee
     let wid = item_id(weapon);
     with(pl, |c| {
         c.enhanced.retain(|t| !(now - t.created > 10.0 || sim - t.created_sim > 0.50 || t.confirmed));
+        c.hit_ticket.retain(|_,(_,id)| c.enhanced.iter().any(|t| t.serial==*id));
         if att.is_null() || weapon.is_null() {
             return 0;
         }
@@ -900,7 +909,10 @@ fn apply_enhanced(pl: &Handle, hit: &Handle) {
         return;
     }
     let key = hit.instance as usize;
-    if with(pl, |c| c.hit_ticket.contains_key(&key)) || !is_melee_attack(&data) {
+    // A rejected impact can go away without a SendDamageEvents callback.
+    // The engine can immediately reuse that address for the next hit. Keep
+    // a weak identity so only callbacks for the very same event are deduped.
+    if with(pl, |c| c.hit_ticket.get(&key).is_some_and(|(event,_)| event.ref_count == hit.ref_count)) || !is_melee_attack(&data) {
         return;
     }
     let weapon = r::o(&data, "GetWeapon", &[]);
@@ -923,7 +935,8 @@ fn apply_enhanced(pl: &Handle, hit: &Handle) {
     let Some(serial) = candidates.iter().map(|x| x.0).find(|s| attacks.iter().any(|(a, h)| a == s && super::blade::same_attack(h, &definition) && record_id(h) == rid)) else { return };
     let follow = super::blade::attack_is_follow(&definition);
     let native_damage = rt::num(&computed, "GetTotalAttackValue", &[A::N(rt::enum_value("gamedataStatPoolType", "Health"))]).unwrap_or(0.0);
-    let fast = if kind(&weapon) == 1 { 4.0 } else { 6.0 };
+    let weapon_kind = super::melee_force::kind_of(&weapon);
+    let fast = if weapon_kind == "Cyb_StrongArms" { 4.0 } else { 6.0 };
     let mult = with(pl, |c| {
         let (combo_target, combo_count, combo_last, disabled) = (c.combo_target, c.combo_count, c.combo_last, c.enhanced_disabled);
         let Some(t) = c.enhanced.iter_mut().find(|t| t.serial == serial) else { return None };
@@ -933,21 +946,21 @@ fn apply_enhanced(pl: &Handle, hit: &Handle) {
         if t.target == combo_target && now >= combo_last && now - combo_last <= 5.0 {
             t.combo = (combo_count + 1).min(10);
         }
-        t.multiplier = if disabled || follow { 1.0 } else { multiplier(t.combo, t.speed, fast, t.two_handed) };
+        t.multiplier = if disabled || follow { 1.0 } else { multiplier(t.combo, t.speed, fast, t.two_handed, weapon_kind) };
         let (m, speed, two) = (t.multiplier, t.speed, t.two_handed);
-        c.hit_ticket.retain(|_, _| true);
-        if c.hit_ticket.len() > 64 {
-            c.hit_ticket.clear();
-        }
-        c.hit_ticket.insert(key, serial);
+        c.hit_ticket.insert(key, (WeakHandle::from_handle(hit), serial));
         c.last_base = native_damage;
         c.last_multiplier = m;
         c.last_speed = speed;
         c.last_two_handed = two;
-        Some(m)
+        Some((m, speed, two, t.combo))
     });
-    if let Some(m) = mult {
+    if let Some((m, speed, two, chain)) = mult {
         rt::call(&computed, "MultAttackValue", &[A::N(m)]);
+        if std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+            let result = rt::num(&computed, "GetTotalAttackValue", &[A::N(rt::enum_value("gamedataStatPoolType", "Health"))]).unwrap_or(0.0);
+            cvr_host::log!("[swing-scale] {weapon_kind} v {speed:.5} two {two} chain {chain} follow {follow} factor {m:.6} base {native_damage:.4} after {result:.4}\n");
+        }
     }
 }
 /// VRMeleeConfirmEnhancedHit: the damage dealt confirms the ticket (a blade's only once its receipt is published)
@@ -1008,7 +1021,9 @@ pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
     }
     let key = hit.instance as usize;
     with(&pl, |c| {
-        let serial = *c.hit_ticket.get(&key)?;
+        let (event, serial) = c.hit_ticket.get(&key)?;
+        if event.ref_count != hit.ref_count { return None; }
+        let serial = *serial;
         let t = c.enhanced.iter().find(|t| t.serial == serial)?;
         Some(TicketView { serial, attack: t.attack.clone(), weapon: t.weapon, target: t.target, confirmed: t.confirmed })
     })
@@ -1040,7 +1055,7 @@ fn send_damage(call: &mut Call) {
     let key = hit.instance as usize;
     let data = rt::field(&hit, "attackData").map(|v| v.handle()).unwrap_or_else(Handle::null);
     let pl = instigator_player(&data);
-    if pl.is_null() || !with(&pl, |c| c.hit_ticket.contains_key(&key)) {
+    if pl.is_null() || !with(&pl, |c| c.hit_ticket.get(&key).is_some_and(|(event,_)| event.ref_count == hit.ref_count)) {
         return;
     }
     // resourcesLost: a script_ref to an array of SDamageDealt

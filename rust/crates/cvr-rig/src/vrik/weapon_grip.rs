@@ -324,6 +324,22 @@ fn qnorm(q: &mut Q) {
 unsafe fn valid(b: i32) -> bool {
     b >= 0 && b < g_VRBoneCount && b < MAXB
 }
+// Place the wrist 114 mm from the butt. Project onto the slot's shaft
+// so the grip is absolute even across repeated animation passes. Preserve
+// the palm's lateral placement, orientation and all finger joints.
+unsafe fn lower_hammer(buf: *mut u8, side: usize) {
+    let (hand,slot) = if side == 1 { (g_VRRightBoneIdx, g_VRSmokeCigIdx) } else { (g_VRLeftBoneIdx, g_VRSmokeLighterIdx) };
+    if !valid(hand) || !valid(slot) || g_VRBoneParent[slot as usize] as i32 != hand { return; }
+    let w = local(buf,slot);
+    let axis = rotv(&w.q, &[0.,0.,1.]);
+    let along = axis[0]*w.p[0] + axis[1]*w.p[1] + axis[2]*w.p[2];
+    if !(-0.54..=0.20).contains(&along) { return; }
+    let translation = buf.add(slot as usize * 48) as *mut f32;
+    for k in 0..3 {
+        *translation.add(k) = w.p[k] + (0.105 - along) * axis[k];
+    }
+}
+
 unsafe fn local(buf: *const u8, bone: i32) -> Pose {
     let base = buf.add(bone as usize * 48);
     let t = base as *const f32;
@@ -1225,7 +1241,7 @@ fn check_settings(st: &mut SayState) {
 /// THE GAME THREAD'S WORD on one hand's weapon slot (side 0 the left hand's, 1 the right's), said every frame and
 /// believed for SAID_FRESH_MS of pose passes (the C++ half's VRWeaponGrip native, which weapon_grip.lua called). kind: 0
 /// nothing to grip (empty, fists, the arms' own cyberware), 1 a firearm with its trigger's place, 2 a firearm without,
-/// 3 a melee weapon or anything else held. x, y, z: the middle of the trigger's face in the weapon's own frame (x right,
+/// 3 other held items, 4 a sledgehammer. x, y, z: the middle of the trigger's face in the weapon's own frame (x right,
 /// y along the barrel, z up), m; travel: how far it goes back at a full pull, m (0: weapongrip.ini pull_travel).
 /// Returns whether the layer is on (weapongrip.ini enabled).
 pub fn say(side: i32, kind: i32, x: f32, y: f32, z: f32, travel: f32) -> bool {
@@ -1235,7 +1251,7 @@ pub fn say(side: i32, kind: i32, x: f32, y: f32, z: f32, travel: f32) -> bool {
     let mut st = SAY.lock().unwrap_or_else(|p| p.into_inner());
     check_settings(&mut st);
     let mut s = SAID0;
-    s.kind = if (0..=3).contains(&kind) { kind } else { 0 };
+    s.kind = if (0..=4).contains(&kind) { kind } else { 0 };
     let point = x.is_finite() && y.is_finite() && z.is_finite() && x.abs() < 0.5 && y.abs() < 0.5 && z.abs() < 0.5;
     if s.kind == 1 && !point {
         s.kind = 2;
@@ -1248,7 +1264,7 @@ pub fn say(side: i32, kind: i32, x: f32, y: f32, z: f32, travel: f32) -> bool {
     let sd = side as usize;
     if !st.said_ever[sd] || st.said_last[sd].other_gun(&s) {
         st.said_ever[sd] = true;
-        const NAMES: [&str; 4] = ["nothing to grip", "a firearm", "a firearm, its trigger not known", "a melee weapon"];
+        const NAMES: [&str; 5] = ["nothing to grip", "a firearm", "a firearm, its trigger not known", "a melee weapon", "a hammer (lower grip)"];
         if s.kind == 1 {
             cvr_host::vlog!(
                 "[weapon-grip] {} hand: a firearm, its trigger {:.1} mm along the barrel and {:.1} mm up from the slot ({:.1} mm to the side), travel {:.1} mm\n",
@@ -1428,6 +1444,10 @@ pub unsafe fn after(buf: *mut u8) {
         let gun_hand = g_hasWeaponEquipped && (dual || side == (if left_gun { 0 } else { 1 })) && !let_go;
         let smoking = (if side == 0 { g_VRSmokeFingerActiveL } else { g_VRSmokeFingerActive }) != 0;
         kind[side] = if usable && fresh && gun_hand && !smoking { sd[side].kind } else { 0 };
+        if kind[side] == 4 {
+            kind[side] = 3;
+            lower_hammer(buf, side);
+        }
         gun = gun || kind[side] == 1 || kind[side] == 2;
         // for `guard`, from the next batch of passes. A firearm only: the belt's grenade wears the reload layer's poses,
         // whole hands', on the hand that holds it, and to the game thread a grenade in a hand's slot is a thing held

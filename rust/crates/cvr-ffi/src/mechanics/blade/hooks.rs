@@ -138,7 +138,7 @@ fn process_pipeline(call: &mut Call) {
     // The native query reports entry on the leading corner of its box,
     // which need not be the station we probed. Compare with the actual
     // swept surface for a standard slash; leave cuts and thrusts alone.
-    let surface = if parent == 0 && edge == 0 && !w.is_null() && katana(&w) {
+    let surface = if parent == 0 && edge == 0 && !w.is_null() {
         let i = impact_rc.borrow();
         (!i.thrust).then_some((i.previous_a, i.previous_b, i.end_a, i.end_b))
     } else { None };
@@ -192,9 +192,10 @@ fn process_pipeline(call: &mut Call) {
     }
     impact_rc.borrow_mut().last_distance = nearest;
     // a widened sweep (a mech's boxes) meets its shape up to the widening away from the blade
-    // ProcessPipeline reports the outside of the query box. Include
-    // the same skin as the initial sweep, only for an ordinary katana
-    // contact with this specific NPC. Keep cuts and punctures exact.
+    // ProcessPipeline reports the outside of the same delivery box on
+    // every ordinary slash. Compare its leading corner to the full swept
+    // surface only after the earlier anatomical test selected this NPC.
+    // Follow-throughs, clipped cuts and punctures keep the exact check.
     let reach = if impact_rc.borrow().wide {
         0.06 + super::melee::WIDE_HALF as f32
     } else if surface.is_some() {

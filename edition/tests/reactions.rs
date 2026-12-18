@@ -30,6 +30,38 @@ mod belt {
 }
 mod force_settings {
     /*FORCE_MATH*/
+
+    #[test]
+    fn speed_curve_and_impulse() {
+        for kind in ["Wea_Knife","Wea_ShortBlade","Wea_Machete","Wea_Sword","Wea_LongBlade","Wea_Axe","Wea_Chainsword",
+            "Wea_OneHandedClub","Wea_TwoHandedClub","Wea_Hammer","Wea_Melee","Wea_Fists","Cyb_StrongArms","Cyb_MantisBlades","Cyb_NanoWires"] {
+            for full in [3.,5.,8.] {
+                let reference = if kind == "Cyb_StrongArms" { full * (4./6.) } else { full };
+                for n in 1..=300 {
+                    let v = n as f64 / 10.;
+                    let f = force(v,weight(kind),false);
+                    assert!((swing_factor(kind,v,full) * reference - v).abs()<1e-8);
+                    assert!((kill_impulse(f,0.25) - v * weight(kind) * 0.5).abs()<1e-8);
+                    for part in 0..6 {
+                        let (distance,onset)=linear_recoil(f,4.5,part,1.);
+                        let limit=flinch_reach(10.,4.5,part,1.);
+                        assert!(distance<=limit && onset>=1.);
+                        assert!((distance*onset - limit*0.7*f/4.5).abs()<1e-8);
+                        assert!((recoil_curve(FLINCH_PEAK,onset)-1.).abs()<1e-8);
+                        assert_eq!(recoil_curve(FLINCH_SECS,onset),0.);
+                    }
+                }
+            }
+            assert_eq!(swing_factor(kind,f64::NAN,5.),0.);
+            assert_eq!(swing_factor(kind,100.,5.),swing_factor(kind,30.,5.));
+        }
+        for k in ["Wea_Katana",""] {
+            for v in [0.,3.,5.,8.,12.,30.] {
+                assert_eq!(swing_factor(k,v,5.), damage_factor(v,5.));
+            }
+        }
+    }
+
     pub fn flinch_on() -> bool {
         super::fake_rig::ON.get()
     }

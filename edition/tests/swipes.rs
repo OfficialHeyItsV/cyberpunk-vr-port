@@ -115,11 +115,15 @@ mod mechanics {
         fn no_dismember(_: &Handle) -> bool {
             true
         }
-        fn katana(_: &Handle) -> bool {
-            true
+        thread_local! { static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        pub(super) fn hammer(_: &Handle) -> bool {
+            super::tracking::HAMMER.get()
         }
-        fn sword(_: &Handle) -> bool {
-            true
+        fn katana(w: &Handle) -> bool {
+            !OTHER.get() && !hammer(w)
+        }
+        fn sword(w: &Handle) -> bool {
+            !hammer(w)
         }
         fn neck_configured(_: &Handle) -> bool {
             false
@@ -295,6 +299,24 @@ mod mechanics {
             weapon(&Handle::npc()).borrow_mut().attempt = None;
             assert_eq!(step(0.022, -0.16, 0.16, 0.32, true), 0);
             assert_eq!(step(0.044, 0.16, -0.16, -0.32, true), 1);
+        }
+        #[test]
+        fn one_receipt_per_physical_cut_on_other_blades() {
+            reset();
+            OTHER.set(true);
+            let w = Handle::npc();
+            let pass = |t, start, end, fresh| {
+                super::gesture_time::TIME.set(t);
+                let grip = |x| [x, 0., 0., 1.];
+                let tip = |x| [x, 0., swipe::KATANA_TIP[2], 1.];
+                sweep(&w, &w, &grip(start), &tip(start), &grip(end), &tip(end),
+                      false, fresh, [end - start, 0., 0., 0.], false, 7.)
+            };
+            assert_eq!(pass(0., -0.16, 0.16, true), 1);
+            weapon(&w).borrow_mut().attempt = None;
+            assert_eq!(pass(0.07, -0.16, 0.16, false), 0);
+            assert_eq!(pass(0.12, 0.16, -0.16, true), 1);
+            OTHER.set(false);
         }
         #[test]
         fn return_from_inside_without_a_new_entry_ray() {

@@ -321,7 +321,7 @@ pub(super) fn note_motion(weapon: &Handle, motion: V4, seconds: f64, forward: [f
 
 // ---------------------------------------------------------------- the boxes of a weapon that has none
 /// The melee item types, with the half thickness of their line of boxes and of the last one (a head).
-const KINDS: [(&str, f32, f32); 15] = [
+const KINDS: [(&str, f32, f32); 14] = [
     ("Wea_Knife", 0.012, 0.012),
     ("Wea_ShortBlade", 0.012, 0.012),
     ("Wea_Machete", 0.015, 0.02),
@@ -332,7 +332,6 @@ const KINDS: [(&str, f32, f32); 15] = [
     ("Wea_Axe", 0.02, 0.05),
     ("Wea_OneHandedClub", 0.025, 0.03),
     ("Wea_TwoHandedClub", 0.03, 0.04),
-    ("Wea_Hammer", 0.025, 0.06),
     ("Wea_Melee", 0.025, 0.03),
     ("Cyb_MantisBlades", 0.0, 0.0),
     ("Cyb_StrongArms", 0.0, 0.0),
@@ -344,6 +343,9 @@ const KINDS: [(&str, f32, f32); 15] = [
 pub(in crate::mechanics) fn melee_boxes(weapon: &Handle) -> Option<(Vec<[f32; 6]>, String)> {
     if weapon.is_null() || !r::is_a(weapon, "WeaponObject") || super::melee::kind(weapon) != 0 {
         return None;
+    }
+    if super::melee::weapon_is_type(weapon, "Wea_Hammer") {
+        return Some((super::hammer::BOXES.to_vec(), "Wea_Hammer (lower grip, shaft and steel head)".into()));
     }
     let (kind, half, head) = KINDS.iter().copied().find(|(t, _, _)| super::melee::weapon_is_type(weapon, t))?;
     if half <= 0.0 {

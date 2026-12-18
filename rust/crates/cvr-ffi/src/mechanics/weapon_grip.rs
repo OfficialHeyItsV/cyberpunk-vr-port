@@ -325,7 +325,8 @@ fn resolve(s: &mut State, side: usize, item: &Handle) -> Result<(), String> {
     if class == Some(0) || class == Some(3) {
         let h = &mut s.hands[side];
         h.settled = true;
-        set_point(h, class.unwrap_or(0), 0.0, 0.0);
+        let hammer = class == Some(3) && super::melee::weapon_is_type(item, "Wea_Hammer");
+        set_point(h, if hammer { 4 } else { class.unwrap_or(0) }, 0.0, 0.0);
         return Ok(());
     }
     let t = s.table.take().unwrap_or_default();

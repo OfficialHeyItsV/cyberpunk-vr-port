@@ -1780,6 +1780,19 @@ pub unsafe extern "C" fn cvr_anim_two_hand_tick() {
                         if let Some(path) = grip_path(&nm) {
                             if let Ok(bytes) = std::fs::read(path) {
                                 parse_into(h as usize, &bytes);
+                                // Old stock support holds sat 44-49 cm toward the butt.
+                                // Move these onto the upper wrap along the measured shaft.
+                                // Keep the different anchors and any custom captures intact.
+                                let key = &weapon[..cstr_len(&weapon)];
+                                let base = key.split(|&b| b == b'@').next().unwrap_or_default();
+                                if base == b"hammer" || base == b"sledgehammer" {
+                                    let p = &mut HOLDS[h as usize].off;
+                                    if (p[0]-0.04365).abs() < 0.0025 && (-0.493..-0.441).contains(&p[1]) && (p[2]-0.0595).abs() < 0.0035 {
+                                        p[0] -= 0.084;
+                                        p[1] += 0.933;
+                                        p[2] -= 0.027;
+                                    }
+                                }
                             }
                         }
                     }
