@@ -2120,12 +2120,14 @@ pub(super) unsafe fn place_paired_body(
     // Constraint last, after the spine and bend solve and before the arm
     // anchors and pose cache are published. Only translate the model root in
     // XY. This preserves calibrated height, crouching and relative joint poses.
+    // Clip weight has already been applied to the spine and hips. Fading
+    // this final translation as well loses the camera during fast moves.
     if let Some(target) = paired_xy {
         if hips >= 0 && hips < VRIK_FKCount() && headIdx < VRIK_FKCount() && s_referenceValid[hips as usize] {
             let h = headIdx as usize;
             let mut eye = quat_rotate_vec(&g_fkRot[h], &s_eyeInHead);
             for k in 0..3 { eye[k] += g_fkPos[h][k]; }
-            if let Some(root) = crate::body_place::aligned_root_xy(g_fkPos[hips as usize], eye, target, clip_w) {
+            if let Some(root) = crate::body_place::aligned_root_xy(g_fkPos[hips as usize], eye, target, 0.) {
                 let parent = g_VRBoneParent[hips as usize] as i32;
                 write_local_pos(boneBuf, hips, &parent_pos(parent), &parent_rot(parent), &root);
                 VRIK_ComputeFK(boneBuf, VRIK_FKCount());
@@ -2137,6 +2139,18 @@ pub(super) unsafe fn place_paired_body(
         }
     }
     clamp_running_feet(boneBuf, leg_saved, clip_w, is_crouch);
+    // Report the final FK result without exposing any mutable rig storage.
+    let error = paired_xy.and_then(|[x, y]| {
+        if headIdx < 0 || headIdx >= VRIK_FKCount() {
+            return None;
+        }
+        let idx = headIdx as usize;
+        let off = quat_rotate_vec(&g_fkRot[idx], &s_eyeInHead);
+        let dx = x - (g_fkPos[idx][0] + off[0]);
+        let dy = y - (g_fkPos[idx][1] + off[1]);
+        Some(dx.hypot(dy) * 1000.)
+    });
+    LAST_EYE_ERROR.store(error.unwrap_or(f32::NAN).to_bits(), std::sync::atomic::Ordering::Relaxed);
     if !g_VRIKBodyEyeBound && s_eyeReferenceValid {
         g_VRIKBodyEyeTarget = eye_target;
         let e_off = quat_rotate_vec(&g_fkRot[headIdx as usize], &s_eyeInHead);
@@ -2253,4 +2267,9 @@ pub unsafe fn reset_cutscene_posture() {
     s_heightLegRestore = [HeightLegRestore::ZERO; 8];
     s_heightLegRestoreCursor = 0;
     s_localCacheSeated = false;
+}
+
+static LAST_EYE_ERROR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(f32::NAN.to_bits());
+pub fn last_eye_error_mm() -> f32 {
+    f32::from_bits(LAST_EYE_ERROR.load(std::sync::atomic::Ordering::Relaxed))
 }

@@ -285,6 +285,7 @@ struct State {
     camera_on: bool,
     next_idle_camera_check: f64,
     hidden_widgets: Vec<Handle>,
+    lit_controllers: Vec<usize>,
     widget_key: Option<String>,
     widget_hide: f64,
     applied: Option<String>,
@@ -638,6 +639,7 @@ fn update_widgets(s: &mut State, weapon: &Handle, delta: f64) {
 fn restore_weapon(s: &mut State) {
     hinge(s, None, false);
     clear_panel_scales(s);
+    s.lit_controllers.clear();
     for w in s.hidden_widgets.drain(..) {
         let _ = m::<()>(&w, "SetVisible", &[Value::Bool(true)]);
     }
@@ -716,6 +718,41 @@ fn set_translation(panel: &Handle, x: f32, y: f32) {
 fn record_type(record: &Handle) -> R<i64> {
     // SAFETY: the record, held; an enum result read at its size.
     m::<i32>(record, "Type", &[]).map(|v| v as i64)
+}
+// Saved weapons and hot-swapped sights can finish attaching before VR
+// starts or rebuild their widget after OnPlayerAttach. Wake only the
+// optic's display. Do not change player aim state, zoom, spread or input.
+fn light_attachment(s: &mut State, list: &[(String, Handle)]) {
+    if !s.attachment {
+        s.lit_controllers.clear();
+        return;
+    }
+    let mut active = Vec::new();
+    for (_, component) in list {
+        if !is_a(component, "WorldWidgetComponent") || !m::<bool>(component, "IsEnabled", &[]).unwrap_or(false) {
+            continue;
+        }
+        let Ok(controller) = h(component, "GetGameController", &[]) else {
+            continue;
+        };
+        if !is_a(&controller, "AimDownSightController") {
+            continue;
+        }
+        let id = controller.instance as usize;
+        let Ok(root) = h(component, "GetWidget", &[]) else { continue };
+        if root.is_null() {
+            continue;
+        }
+        let visible = m::<bool>(&root, "IsVisible", &[]).unwrap_or(true);
+        if !s.lit_controllers.contains(&id) || !visible {
+            if m::<()>(&controller, "OnAim", &[Value::Bool(true)]).is_err() {
+                continue;
+            }
+            cvr_host::vlog!("[optics] mounted reticle initialized for {}\n", profile_key(s).unwrap_or("reflex"));
+        }
+        active.push(id);
+    }
+    s.lit_controllers = active;
 }
 fn scan(s: &mut State, player: &Handle, weapon: &Handle) -> R<()> {
     let id = if weapon.is_null() { None } else { super::frame_entity_id(weapon) };
@@ -889,6 +926,7 @@ fn scan(s: &mut State, player: &Handle, weapon: &Handle) -> R<()> {
     s.magnification = mag;
     s.profile = profile;
     s.attachment = mounted && !sniper && !profile_key(s).is_some_and(|key| key.starts_with("sniper_"));
+    light_attachment(s, &list);
     if let Some(g) = integrated {
         s.error = None;
         if s.path != Path::Camera {
@@ -1364,6 +1402,7 @@ fn fresh() -> State {
         camera_on: false,
         next_idle_camera_check: 0.0,
         hidden_widgets: Vec::new(),
+        lit_controllers: Vec::new(),
         widget_key: None,
         widget_hide: 0.0,
         applied: None,

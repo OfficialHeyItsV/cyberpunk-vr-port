@@ -437,6 +437,119 @@ fn scan_enemy_npcs(player: &Handle, max_range: f64) -> Vec<Handle> {
     out
 }
 
+/// The same enemy-only search used for finishers, without a health threshold.
+/// A locked press can only retain its original target, never a bystander.
+#[derive(Default)]
+pub(in crate::mechanics) struct LeapCue(ChestMarker, pub(in crate::mechanics) u8);
+
+fn leap_cone(eye: V3, forward: V3, chest: V3, head: V3, held: bool) -> Option<f64> {
+    let middle = mul(add(chest, head), 0.5);
+    let facing = [chest, middle, head]
+        .into_iter()
+        .map(|p| dot(norm(sub(p, eye)), forward))
+        .fold(-1.0, f64::max);
+    let degrees: f64 = if held { 14.0 } else { 8.0 };
+    (facing >= degrees.to_radians().cos()).then_some(facing)
+}
+
+impl LeapCue {
+    pub(in crate::mechanics) fn clear(&mut self) {
+        if self.0.id.is_some() {
+            despawn_chest_marker(&mut self.0);
+        }
+    }
+
+    pub(in crate::mechanics) fn pick(&mut self, player: &Handle, locked: u64, min: f64, max: f64, now: Option<f64>) -> Option<Handle> {
+        // The camera system supplies the same world-space axes as the
+        // native leap selector. The body can yaw independently of the head.
+        self.1 = 1;
+        let (eye, forward, _) = super::super::view::camera_axes().ok().flatten()?;
+        let origin = npc_world_pos(player)?;
+        let mut best = None;
+        let mut score = -1.0;
+        let sq = super::super::game_system("GetSpatialQueriesSystem");
+        if sq.is_null() {
+            return None;
+        }
+        // Confirm hostility, angle and occlusion independently of the HUD.
+        for npc in scan_enemy_npcs(player, max + 1.0) {
+            self.1 = self.1.max(2);
+            let id = super::super::frame_entity_id(&npc).unwrap_or(0);
+            if id == 0 || (locked != 0 && locked != id) || !fast_is_a(&npc, "NPCPuppet") {
+                continue;
+            }
+            self.1 = self.1.max(3);
+            if !super::super::belt::m::<bool>(&npc, "IsActive", &[]).unwrap_or(false)
+                || r::b(&npc, "IsCrowd", &[])
+                || r::b(&npc, "IsCivilian", &[])
+                || r::b(&npc, "IsIncapacitated", &[])
+            {
+                continue;
+            }
+            self.1 = self.1.max(4);
+            let hostile = r::ev("EAIAttitude", "AIA_Hostile");
+            if rt::static_num("GameObject", "GetAttitudeTowards", &[A::H(&npc), A::H(player)]) != Some(hostile) {
+                continue;
+            }
+            self.1 = self.1.max(5);
+            let Some(root) = npc_world_pos(&npc) else { continue };
+            let distance = dist3(root, origin);
+            if !(distance > min && distance <= max) {
+                continue;
+            }
+            self.1 = self.1.max(6);
+            let (chest, head) = resolve_npc_bones(&npc, &npc_slot_component(&npc), root);
+            let Some(facing) = leap_cone(eye, forward, chest, head, locked != 0) else {
+                continue;
+            };
+            let weight = facing - distance * 0.00025;
+            if weight <= score {
+                continue;
+            }
+            self.1 = self.1.max(7);
+            // The bullet preset also hits the player's own forearms and
+            // weapon. Use the world collision group for cover, keeping the
+            // same enemy visibility requirement as the native targeting HUD.
+            let clear = [chest, head].into_iter().any(|to| {
+                let mut hit = super::super::blade_protocol::TraceHit::default();
+                !super::super::blade_protocol::raycast_method(
+                    &sq,
+                    eye.map(|x| x as f32),
+                    to.map(|x| x as f32),
+                    "Static",
+                    false,
+                    false,
+                    &mut hit,
+                    "SyncRaycastByCollisionGroup",
+                )
+            });
+            if clear {
+                score = weight;
+                best = Some((npc, chest));
+            }
+        }
+        let (npc, chest) = best?;
+        self.1 = 8;
+        if let Some(t) = now {
+            update_chest_marker(&mut self.0, eye, chest, CueMode::PounceReady, t);
+        }
+        Some(npc)
+    }
+}
+
+#[test]
+fn leap_retains_small_head_motion_but_loses_a_turn() {
+    let eye = [0., 0., 1.65];
+    let chest = [0., 3., 1.22];
+    let head = [0., 3., 1.65];
+    for (yaw, acquire, retain) in [(0f64, true, true), (10., false, true), (22., false, false), (180., false, false)] {
+        let (s, c) = yaw.to_radians().sin_cos();
+        for (held, expected) in [(false, acquire), (true, retain)] {
+            assert_eq!(leap_cone(eye, [s, c, 0.], chest, head, held).is_some(), expected);
+        }
+    }
+}
+
 /// Read live VR eye world position & gaze forward lock-free from `cvr-rig` (zero VM calls!).
 fn eye_world_pose() -> Option<(V3, V3)> {
     // SAFETY: reads published per-frame VR view pose.

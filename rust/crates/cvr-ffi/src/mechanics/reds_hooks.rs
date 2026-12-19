@@ -460,7 +460,9 @@ fn toggle_camera_zoom(call: &mut Call) {
 }
 // ---- Optics
 fn optics() -> bool {
-    native_bool("VRPhysicalOpticsEnabled", &[])
+    // Use the session flag directly, including on an attachment callback
+    // during save restore, when a nested script invocation can be unavailable.
+    unsafe { cvr_rig::vrik::provider::optics_enabled() }
 }
 fn ads_attach(call: &mut Call) {
     if optics() {

@@ -451,9 +451,8 @@ impl HybridState {
             self.prev_track_pos = Some(cur);
             v
         } else {
-            if !valid {
-                self.prev_track_pos = None;
-            }
+            self.prev_track_pos = None;
+            self.flick.reset();
             [0.0; 3]
         };
 
@@ -464,7 +463,7 @@ impl HybridState {
             } else {
                 cfg.open_sensitivity.load(Ordering::Relaxed)
             };
-            if self.flick.advance(vel, dt, sens) {
+            if self.flick.gesture(vel, dt, sens, free_side, self.open, snap) {
                 self.open = !self.open;
                 self.last_toggle_at = now;
                 self.toggle_count += 1;

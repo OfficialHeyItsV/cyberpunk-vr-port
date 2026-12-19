@@ -1,4 +1,4 @@
-//! Per-hand independent Mantis Blades deploy/retract (Trigger + omnidirectional wrist flick),
+//! Per-hand independent Mantis Blades deploy/retract (Trigger + directional wrist gesture),
 //! smooth cubic hinge interpolation, dynamic wrist-inertia blade flex, stowed closed-arm sleeve
 //! toggling, and left-ear Kiroshi scanner gesture (spatially disambiguated from `vr_healing.rs`).
 
@@ -11,8 +11,8 @@ use red4ext_abi::cname::CName;
 use red4ext_abi::handle::{Handle, WeakHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-const OPEN_SECONDS: f32 = 0.28;
-const CLOSE_SECONDS: f32 = 0.32;
+const OPEN_SECONDS: f32 = 0.34;
+const CLOSE_SECONDS: f32 = 0.36;
 const FLICK_COOLDOWN: f64 = 0.42;
 const TRIGGER_PRESS_THRESH: f32 = 0.52;
 const STRONG_SUPPRESS_WINDOW: f64 = 0.35;
@@ -42,7 +42,7 @@ pub fn suppress_strong(side: usize) -> bool {
     side < 2 && SUPPRESS_STRONG[side].load(Ordering::Acquire)
 }
 
-/// Exact `blade_input.lua` omnidirectional wrist-flick integrator.
+/// Wrist displacement over a deliberate trigger-held swing.
 /// Integrates vector displacement rather than scalar speed so oscillating wrist tremor cancels out.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct FlickDetector {
@@ -60,7 +60,27 @@ impl FlickDetector {
         *self = Self::default();
     }
 
-    /// Returns `true` when an intentional omnidirectional wrist flick completes.
+    // Project XR motion onto the player's lateral axis, independent of
+    // artificial yaw, pitch and handedness. An opposite stroke is a no-op,
+    // never a toggle and never a deposit towards the next gesture.
+    pub(super) fn gesture(&mut self, vel: [f32; 3], dt: f32, sens: i32, side: usize, open: bool, snap: &HandWorldSnapshot) -> bool {
+        let (sy, cy) = snap.tracking_yaw.sin_cos();
+        let [x, y, _] = snap.head_right;
+        let length = x.hypot(y);
+        if !length.is_finite() || length < 0.35 || !dt.is_finite() || !(0.0..=0.10).contains(&dt) {
+            self.reset();
+            return false;
+        }
+        let lateral = ((cy * x + sy * y) * vel[0] + (sy * x - cy * y) * vel[2]) / length;
+        let signed = if (side == 1) != open { lateral } else { -lateral };
+        if !signed.is_finite() || signed < -0.20 || len3(vel) > 12.0 {
+            self.reset();
+            return false;
+        }
+        self.advance([signed.max(0.), 0., 0.], dt, sens)
+    }
+
+    /// Returns true when a deliberate wrist stroke completes.
     /// Exact formula from Blade Protocol 1.5.1 `blade_input.lua`:
     /// `scale = 1 + (50 - clamp(sens, 0, 100)) * 0.009`
     /// triggers when `count >= 2 && peak >= 0.48 * scale && travel >= 0.105 * scale`.
@@ -294,9 +314,8 @@ impl DeployState {
                     h.prev_track_pos = Some(cur);
                     v
                 } else {
-                    if !valid {
-                        h.prev_track_pos = None;
-                    }
+                    h.prev_track_pos = None;
+                    h.flick.reset();
                     [0.0; 3]
                 };
 
@@ -306,13 +325,13 @@ impl DeployState {
                     h.recent_swing_until = now + 0.22;
                 }
 
-                // Independent per-hand Trigger + omnidirectional wrist flick toggle.
+                // Independent per-hand Trigger + directional wrist gesture.
                 let trig_held = triggers[side] >= TRIGGER_PRESS_THRESH;
                 let can_toggle = (now - h.last_toggle_at) >= FLICK_COOLDOWN;
-                if trig_held && can_toggle && valid {
+                if trig_held && can_toggle && valid && !crate::mechanics::melee::flash::locked(side) {
                     let sens = if h.open { close_sens } else { open_sens };
                     let fold_blocked = h.open && now < h.recent_swing_until;
-                    if !fold_blocked && h.flick.advance(vel, dt, sens) {
+                    if !fold_blocked && h.flick.gesture(vel, dt, sens, side, h.open, snap) {
                         let next_open = !h.open;
                         h.open = next_open;
                         h.last_toggle_at = now;
@@ -442,6 +461,28 @@ fn toggle_kiroshi_scanner(player: &Handle) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn directional_intent_is_mirrored_and_yaw_invariant() {
+        for side in 0..2 {
+            for open in [false, true] {
+                for yaw in [0.0f32, 1.37, -2.88] {
+                    let mut snap = HandWorldSnapshot::default();
+                    snap.tracking_yaw = yaw;
+                    for turn in [0.0f32, 1.57, -2.04] {
+                        snap.head_right = [(turn + yaw).cos(), (turn + yaw).sin(), 0.];
+                        for sign in [-1., 0., 1.] {
+                            let v = sign * if (side == 1) != open { 2.4 } else { -2.4 };
+                            let mut f = FlickDetector::default();
+                            assert_eq!(
+                                (0..12).any(|_| f.gesture([turn.cos() * v, 1., -turn.sin() * v], 0.01, 50, side, open, &snap)),
+                                sign > 0.
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn flick_detector_matches_bp151_sensitivity_curve() {
         let mut f = FlickDetector::default();

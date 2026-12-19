@@ -267,6 +267,7 @@ unsafe impl Send for Combat {}
 static COMBAT: Mutex<Option<Combat>> = Mutex::new(None);
 /// PlayerPuppet.OnDetach: drop all cached melee weapon/attack handles before the old world tears down.
 pub(in crate::mechanics) fn detach() {
+    flash::reset();
     cvr_rig::vrik::cyberware::set_fists_equipped(false);
     let old = COMBAT.lock().unwrap_or_else(|p| p.into_inner()).take();
     drop(old);
@@ -1829,6 +1830,242 @@ pub(super) fn equip_sound(weapon: &Handle) {
 }
 
 // ---------------------------------------------------------------- the machine's guards
+
+// Flash and Thunderclap. The decision and the leap event ask for a target
+// separately. Keep the same NPC for just those calls so the flat crosshair
+// cannot silently switch the player to an adjacent enemy at release.
+pub(super) mod flash {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Press {
+        player: u64,
+        weapon: u64,
+        side: usize,
+        charged: bool,
+        blocked: bool,
+        id: u64,
+        last: f64,
+        until: f64,
+        next_scan: f64,
+        began: f64,
+        cue: super::super::vr_perks::LeapCue,
+    }
+    thread_local! {
+        static PRESS: RefCell<Press> = RefCell::new(Press::default());
+        static OVERRIDE: RefCell<Option<Handle>> = const { RefCell::new(None) };
+    }
+
+    // Player-state decisions can run on an engine job thread. Publish only
+    // IDs and a short deadline. All live rig/marker handles stay on the game
+    // thread, and the temporary target override stays on the calling thread.
+    use std::time::Instant;
+    #[derive(Clone, Copy)]
+    struct Selection {
+        player: u64,
+        id: u64,
+        blocked: bool,
+        stamp: Instant,
+    }
+    static SELECTION: Mutex<Option<Selection>> = Mutex::new(None);
+    static PENDING: Mutex<Option<Selection>> = Mutex::new(None);
+    fn store(slot: &Mutex<Option<Selection>>, value: Option<Selection>) {
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+    fn selected(slot: &Mutex<Option<Selection>>, consume: bool) -> Option<Selection> {
+        let mut s = slot.lock().unwrap_or_else(|p| p.into_inner());
+        let selection = if consume { s.take() } else { *s };
+        selection.filter(|t| t.stamp.elapsed().as_secs_f32() < 0.22)
+    }
+
+    pub(in crate::mechanics) fn reset() {
+        PRESS.with_borrow_mut(|s| {
+            s.cue.clear();
+            *s = Press::default();
+        });
+        store(&SELECTION, None);
+        store(&PENDING, None);
+    }
+
+    pub(in crate::mechanics) fn locked(side: usize) -> bool {
+        PRESS.with_borrow(|p| p.id != 0 && p.side == side)
+    }
+
+    pub(in crate::mechanics) fn tick(player: &Handle, weapon: u64, side: usize, held: bool, allowed: bool, now: f64) {
+        PRESS.with_borrow_mut(|p| {
+            if p.weapon != 0 && (weapon != p.weapon || side != p.side || now < p.last || now - p.last > 0.2 || now > p.until) {
+                p.cue.clear();
+                *p = Press::default();
+            }
+            if !held {
+                // The input manager and state machine can see the same
+                // release one tick apart. Don't discard the target early.
+                if p.weapon != 0 && p.until.is_infinite() {
+                    if p.id != 0 && (!allowed || p.cue.pick(player, p.id, 2., 5., None).is_none()) {
+                        p.blocked = true;
+                        p.id = 0;
+                    }
+                    p.until = now + 0.12;
+                    p.cue.clear();
+                }
+                return;
+            }
+            if weapon == 0 {
+                return;
+            }
+            if p.weapon == 0 || !p.until.is_infinite() {
+                p.cue.clear();
+                *p = Press {
+                    player: entity_id(player),
+                    weapon,
+                    side,
+                    began: now,
+                    until: f64::INFINITY,
+                    ..Default::default()
+                };
+            }
+            p.last = now;
+            if !allowed {
+                p.blocked = true;
+            }
+            if p.blocked {
+                p.cue.clear();
+                p.id = 0;
+                return;
+            }
+            if now - p.began < 0.23 || now < p.next_scan {
+                return;
+            }
+            p.next_scan = now + 0.036;
+            p.charged = psm_int(player, "MeleeWeapon") == r::ev("gamePSMMeleeWeapon", "ChargedHold") as i32;
+            if !p.charged
+                || stat(p.player, "CanMeleeLeap") <= 0.
+                || psm_entity(player, "FinisherTarget") != 0
+                || super::super::vr_perks::finisher_action_active()
+            {
+                p.cue.clear();
+                if p.id != 0 {
+                    p.blocked = true;
+                    p.id = 0;
+                }
+                return;
+            }
+            let Some(npc) = p.cue.pick(player, p.id, 2., 5., Some(now)) else {
+                if p.id != 0 {
+                    p.blocked = true;
+                    p.id = 0;
+                }
+                p.cue.clear();
+                return;
+            };
+            if p.id == 0 {
+                p.id = entity_id(&npc);
+                super::super::blade_protocol::play_haptic(1 << side, 0.80, 38.);
+            }
+        });
+        PRESS.with_borrow(|p| {
+            if p.weapon != 0 && (p.blocked || p.id != 0) {
+                store(
+                    &SELECTION,
+                    Some(Selection {
+                        player: p.player,
+                        id: p.id,
+                        blocked: p.blocked,
+                        stamp: Instant::now(),
+                    }),
+                );
+            } else if selected(&SELECTION, false).is_some() {
+                store(&SELECTION, None);
+            }
+        });
+    }
+
+    pub(super) fn diagnostic() -> String {
+        PRESS.with_borrow(|p| {
+            format!(
+                "lock={} ready={} cancel={} blade={} filter={}",
+                p.id, p.charged, p.blocked, p.weapon, p.cue.1
+            )
+        })
+    }
+
+    fn with_target(call: &mut Call, npc: Handle) {
+        struct Restore(Option<Handle>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                OVERRIDE.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(OVERRIDE.replace(Some(npc)));
+        call.original();
+    }
+    pub(super) fn target(call: &mut Call) {
+        OVERRIDE.with_borrow(|o| {
+            let Some(npc) = o else { return };
+            if call
+                .result()
+                .is_some_and(|(_, t)| t.kind() == red4ext_abi::rtti::RttiKind::Handle as u8)
+            {
+                // GetTargetObject performs its own distance, validity and
+                // attitude checks on this handle, including minimum range.
+                if melee_trace_on() {
+                    cvr_host::log!("[flash] resolving {}\n", entity_id(npc));
+                }
+                call.set_result_from(std::ptr::from_ref(npc).cast());
+            }
+        });
+    }
+
+    pub(super) fn decide(call: &mut Call) {
+        let Some(sel) = selected(&SELECTION, false) else { return };
+        let si = call.arg_handle(1);
+        let player = si_owner(&si);
+        if entity_id(&player) != sel.player || psm_entity(&player, "FinisherTarget") != 0 || !is_player_physical_melee(&si) {
+            return;
+        }
+        if sel.blocked {
+            call.set_result_bool(false);
+            return;
+        }
+        let Ok(npc) = super::super::find_entity(sel.id) else {
+            call.set_result_bool(false);
+            return;
+        };
+        if npc.is_null() || r::b(&npc, "IsDead", &[]) {
+            call.set_result_bool(false);
+            return;
+        }
+        with_target(call, npc);
+        if call.result_bool() {
+            if melee_trace_on() {
+                cvr_host::log!("[flash] confirmed target {} at release\n", sel.id);
+            }
+            store(
+                &PENDING,
+                Some(Selection {
+                    stamp: Instant::now(),
+                    ..sel
+                }),
+            );
+        }
+    }
+
+    pub(super) fn start(call: &mut Call) {
+        if let Some(sel) = selected(&PENDING, true) {
+            let owner = si_owner(&call.arg_handle(1));
+            if entity_id(&owner) == sel.player && psm_entity(&owner, "FinisherTarget") == 0 {
+                if let Ok(npc) = super::super::find_entity(sel.id) {
+                    if melee_trace_on() {
+                        cvr_host::log!("[flash] entering leap on {}\n", sel.id);
+                    }
+                    with_target(call, npc);
+                }
+            }
+        }
+    }
+}
+
 const POST_LEAP_WINDOW: f64 = 1.50;
 const LEAP_MOVE_TAIL: f64 = 0.45;
 
@@ -1937,8 +2174,11 @@ pub(super) fn dev_leap_status() -> String {
         (c.leap_count, c.leap_active, c.post_leap_active, c.last_leaped_distance, c.confirmed_hits, c.last_base, c.last_dealt)
     });
     format!(
-        "mw={mw} meleeLeap={ml} canLeap={can_leap:.0} canAir={can_air:.0} bbDist={bb_dist:.2} leaps={leaps} active={active} post={post} lastDist={last_d:.2} fin={fin} hits={hits} base={base:.1} dealt={dealt:.1} pos=({:.2},{:.2},{:.2})",
-        pos[0], pos[1], pos[2]
+        "{} mw={mw} meleeLeap={ml} canLeap={can_leap:.0} canAir={can_air:.0} bbDist={bb_dist:.2} leaps={leaps} active={active} post={post} lastDist={last_d:.2} fin={fin} hits={hits} base={base:.1} dealt={dealt:.1} pos=({:.2},{:.2},{:.2})",
+        flash::diagnostic(),
+        pos[0],
+        pos[1],
+        pos[2]
     )
 }
 
@@ -2377,7 +2617,9 @@ fn no_idle_unequip(call: &mut Call) {
 }
 
 /// The hooks on members, in reds_hooks' table.
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 16] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 18] = [
+    ("MeleeLeapDecisions", "EnterCondition", Kind::Override, flash::decide),
+    ("MeleeLeapEvents", "OnEnter", Kind::Override, flash::start),
     ("DamageSystem", "CalculateDamageVariants", Kind::Before, calculate_damage),
     ("DamageSystem", "DealDamages", Kind::Before, deal_damages),
     ("DamageSystem", "SendDamageEvents", Kind::Before, send_damage),
@@ -2398,7 +2640,8 @@ pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 16] = [
     ("MeleeLeapEvents", "CompensateTargetPos", Kind::After, leap_lands_on_target),
 ];
 /// The hooks on scripted statics.
-pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 3] = [
+pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 4] = [
+    ("DefaultTransition", "GetLeapableObject", Kind::Override, flash::target),
     ("MeleeTransition", "WantsToLightAttack", Kind::Override, wants_attack),
     ("MeleeTransition", "WantsToStrongAttack", Kind::Override, wants_attack),
     ("MeleeTransition", "AnyMeleeAttackPressed", Kind::Override, any_melee_attack_pressed),
