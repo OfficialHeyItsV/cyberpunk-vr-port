@@ -644,6 +644,44 @@ struct HingeTurn {
     blade_to: V3,
     blade: Q,
 }
+// Fold about the actual selfsame two pivots as the guard. Moving or
+// shrinking each skinned joint separately stretches the webbing between
+// the wrist and forearm. Keep both rigid lengths and all bind scales.
+fn folded_hinge(right: bool, active: Option<HingeTurn>, progress: f32) -> Option<HingeTurn> {
+    if progress >= 1. {
+        return active;
+    }
+    let shut = hinge_turn(right, 171., -3.)?;
+    let u = progress.clamp(0., 1.);
+    // Lift the cover before the blade swings. Ease both ends so the
+    // reverse stroke retracts the cutting edge before closing the cover.
+    let ease = |a: f32| {
+        let a = a.clamp(0., 1.);
+        a * a * a * (10. + a * (-15. + 6. * a))
+    };
+    let t = ease(u / 0.78);
+    let swing = ease((u - 0.12) / 0.80);
+    let interpolate = |a: Q, b: Q, t: f32| {
+        let sign = if a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>() < 0. {
+            -1.
+        } else {
+            1.
+        };
+        let mut q = core::array::from_fn(|k| a[k] * (1. - t) + sign * b[k] * t);
+        quat_norm(&mut q);
+        q
+    };
+    let identity = [0., 0., 0., 1.];
+    let link = interpolate(shut.link, active.map_or(identity, |h| h.link), t);
+    let blade = interpolate(shut.blade, active.map_or(identity, |h| h.blade), swing);
+    let blade_to = add3(&shut.link_pivot, &quat_rotate_vec(&link, &sub3(&shut.blade_from, &shut.link_pivot)));
+    Some(HingeTurn {
+        link,
+        blade,
+        blade_to,
+        ..shut
+    })
+}
 fn axis_angle(axis: &V3, radians: f32) -> Q {
     let (s, c) = (sin(radians * 0.5), cos(radians * 0.5));
     [axis[0] * s, axis[1] * s, axis[2] * s, c]
@@ -908,6 +946,16 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         hinge[side] = MANTIS_DEPLOYMENT.iter().find(|b| b.name == name);
     }
     let deploy_t = [mantis_deploy(0), mantis_deploy(1)];
+    for side in 0..2 {
+        let t = deploy_t[side];
+        if t < 1. && mounted[side] {
+            turns[side] = folded_hinge(side == 1, turns[side], t);
+            let name = if side == 0 { "l_blade02_JNT" } else { "r_blade02_JNT" };
+            hinge[side] = MANTIS_DEPLOYMENT.iter().find(|b| b.name == name);
+            let u = ((t - 0.38) / 0.62).clamp(0., 1.);
+            extension[side] *= u * u * (3. - 2. * u);
+        }
+    }
     let dyn_pitch = [
         f32::from_bits(MANTIS_DYN_PITCH[0].load(Ordering::Relaxed)),
         f32::from_bits(MANTIS_DYN_PITCH[1].load(Ordering::Relaxed)),
@@ -963,36 +1011,23 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         let is_blade_tip_chain = pose.name.contains("blade02")
             || pose.name.contains("blade03")
             || pose.name.contains("blade04")
-            || pose.name.contains("blade05")
-            || pose.name.contains("bladePiston");
-        let is_blade_mech = is_blade_tip_chain
-            || pose.name.contains("blade01")
-            || pose.name.contains("bladeHinge")
-            || pose.name.contains("bladeLeftRealSkinn")
-            || pose.name.contains("bladeRightRealSkinn");
-        // Solve the calibrated telescoping sections and guard hinges in
-        // mount space first. Fold and inertia then move those same bones,
-        // including the endpoints sampled for physical blade contact.
-        let (mut local_p, mut local_r) = hinged(
-            pose, mantis_place(pose, hinge[side], extension[side]), turns[side].as_ref(),
-        );
-        // Per-hand smooth fold/unfold interpolation when Blade Protocol stows or deploys a single arm.
-        if t < 0.999 && is_blade_mech {
-            let u = t * t * (3.0 - 2.0 * t);
-            let fold = 1.0 - u;
-            let pivot = [if side == 0 { -0.015 } else { 0.015 }, -0.04, 0.025];
-            let fold_rad = -fold * 1.92; // fold 110 deg backward onto dorsal forearm cuff
-            let q_fold = [sin(fold_rad * 0.5), 0.0, 0.0, cos(fold_rad * 0.5)];
-            let rel = [local_p[0] - pivot[0], local_p[1] - pivot[1], local_p[2] - pivot[2]];
-            let rot_rel = quat_rotate_vec(&q_fold, &rel);
-            local_p = [
-                pivot[0] + rot_rel[0],
-                pivot[1] + rot_rel[1] - fold * 0.145,
-                pivot[2] + rot_rel[2] - fold * 0.125,
-            ];
-            local_r = quat_mul(&q_fold, &local_r);
-            quat_norm(&mut local_r);
+            || pose.name.contains("blade05");
+        // Mount, telescope and rotate each joint in parent order.
+        let mut at = mantis_place(pose, hinge[side], extension[side]);
+        if t < 0.45 {
+            let slide = match pose.name.get(2..) {
+                Some("blade03_JNT") => 0.048,
+                Some("blade04_JNT") | Some("blade05_JNT") => 0.148,
+                _ => 0.,
+            };
+            if let Some(joint) = hinge[side] {
+                let u = (t / 0.45).clamp(0., 1.);
+                let retreat = slide * (1. - u * u * (3. - 2. * u));
+                let local = if side == 1 { retreat } else { -retreat };
+                at = add3(&at, &quat_rotate_vec(&joint.rotation, &[local, 0., 0.]));
+            }
         }
+        let (mut local_p, mut local_r) = hinged(pose, at, turns[side].as_ref());
         // Dynamic wrist-inertia articulated blade flex when blade is deployed (`t > 0.65`).
         if let Some((pivot, q)) = planted[side].filter(|_| is_blade_tip_chain && !pose.name.contains("Piston")) {
             local_p = add3(&pivot, &quat_rotate_vec(&q, &sub3(&local_p, &pivot)));
@@ -1003,7 +1038,7 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
             let dp = dyn_pitch[side] * weight;
             let dy = dyn_yaw[side] * weight;
             if dp.abs() + dy.abs() > 1e-4 {
-                let hinge = [if side == 0 { -0.020 } else { 0.020 }, -0.118, 0.146];
+                let hinge = turns[side].map_or_else(|| hinge[side].map_or(local_p, |bone| bone.position), |h| h.blade_to);
                 let qp = [sin(dp * 0.5), 0.0, 0.0, cos(dp * 0.5)];
                 let qy = [0.0, 0.0, sin(dy * 0.5), cos(dy * 0.5)];
                 let mut qd = quat_mul(&qy, &qp);
@@ -1023,14 +1058,6 @@ unsafe fn apply_mantis_pose(buffer: *mut u8) {
         quat_norm(&mut rotation);
         model_position(buffer, bone, &pos);
         write_local_rot(buffer, bone, &g_fkRot[parent as usize], &rotation);
-        // Tuck blade & open housing cleanly inside closed forearm sleeve below t < 0.14 so zero mechanism pokes out.
-        if is_blade_mech {
-            let s_val = if t < 0.14 { (t / 0.14).max(0.001) } else { 1.0 };
-            let b12 = bone12(buffer, bone);
-            (*b12)[8] = s_val;
-            (*b12)[9] = s_val;
-            (*b12)[10] = s_val;
-        }
         // Profile order is parent-before-child: keep FK current for each dependent joint.
         g_fkPos[bone as usize] = pos;
         g_fkRot[bone as usize] = rotation;
@@ -1614,6 +1641,21 @@ pub(super) unsafe fn note_real_hand(side: usize, shoulder_body: &V3, hmd_rel: &Q
 mod tests {
     use super::*;
 
+    #[test]
+    fn stowing_keeps_the_hinge_attached_at_every_step() {
+        for right in [false, true] {
+            for link in [62., 115., 156.] {
+                for step in 0..=100 {
+                    let h = folded_hinge(right, hinge_turn(right, link, 9.), step as f32 / 100.).unwrap();
+                    let len = |v: V3| dot3(&v, &v).sqrt();
+                    assert!((len(sub3(&h.blade_to, &h.link_pivot)) - len(sub3(&h.blade_from, &h.link_pivot))).abs() < 1e-5);
+                    for q in [h.blade, h.link] {
+                        assert!((q.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn fist_segment_extends_knuckle_forward_by_45mm() {
         let hand = v3(0.0, 0.0, 0.0);

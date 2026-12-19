@@ -405,6 +405,8 @@ fn run(line: &str) -> (String, bool) {
             cvr_rig::vrik::reach_dev::set(on);
             (format!("reach: {on}"), false)
         }
+        "melee_leap" => (super::melee::dev_leap_status(), false),
+        "body_height" => (body_height_probe(), false),
         "vrik" => {
             let mode: i32 = rest.parse().unwrap_or(4);
             let _ = super::belt::native::<()>("SetVRBindMode", &[Value::Int32(mode)]);
@@ -646,7 +648,8 @@ fn body_height_probe() -> String {
         None => "fkZ=none".into(),
     };
     format!(
-        "{diag} | {fk} | plZ={:.4} engCamRelZ={:.4} vrViewRelZ={}({:.4})",
+        "eyeXYmm={:.3} | {diag} | {fk} | plZ={:.4} engCamRelZ={:.4} vrViewRelZ={}({:.4})",
+        cvr_rig::vrik::body::last_eye_error_mm(),
         pl_z,
         cam_z - pl_z,
         vr_ok,

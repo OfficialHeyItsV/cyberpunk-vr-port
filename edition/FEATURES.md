@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -227,3 +227,12 @@ The first 176 entries come from the r123 native build checklist. Later entries i
 - Pull down to climb, alternate hands and catch a ledge when there is headroom. Retraction, tracking loss and grip release clear the corresponding hold.
 - Move along a wall with one hand or slide with both. A quick push and release jumps away from the wall. A stronger push while looking away can trigger the optional backflip.
 - For an aerial dive, look down while airborne, hold grip and thrust the blade on that side downward. A blocked dive that times out far from its target cannot deliver a remote impact.
+
+## Changes in r160
+
+- The weapon trigger locks Flash and Thunderclap onto a visible enemy with a gold chest marker and a single pulse. The leap preserves the selected target through release.
+- The direction of a trigger-held flick controls whether each Mantis Blade opens or folds. The two hinges animate in sequence without scaling the skinned joints.
+- A sideways pull or a running catch starts a wall run. Slide detection requires sustained movement. Overhead grips support wall-to-ceiling transfers and hand-over-hand travel.
+- The VR port initializes attachment reticles independently of trigger pressure and keeps strict body alignment during interruptions in locomotion tracking.
+
+See the [controls, technical changes and verification](RELEASE-160.md).

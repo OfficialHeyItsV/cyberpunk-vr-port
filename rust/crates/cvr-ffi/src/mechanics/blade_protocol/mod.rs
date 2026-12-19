@@ -424,7 +424,7 @@ fn raycast_preset_ex(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn raycast_method(
+pub(in crate::mechanics) fn raycast_method(
     sq: &Handle,
     start: [f32; 3],
     end: [f32; 3],
@@ -912,6 +912,7 @@ pub(in crate::mechanics) fn detach() {
 // An interrupted frame must not leave a hand pinned, a camera pitch applied
 // or the previous weapon's velocity available to the next tracking sample.
 fn suspend_traversal() {
+    crate::mechanics::melee::flash::reset();
     if let Ok(mut guard) = STATE.lock() {
         if let Some(st) = guard.as_mut() {
             st.prev_blade_tips = [None, None];
@@ -994,6 +995,25 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     // Stage 0: Per-hand Mantis Deploy / Retract + Dynamic Flex + Left-Ear Scanner.
     let t0 = Instant::now();
     st.deploy.tick(&CFG, &player, player_eid, is_mantis, &snap, triggers, grips, dt, now);
+    let hand = usize::from(!weapon_in_left);
+    let can_charge = snap.valid
+        && snap.hand_valid[hand]
+        && !busy[hand]
+        && !traversal::climbing(0)
+        && !traversal::climbing(1)
+        && (!is_mantis || (st.deploy.is_open(hand) && st.deploy.progress(hand) >= 0.90))
+        && (!airborne
+            || triggers[hand] < 0.52
+            || !(is_mantis || is_katana)
+            || crate::mechanics::melee::stat(player_eid, "CanMeleeLeapInAir") > 0.);
+    crate::mechanics::melee::flash::tick(
+        &player,
+        if is_mantis || is_katana { weapon_eid } else { 0 },
+        hand,
+        triggers[hand] >= 0.52,
+        can_charge,
+        now,
+    );
     let ns_deploy = t0.elapsed().as_nanos().min(u32::MAX as u128) as u32;
 
     // Stage 1: Resolve live blade geometries (Native Mantis, Katana, or Hybrid free arm).

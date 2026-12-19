@@ -1002,10 +1002,14 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                 let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
                 let since = [hmd_pos_base[0] - tick_eye.x, -hmd_pos_base[2] - tick_eye.y];
                 let len = (since[0] * since[0] + since[1] * since[1]).sqrt();
-                lock_body_xy = crate::body_place::paired_tick_valid(
-                    len, cvr_cpp_vrik_fbt_body_active(), super::roomscale_move::body_dead_zone_offset().is_some(),
+                // A stale delta across a capsule rebase must not be added
+                // to the absolute eye target. Reject the delta independently.
+                let valid_tick = crate::body_place::paired_tick_valid(
+                    len,
+                    cvr_cpp_vrik_fbt_body_active(),
+                    super::roomscale_move::body_dead_zone_offset().is_some(),
                 );
-                if len.is_finite() && (len < 0.25 || lock_body_xy) {
+                if len.is_finite() && (len < 0.25 || valid_tick) {
                     let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
                     let d = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: since[0] * s, y: since[1] * s, z: 0.0 },
                         native_tracking_yaw - body_yaw);
@@ -1028,12 +1032,30 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             AnchorVector { x: hmd_pos_base[0], y: hmd_pos_base[1], z: hmd_pos_base[2] }, head_q, body_yaw,
             native_tracking_yaw, pitch);
         native_view_pos = [frame.position.x, frame.position.y, frame.position.z];
-        let neutral = build_hand_view_frame(base, &hand_recipe, AnchorVector::default(), head_q, body_yaw,
-            native_tracking_yaw, pitch);
-        native_head_delta_model = [frame.position.x - neutral.position.x, frame.position.y - neutral.position.y,
-                                   frame.position.z - neutral.position.z];
-        let orbit_hd = body_orbit_head_delta(&hand_recipe, body_yaw, native_tracking_yaw,
-            if have_rest_neck { Some(&rest_neck_vector) } else { None });
+        lock_body_xy = super::roomscale_move::can_pair_rendered_body()
+            && native_view_pos.iter().all(|c| c.is_finite())
+            && orbit.x.is_finite()
+            && orbit.y.is_finite();
+        let neutral = build_hand_view_frame(
+            base,
+            &hand_recipe,
+            AnchorVector::default(),
+            head_q,
+            body_yaw,
+            native_tracking_yaw,
+            pitch,
+        );
+        native_head_delta_model = [
+            frame.position.x - neutral.position.x,
+            frame.position.y - neutral.position.y,
+            frame.position.z - neutral.position.z,
+        ];
+        let orbit_hd = body_orbit_head_delta(
+            &hand_recipe,
+            body_yaw,
+            native_tracking_yaw,
+            if have_rest_neck { Some(&rest_neck_vector) } else { None },
+        );
         body_head_delta_model = [
             native_head_delta_model[0] - orbit_hd.x,
             native_head_delta_model[1] - orbit_hd.y,

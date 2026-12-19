@@ -976,6 +976,17 @@ pub unsafe extern "C" fn cvr_roomscale_camera_rest_neck_at(origin: u64, out: *mu
 pub unsafe extern "C" fn cvr_roomscale_camera_rest_neck(out: *mut Vec2) -> bool {
     cvr_roomscale_camera_rest_neck_at(cvr_cpp_xr_tracking_origin_serial(), out)
 }
+// The hand/view pair is produced by the current render pose. A movement
+// sample is optional: finishers and scripted control can suspend the capsule
+// provider for several frames while the headset keeps moving.
+pub(super) unsafe fn can_pair_rendered_body() -> bool {
+    Get3DofMovement() == 0
+        && CyberpunkVR_BodyStrictUnderHead != 0
+        && super::state_globals::CyberpunkVR_BodyUnderRenderedHead != 0
+        && super::state_globals::CyberpunkVR_BodyDeadZones == 0
+        && !cvr_cpp_vrik_fbt_body_active()
+}
+
 /// StrictTickEye: the eye as the capsule's last move saw it (including `last_bend` so sub-tick walking never trips
 /// its 25 cm cutoff on a deep bend), paired with `last_bend` itself so `VRIK_PlaceBodyUnderHMD` keeps the upright
 /// body locked under the rendered head while `bend_angle == 0` and hands off smoothly to `apply_body_bend` once a real
