@@ -1016,6 +1016,9 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     } else if gameplay_screen {
         owned_now = if vehicle_buttons.owned != 0 { vehicle_buttons.owned } else { port_owned };
     }
+    // L3 in the emulated pad is a deferred one-shot. Publish the physical
+    // down state independently so EKVR can time an uninterrupted hold.
+    publish_left_stick_click(gameplay_screen && !ui_popup_open && !bd_active && !in_vehicle);
     // EKV-02: the release of a long click in slow motion is no sprint (its L3 dropped).
     if slow_click_guard(gameplay_screen && !mounted) {
         vr.buttons &= !LEFT_THUMB;

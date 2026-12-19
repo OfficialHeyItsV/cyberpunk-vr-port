@@ -154,6 +154,64 @@ fn player_adapter(adapter: usize) -> bool {
         && read::<usize>(state + 0x160) == Some(adapter)
         && read::<usize>(state + 0xA8).is_some_and(|p| cvr_roomscale_is_player_provider(p as *const c_void))
 }
+// At the end of a leap into a scripted vault/finisher, the engine can
+// reapply the actor's alignment as a sequence of native movement turns.
+// The last tracking-frame yaw was already restored by resume_view_yaw.
+static LEAP_ALIGN_UNTIL: AtomicU64 = AtomicU64::new(0);
+static LEAP_VIEW: Mutex<Option<(usize,u64,f32,f32)>> = Mutex::new(None);
+
+pub fn remember_leap_view() {
+    // SAFETY: movement ownership and tracking generation are read-only here.
+    let (owner,origin) = unsafe { (cvr_roomscale_player_identity(), cvr_cpp_xr_tracking_origin_serial()) };
+    let h = heading();
+    let view = h.matches(owner,origin).then(|| (owner, origin, h.view(), h.centre_yaw()));
+    drop(h);
+    LEAP_ALIGN_UNTIL.store(0,Ordering::Release);
+    *LEAP_VIEW.lock().unwrap_or_else(|e|e.into_inner())=view;
+}
+
+pub fn leap_scene_started() {
+    // Snapshot the latest tracking yaw if still owned by the physical rig.
+    // Some vaults have already released it when the event arrives.
+    let h = heading();
+    let mut guard = LEAP_VIEW.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some((owner,origin,base,_))=guard.as_mut() {
+        if h.matches(*owner,*origin) { *base=h.view(); }
+        LEAP_ALIGN_UNTIL.store(super::roomscale_move::now_us().saturating_add(8_000_000),Ordering::Release);
+    }
+}
+
+pub(super) fn landing_view(player:usize,origin:u64)->Option<(f32,f32)> {
+    let until=LEAP_ALIGN_UNTIL.load(Ordering::Acquire);
+    if until==0 {return None;}
+    let now=super::roomscale_move::now_us();
+    // SAFETY: atomic read of the same right-stick axis as the turn solver.
+    let stick=f32::from_bits(unsafe {g_lookStickX.load(Ordering::Relaxed)});
+    if !landing_alignment(now,until,stick) {
+        let _=LEAP_ALIGN_UNTIL.compare_exchange(until,0,Ordering::AcqRel,Ordering::Acquire);
+        if stick.abs()>=0.15 { *LEAP_VIEW.lock().unwrap_or_else(|e|e.into_inner())=None; }
+        return None;
+    }
+    let pose=*LEAP_VIEW.lock().unwrap_or_else(|e|e.into_inner());
+    pose.filter(|(p,g,_,_)| *p==player && *g==origin).map(|(_,_,yaw,pivot)| (yaw,pivot))
+}
+
+pub fn leap_scene_ended() {
+    let now = super::roomscale_move::now_us();
+    LEAP_ALIGN_UNTIL.store(now.saturating_add(650_000),Ordering::Release);
+}
+
+fn landing_alignment(now:u64, until:u64, stick:f32)->bool {
+    now<until && stick.abs()<0.15
+}
+
+#[test]
+fn landing_filter_keeps_manual_turns() {
+    assert!(landing_alignment(99,100,0.));
+    for stick in [-1.,-0.2,0.2,1.] {assert!(!landing_alignment(99,100,stick));}
+    assert!(!landing_alignment(100,100,0.));
+}
+
 fn yaw_of(q: &[f32; 4]) -> Option<f32> {
     let n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
     if !n.is_finite() || n < 0.5 || n > 1.5 {
@@ -182,6 +240,7 @@ pub unsafe extern "C" fn cvr_body_heading_motion(provider: *mut c_void, position
     let Some(before) = read::<[f32; 4]>(adapter + 0x30).and_then(|q| yaw_of(&q)) else { return };
     let r = [*rotation, *rotation.add(1), *rotation.add(2), *rotation.add(3)];
     let Some(native_turn) = yaw_of(&r) else { return };
+    let landing=landing_view(owner,origin);
     let mut resumed_from_view = false;
     let abnormal = ABNORMAL_DISMOUNT.load(Ordering::Relaxed);
     let abnormal_head = if abnormal { head_yaw_for(origin) } else { None };
@@ -204,6 +263,7 @@ pub unsafe extern "C" fn cvr_body_heading_motion(provider: *mut c_void, position
                 h.resume_view(before - taken);
             }
         }
+        if let Some((yaw,pivot))=landing {h.resume_tracking(yaw,pivot);}
         h.offset()
     };
     let now = super::roomscale_move::now_us();
@@ -212,9 +272,15 @@ pub unsafe extern "C" fn cvr_body_heading_motion(provider: *mut c_void, position
     }
     let settling = resumed_from_view || now < RESUME_SETTLE_UNTIL_US.load(Ordering::Relaxed);
     let step = if CyberpunkVR_DebugBodyHeadingSkip != 0 { 0.0 } else { cvr_body_yaw_follow_step(offset) };
+    let until = LEAP_ALIGN_UNTIL.load(Ordering::Acquire);
+    let align = landing.is_some();
+    // Keep physical follow, pitch and roll. A manual turn during this
+    // particular handoff also bypasses the ordinary scene settle filter.
+    let settling = settling && now >= until;
+    let step = if align { step - native_turn } else { step };
     let (s, c) = (sin(step * 0.5), cos(step * 0.5));
     let delta = [c * r[0] - s * r[1], c * r[1] + s * r[0], c * r[2] + s * r[3], c * r[3] - s * r[2]];
-    if step != 0.0 {
+    if step != 0.0 || align {
         core::ptr::copy_nonoverlapping(delta.as_ptr(), rotation, 4);
     } else if settling && native_turn.abs() > 0.015 {
         // Suppress oscillating engine exit-alignment turns (e.g. +-20 deg/frame for ~170 ms after vehicle exit)
@@ -228,7 +294,7 @@ pub unsafe extern "C" fn cvr_body_heading_motion(provider: *mut c_void, position
     let rotation_now = [*rotation, *rotation.add(1), *rotation.add(2), *rotation.add(3)];
     // Across the post-exit settle window (~0.30 s after resuming from a cutscene/vehicle/workspot), suppress
     // residual engine exit-alignment turns in `r` so the camera base stays locked to the exact last scene yaw.
-    let commit_turn = if settling { 0.0 } else { native_turn };
+    let commit_turn = if align || settling { 0.0 } else { native_turn };
     PENDING.with(|p| p.set(PendingTurn { adapter, owner, origin, native_turn: commit_turn, rotation: rotation_now, valid: true }));
     CyberpunkVR_BodyHeadingRequests += 1;
 }

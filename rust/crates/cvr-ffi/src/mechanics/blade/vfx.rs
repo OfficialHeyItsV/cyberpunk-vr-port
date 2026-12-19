@@ -290,7 +290,10 @@ fn coat_weapon_blood(weapon: &Handle, side: usize, amount: f32) {
         return;
     }
     LAST_COAT_MS[idx].store(now_ms, Ordering::Relaxed);
-    if !weapon.is_null() {
+    // Katana stains and a finite number of drops are managed by Blade
+    // Protocol. Starting blood_dripping at every milestone leaves an
+    // independent, looping emitter alive even after a successful flick.
+    if !weapon.is_null() && !crate::mechanics::melee::weapon_is_type(weapon, "Wea_Katana") {
         let fx_action = r::ev("gamedataFxAction", "MeleeHit");
         if fx_action >= 0.0 {
             let bb = crate::mechanics::lobby_ink::new("worldEffectBlackboard");

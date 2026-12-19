@@ -73,7 +73,7 @@ impl Config {
     const fn defaults() -> Self {
         Self {
             enabled: AtomicBool::new(true),
-            hybrid_enabled: AtomicBool::new(true),
+            hybrid_enabled: AtomicBool::new(false),
             dynamic_blades: AtomicBool::new(true),
             blade_amplitude: AtomicI32::new(65),
             blade_response: AtomicI32::new(50),
@@ -869,12 +869,14 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// Hook table installed once by `reds_hooks::install_all()`.
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 9] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 11] = [
     ("MeleeBlockDecisions", "EnterCondition", Kind::Override, parry::on_flat_block_decision),
     ("MeleeDeflectDecisions", "EnterCondition", Kind::Override, parry::on_flat_block_decision),
     ("DamageSystem", "ModifyHitData", Kind::After, parry::on_modify_hit_data),
     ("DamageSystem", "ProcessBlockAndDeflect", Kind::Override, parry::on_process_block_and_deflect),
     ("LocomotionAirEvents", "OnUpdate", Kind::Override, traversal::on_locomotion_air_update),
+    ("DoubleJumpDecisions", "EnterCondition", Kind::Override, traversal::on_wall_jump_decision),
+    ("ChargeJumpDecisions", "EnterCondition", Kind::Override, traversal::on_wall_jump_decision),
     ("FallEvents", "OnEnter", Kind::After, traversal::on_fall_enter),
     ("LocomotionAirDecisions", "ToHardLand", Kind::Override, traversal::on_to_hard_land),
     ("LocomotionAirDecisions", "ToVeryHardLand", Kind::Override, traversal::on_to_hard_land),
@@ -911,10 +913,16 @@ pub(in crate::mechanics) fn detach() {
 
 // An interrupted frame must not leave a hand pinned, a camera pitch applied
 // or the previous weapon's velocity available to the next tracking sample.
+pub(super) fn mantis_guard() -> bool {
+    parry::mantis_guard()
+}
+
 fn suspend_traversal() {
+    parry::reset();
     crate::mechanics::melee::flash::reset();
     if let Ok(mut guard) = STATE.lock() {
         if let Some(st) = guard.as_mut() {
+            st.effects.end_katana_drop();
             st.prev_blade_tips = [None, None];
             st.last_blades = [None, None];
             st.last_contacts = [None, None];
@@ -958,6 +966,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     // rendering hitch as a new grip, swing or release gesture. Revalidate
     // existing contacts without borrowing stale blade geometry for attacks.
     if dt > 0.2 || (dt >= 0.14 && (traversal::climbing(0) || traversal::climbing(1))) {
+        st.effects.end_katana_drop();
         st.prev_blade_tips = [None, None];
         st.last_blades = [None, None];
         st.last_contacts = [None, None];
@@ -1160,6 +1169,12 @@ pub(in crate::mechanics) fn tick(dt: f32) {
                             solid = true;
                         }
                     }
+                    if grips[side] >= 0.55 && (!solid || (!tr.is_flesh && tr.normal[2] < -0.42)) {
+                        if let Some(wall) = st.traversal.corner_reach(side,&snap,&b) {
+                            tr = wall;
+                            solid = true;
+                        }
+                    }
                     if solid {
                         contacts[side] = Some(WorldContact {
                             pos: tr.pos,
@@ -1181,8 +1196,11 @@ pub(in crate::mechanics) fn tick(dt: f32) {
 
     // Stage 3: Traversal (Wall Cling / Climb / Slide / Wall Run / Mantle / Wall Jump / Backflip / Air Dive).
     let t3 = Instant::now();
+    // When the last hand lets go, locomotion can still report its default
+    // state for several frames. Continue consulting actual ground contact
+    // until the wall jump deadline, without keeping the hand poses active.
     let airborne = airborne
-        || ((grips.iter().any(|g| *g >= 0.55) || traversal::is_active())
+        || ((grips.iter().any(|g| *g >= 0.55) || traversal::is_active() || traversal::jump_window_active())
             && blades.iter().any(Option::is_some)
             && super::boards::psm_board(&player).is_ok_and(|bb| {
                 !bb.is_null()
@@ -1190,16 +1208,27 @@ pub(in crate::mechanics) fn tick(dt: f32) {
                         .and_then(|f| super::boards::get::<bool>(&bb, "GetBool", f))
                         .is_ok_and(|on_floor| !on_floor)
             }));
+    let deployed = std::array::from_fn(|side| is_mantis && !busy[side] && st.deploy.is_open(side));
     let slide_heat = st
         .traversal
-        .tick(&CFG, &player, &snap, &blades, &contacts, grips, airborne, dt, now);
+        .tick(&CFG, &player, &snap, &blades, &contacts, grips, deployed, airborne, dt, now);
+    st.traversal.update_feet(&snap);
     let ns_trav = t3.elapsed().as_nanos().min(u32::MAX as u128) as u32;
 
     // Stage 4: 3D Parry/Deflect Guard Sync + Physical Effects (Surface Scratch, Clash, Heat, Blood, Chiburi, Corpse Dismember).
     let t4 = Instant::now();
-    parry::update_guard_state(&CFG, &blades, snap.head_world, snap.head_fwd, now);
+    // Planted tips already own this surface. They cannot be new strikes,
+    // scrape feedback, parries, or repeated world collisions.
+    let mut free_blades = blades;
+    for side in 0..2 {
+        if traversal::climbing(side) || !snap.hand_valid[side] || !snap.valid {
+            free_blades[side] = None;
+        }
+    }
+    parry::update_guard_state(&CFG, &free_blades, snap.head_world, snap.head_fwd, snap.hand_world_pos, is_mantis, now);
     let parry_heat = parry::take_heat_bumps();
-    st.effects.tick(&CFG, &player, &weapon, &blades, &contacts, slide_heat, parry_heat, dt, now);
+    st.effects
+        .tick(&CFG, &player, &weapon, &free_blades, &contacts, slide_heat, parry_heat, dt, now, &snap);
     st.last_blades = blades;
     st.last_contacts = contacts;
     let ns_fx = t4.elapsed().as_nanos().min(u32::MAX as u128) as u32;

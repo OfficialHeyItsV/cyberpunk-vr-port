@@ -392,6 +392,10 @@ fn resolve_npc_bones(npc: &Handle, slot_comp: &Handle, wp: V3) -> (V3, V3) {
 /// Fast enemy-only NPC scan using `TargetingSet::Visible` + `TSF_EnemyNPC` (skips crowd pedestrians!)
 /// and zero-alloc `fast_part_component`, deduplicated by entity pointer.
 fn scan_enemy_npcs(player: &Handle, max_range: f64) -> Vec<Handle> {
+    query_npcs(player,max_range,"Visible",false)
+}
+
+fn query_npcs(player: &Handle, max_range: f64, set:&str, include_neutral:bool) -> Vec<Handle> {
     let targeting = super::super::game_system("GetTargetingSystem");
     if targeting.is_null() {
         return Vec::new();
@@ -400,11 +404,14 @@ fn scan_enemy_npcs(player: &Handle, max_range: f64) -> Vec<Handle> {
         return Vec::new();
     };
     let qv = r::val(&qs);
-    r::set(&qv, "testedSet", r::ev("TargetingSet", "Visible"));
+    r::set(&qv, "testedSet", r::ev("TargetingSet", set));
     r::set(&qv, "maxDistance", max_range);
     r::set(&qv, "filterObjectByDistance", 1.0);
     r::set(&qv, "ignoreInstigator", 1.0);
-    if let (Some(filter), Some(sf)) = (enemy_search_filter(), qv.f("searchFilter")) {
+    // Unaware combatants can be absent from TSF_EnemyNPC. Broaden only
+    // the leap search, then check the actor on acquisition and retention.
+    let candidates = if include_neutral { rt::global_call("TSF_NPC",&[]) } else { enemy_search_filter() };
+    if let (Some(filter), Some(sf)) = (candidates, qv.f("searchFilter")) {
         // SAFETY: same RTTI filter type returned by `TSF_EnemyNPC` / `TSF_NPC`.
         unsafe { sf.ty.assign(sf.ptr, filter.as_ptr().cast()) };
     }
@@ -437,10 +444,28 @@ fn scan_enemy_npcs(player: &Handle, max_range: f64) -> Vec<Handle> {
     out
 }
 
-/// The same enemy-only search used for finishers, without a health threshold.
+/// The native leap accepts neutrals. Allow combatants before aggro without
+/// changing attitudes, broadening finishers or targeting protected bystanders.
+pub(in crate::mechanics) fn leap_combatant(player:&Handle,npc:&Handle) -> bool {
+    if npc.is_null() || !fast_is_a(npc,"NPCPuppet")
+        || !super::super::belt::m::<bool>(npc,"IsActive",&[]).unwrap_or(false)
+        || ["IsCrowd","IsCivilian","IsIncapacitated","IsDead","IsAboutToDieOrDefeated"]
+            .iter().any(|name| r::b(npc,name,&[])) {
+        return false;
+    }
+    let Some(attitude)=rt::static_num("GameObject","GetAttitudeTowards",&[A::H(npc),A::H(player)]) else {return false};
+    if attitude==r::ev("EAIAttitude","AIA_Hostile") { return true; }
+    attitude==r::ev("EAIAttitude","AIA_Neutral")
+        && r::b(npc,"IsAggressive",&[])
+        && !["IsCharacterCivilian","IsVendor","IsQuest","IsPlayerCompanion"]
+            .iter().any(|name| r::b(npc,name,&[]))
+        && !rt::static_call("GameObject","IsFriendlyTowardsPlayer",&[A::H(npc)]).is_some_and(|v|Val::of(&v).bool())
+}
+
+/// A leap can select an unaware combatant without forcing aggro.
 /// A locked press can only retain its original target, never a bystander.
 #[derive(Default)]
-pub(in crate::mechanics) struct LeapCue(ChestMarker, pub(in crate::mechanics) u8);
+pub(in crate::mechanics) struct LeapCue(ChestMarker, pub(in crate::mechanics) u8, MappinHintCue);
 
 fn leap_cone(eye: V3, forward: V3, chest: V3, head: V3, held: bool) -> Option<f64> {
     let middle = mul(add(chest, head), 0.5);
@@ -448,12 +473,15 @@ fn leap_cone(eye: V3, forward: V3, chest: V3, head: V3, held: bool) -> Option<f6
         .into_iter()
         .map(|p| dot(norm(sub(p, eye)), forward))
         .fold(-1.0, f64::max);
-    let degrees: f64 = if held { 14.0 } else { 8.0 };
+    let degrees: f64 = if held { 29.0 } else { 10.0 };
     (facing >= degrees.to_radians().cos()).then_some(facing)
 }
 
 impl LeapCue {
     pub(in crate::mechanics) fn clear(&mut self) {
+        if self.2.visible || self.2.active_eid.is_some() {
+            clear_mappin_hint(&mut self.2);
+        }
         if self.0.id.is_some() {
             despawn_chest_marker(&mut self.0);
         }
@@ -472,23 +500,21 @@ impl LeapCue {
             return None;
         }
         // Confirm hostility, angle and occlusion independently of the HUD.
-        for npc in scan_enemy_npcs(player, max + 1.0) {
+        // Visible-set churn during a charged attack must not lose the actor.
+        let candidates = if locked == 0 {
+            query_npcs(player, max + 1.0, "Complete", true)
+        } else {
+            super::super::find_entity(locked).ok().filter(|e| !e.is_null()).into_iter().collect()
+        };
+        for npc in candidates {
             self.1 = self.1.max(2);
             let id = super::super::frame_entity_id(&npc).unwrap_or(0);
             if id == 0 || (locked != 0 && locked != id) || !fast_is_a(&npc, "NPCPuppet") {
                 continue;
             }
             self.1 = self.1.max(3);
-            if !super::super::belt::m::<bool>(&npc, "IsActive", &[]).unwrap_or(false)
-                || r::b(&npc, "IsCrowd", &[])
-                || r::b(&npc, "IsCivilian", &[])
-                || r::b(&npc, "IsIncapacitated", &[])
-            {
-                continue;
-            }
             self.1 = self.1.max(4);
-            let hostile = r::ev("EAIAttitude", "AIA_Hostile");
-            if rt::static_num("GameObject", "GetAttitudeTowards", &[A::H(&npc), A::H(player)]) != Some(hostile) {
+            if !leap_combatant(player,&npc) {
                 continue;
             }
             self.1 = self.1.max(5);
@@ -532,6 +558,15 @@ impl LeapCue {
         self.1 = 8;
         if let Some(t) = now {
             update_chest_marker(&mut self.0, eye, chest, CueMode::PounceReady, t);
+            let eid = super::super::frame_entity_id(&npc).unwrap_or(0);
+            // Reuse the protocol's stereo enemy hint but advertise only
+            // the trigger for a flash leap. Finishers keep their own chord.
+            with_fin(|s| {
+                if s.cue.hint.active_eid != Some(eid) {
+                    update_mappin_hint(&mut self.2, &mut s.stealth_mappins, eid, CueMode::PounceReady,
+                        super::super::weapon_in_left_hand(), true);
+                }
+            });
         }
         Some(npc)
     }
@@ -542,7 +577,7 @@ fn leap_retains_small_head_motion_but_loses_a_turn() {
     let eye = [0., 0., 1.65];
     let chest = [0., 3., 1.22];
     let head = [0., 3., 1.65];
-    for (yaw, acquire, retain) in [(0f64, true, true), (10., false, true), (22., false, false), (180., false, false)] {
+    for (yaw, acquire, retain) in [(0f64, true, true), (9., true, true), (13., false, true), (22., false, true), (31., false, false), (180., false, false)] {
         let (s, c) = yaw.to_radians().sin_cos();
         for (held, expected) in [(false, acquire), (true, retain)] {
             assert_eq!(leap_cone(eye, [s, c, 0.], chest, head, held).is_some(), expected);
@@ -1629,7 +1664,10 @@ fn update_chest_marker(m: &mut ChestMarker, eye: V3, chest_pos: V3, mode: CueMod
 
     // Lazy spawn on first eligible enemy (respawn cleanly if engine ever culled the entity).
     if m.id.is_none() {
-        m.id = super::super::ent_spawn::spawn(MARKER_ENT, pos, rot, 0);
+        const LOCK: &str = "vrport\\ui\\vr_flash_lock.ent";
+        let marker = if matches!(mode, CueMode::PounceReady)
+            && super::super::blade_protocol::depot_has(LOCK) { LOCK } else { MARKER_ENT };
+        m.id = super::super::ent_spawn::spawn(marker, pos, rot, 0);
         m.spawned_at = now;
         m.hidden_since = now;
         return;
@@ -1687,7 +1725,8 @@ fn update_chest_marker(m: &mut ChestMarker, eye: V3, chest_pos: V3, mode: CueMod
         CueMode::PounceReady => 2.8,
         CueMode::StrikeReady | CueMode::GrabReady => 2.0,
     };
-    let pulse = ((now * pulse_hz) as i64 & 1) == 1;
+    // Keep the authored ring resident instead of streaming appearances mid-hold.
+    let pulse = !matches!(mode, CueMode::PounceReady) && ((now * pulse_hz) as i64 & 1) == 1;
     set_chest_part(m, Some(mode as usize), pulse);
     m.visible = true;
 }
@@ -1775,6 +1814,7 @@ fn update_mappin_hint(
     eid: u64,
     mode: CueMode,
     left_handed: bool,
+    trigger_only: bool,
 ) {
     let Some(ctrl) = mappins.get(&eid).map(WeakHandle::lock).filter(|c| !c.is_null()) else {
         hide_mappin_hint(h);
@@ -1856,6 +1896,16 @@ fn update_mappin_hint(
                 ink::visible(&icon2, true);
             }
         }
+        CueMode::PounceReady if trigger_only => {
+            let button = if left_handed { "lt" } else { "rt" };
+            ink::call(&icon1,"SetTexturePart",&[Value::U64(CName::hashed(button).0)]);
+            ink::size(&icon1,64.,64.);
+            ink::margin(&icon1,0.,0.,0.,0.);
+            ink::tint(&icon1,col);
+            ink::visible(&icon1,true);
+            if !plus.is_null() { ink::visible(&plus,false); }
+            if !icon2.is_null() { ink::visible(&icon2,false); }
+        }
         CueMode::PounceReady => {
             let p1 = if left_handed { "lt" } else { "rt" };
             let p2 = if left_handed { "vr_grip_l" } else { "vr_grip_r" };
@@ -1923,7 +1973,7 @@ fn update_cue(ctx: &VrPerkContext, s: &mut FinisherState) {
     };
 
     update_chest_marker(&mut s.cue.chest, eye, chest_pos, mode, ctx.now);
-    update_mappin_hint(&mut s.cue.hint, &mut s.stealth_mappins, target_eid, mode, ctx.left_handed);
+    update_mappin_hint(&mut s.cue.hint, &mut s.stealth_mappins, target_eid, mode, ctx.left_handed, false);
 }
 
 // ------------------------------------------------------------------ #13 Savage Sling Grab & Throw

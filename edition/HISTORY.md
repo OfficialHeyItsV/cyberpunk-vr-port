@@ -1,9 +1,15 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r160. See [the r160 release notes](RELEASE-160.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r166. See [the r166 release notes](RELEASE-166.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r166](RELEASE-166.md) | Double wall-run time, add a Jump kick and two-arm boosts, improve ceiling depth and ledge catches, refine the climbing stance and allow locks on unaware enemies. |
+| r165 | Protect charged leap landings, restore heading, validate katana follow-through, reverse knife spin direction and animate wall running and climbing. |
+| r164 | Increase blade retention, open the hand during knife turns, extend the leap search and arc, use the native charge sound and restrict hybrid blades. |
+| r163 | Improve trigger-driven knife grips, injector seating and Mantis reach. Add the new lock graphic, charge cue, Neuralware duration patch and GPU safeguards. |
+| r162 | Restore stick-hold cancellation and sword blocking, refine Mantis guarding and traversal, gate injector activation and add HUD and melee compatibility work. |
+| r161 | Verify blade penetration and withdrawal on both hands, prevent duplicate damage and stop continuous katana blood effects. |
 | [r160](RELEASE-160.md) | Lock Flash and Thunderclap to a visible enemy, animate directional blade gestures, support ceiling traversal, refine wall runs and slides, restore attachment reticles and stabilize head alignment. |
 | [r159](RELEASE-159.md) | Plant the visible Mantis Blade tips, stabilize hand-over-hand climbing and slides, and improve jumps, ledge catches and aerial dives. |
 | [r158](RELEASE-158.md) | Backport compatible changes through 0.3.1.5, integrate Blade Protocol, improve scanner controls, protect occupied hands and align native sight marks. |

@@ -720,8 +720,10 @@ impl Overlay {
         }
         // SAFETY: plain calls on the overlay's fence and event.
         unsafe {
-            if fence.GetCompletedValue() >= target {
-                return true;
+            let completed = fence.GetCompletedValue();
+            if completed >= target {
+                // UINT64_MAX means device removed, never a reusable allocator.
+                return cvr_gpu::hardware_telemetry::overlay_progress(completed, target);
             }
             let diagnostics = diagnostics();
             let mut t0 = 0i64;
@@ -729,7 +731,7 @@ impl Overlay {
                 let _ = QueryPerformanceCounter(&mut t0);
             }
             if fence.SetEventOnCompletion(target, self.event()).is_err() {
-                return false;
+                return cvr_gpu::hardware_telemetry::overlay_progress(fence.GetCompletedValue(), target);
             }
             let r = WaitForSingleObject(self.event(), timeout_ms);
             let (mut t1, mut freq) = (0i64, 0i64);
@@ -749,7 +751,10 @@ impl Overlay {
                     g!(CyberpunkVR_DebugOverlayWaitTotalUs).wrapping_add((ms * 1000.0) as u64)
                 );
             }
-            if r != WAIT_OBJECT_0 {
+            // A late event from a previous timeout can signal this same
+            // handle. Always confirm ownership on the actual timeline.
+            let done = cvr_gpu::hardware_telemetry::overlay_progress(fence.GetCompletedValue(), target);
+            if !done && r != WAIT_OBJECT_0 {
                 diag_inc!(CyberpunkVR_DebugOverlayWaitTimeouts);
                 static LOGGED: AtomicU64 = AtomicU64::new(0);
                 if LOGGED.fetch_add(1, Relaxed) + 1 <= 4 {
@@ -758,10 +763,9 @@ impl Overlay {
                         &[Arg::S(reason.as_ptr()), Arg::U(timeout_ms as u64)],
                     );
                 }
-                return false;
             }
+            done
         }
-        true
     }
     /// The queue drained: a fresh value signalled and waited for (teardown, resize, the guard window).
     fn drain(&mut self, timeout_ms: u32, reason: &CStr) -> bool {

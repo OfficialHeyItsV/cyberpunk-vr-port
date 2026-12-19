@@ -1,12 +1,12 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**[Download the r160 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r160/CyberpunkVR-2.50-r160-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-160.md) · [Earlier changes](edition/RELEASE-159.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
+**[Download the r166 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/CyberpunkVR-2.50-r166-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-166.md) · [Earlier changes](edition/RELEASE-160.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-**r160** adds a gold target lock for Flash and Thunderclap, directional Mantis Blade gestures and ceiling traversal. It improves wall runs, slides, reticles and body alignment. [How to wallrun](edition/RELEASE-160.md#how-to-wallrun) · [Controls](edition/README.md#controls)
+**r166** doubles wall-run time and adds Jump kickoffs, two-arm climbing boosts and lock-on for unaware enemies. It improves blade contact, knife controls, healing and VR displays. [Changes since r160](edition/RELEASE-166.md) · [Controls](edition/README.md#controls)
 
-Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r160/Clear-Screens-VR-Sights-Compatibility-r160.zip).
+Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/Clear-Screens-VR-Sights-Compatibility-r166.zip).
 
-Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r160) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
+Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r166) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
 
 **r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.
 

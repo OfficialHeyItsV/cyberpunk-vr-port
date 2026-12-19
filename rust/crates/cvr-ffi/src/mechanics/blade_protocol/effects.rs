@@ -5,20 +5,19 @@
 //! - Progressive Blade Friction Heat (30 stages Mantis/Hybrid, 8 stages Katana, water quenching,
 //!   blood evaporation, Errata/Thermal exclusion, holster real-time cooling, thermal bonus damage + Burning ignition).
 //! - Arterial Blade Blood, passive dripping + ground blood decals, Samurai Chiburi flick-cleaning, holster persistence.
-//! - Post-mortem Corpse Dismemberment (slashes >= 2.0 m/s on dead NPCs with native retry queue).
+//! - Post-mortem Corpse Dismemberment (slashes >= 2.0 m/s on dead NPCs on a fresh cutting stroke).
 
 use super::{
-    closest_segments, cross3, dot3, len3, norm3, play_haptic, play_sound, raycast_preset,
-    spawn_fx_oriented, spawn_fx_simple, sub3, v3_add, v3_mul, BladeGeom, Config, SurfaceFamily,
-    TraceHit, WorldContact,
+    BladeGeom, Config, SurfaceFamily, TraceHit, WorldContact, closest_segments, cross3, dot3, len3, norm3, play_haptic, play_sound,
+    raycast_preset, spawn_fx_oriented, spawn_fx_simple, sub3, v3_add, v3_mul,
 };
-use crate::mechanics::lobby_rtti::{self as rt, Val, A};
+use crate::mechanics::lobby_rtti::{self as rt, A, Val};
 use crate::mechanics::menu_rt as r;
 use red4ext_abi::cname::CName;
 use red4ext_abi::handle::{Handle, WeakHandle};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 const MAX_SCRATCH_MARKS: usize = 256;
 const MAX_BLOOD_DECALS: usize = 36;
@@ -53,7 +52,6 @@ const CLASH_SPEED: f32 = 1.15;
 const CLASH_COOLDOWN: f64 = 0.22;
 
 const CORPSE_SLASH_SPEED: f32 = 2.0;
-const CORPSE_COOLDOWN: f64 = 0.24;
 
 /// Active `world_only` destructible attack filters (`attack_ptr -> (target_eid, created_at)`).
 static WORLD_ATTACKS: Mutex<Option<HashMap<usize, (u64, f64)>>> = Mutex::new(None);
@@ -69,8 +67,20 @@ struct StrikeHeatSample {
 }
 
 static STRIKE_HEAT: Mutex<[StrikeHeatSample; 2]> = Mutex::new([
-    StrikeHeatSample { heat: 0.0, base: [0.0; 3], tip: [0.0; 3], sampled_at: -10.0, active: false },
-    StrikeHeatSample { heat: 0.0, base: [0.0; 3], tip: [0.0; 3], sampled_at: -10.0, active: false },
+    StrikeHeatSample {
+        heat: 0.0,
+        base: [0.0; 3],
+        tip: [0.0; 3],
+        sampled_at: -10.0,
+        active: false,
+    },
+    StrikeHeatSample {
+        heat: 0.0,
+        base: [0.0; 3],
+        tip: [0.0; 3],
+        sampled_at: -10.0,
+        active: false,
+    },
 ]);
 
 pub fn register_world_attack(attack_ptr: usize, target_eid: u64, now: f64) {
@@ -161,7 +171,9 @@ pub fn apply_friction_heat_damage(hit: &Handle) {
     if data.is_null() || computed.is_null() {
         return;
     }
-    let atk_ty = rt::call(&data, "GetAttackType", &[]).and_then(|o| Val::of(&o).num()).unwrap_or(-1.0);
+    let atk_ty = rt::call(&data, "GetAttackType", &[])
+        .and_then(|o| Val::of(&o).num())
+        .unwrap_or(-1.0);
     if !rt::static_call("AttackData", "IsMelee", &[A::N(atk_ty)]).is_some_and(|o| Val::of(&o).bool()) {
         return;
     }
@@ -235,6 +247,112 @@ struct ChiburiTrack {
     started_at: f64,
 }
 
+// A katana is longer than an implant. Its animated tip can move more
+// than the Mantis detector's upper limit in a single update. Measure
+// the tracked wrist and a short virtual lever in tracking space, so a
+// moving character or a hit animation cannot clean a stationary sword.
+#[derive(Default)]
+struct WristFlick {
+    previous: Option<([f32; 3], f64)>,
+    first_step: [f32; 3],
+    stroke: ChiburiTrack,
+    quiet_until: f64,
+}
+
+impl WristFlick {
+    fn reset(&mut self, now: f64) {
+        self.previous = None;
+        self.stroke.armed = false;
+        self.quiet_until = now + 0.23;
+    }
+
+    fn sample(&mut self, point: [f32; 3], now: f64, katana: bool) -> Option<[f32; 3]> {
+        let (peak, travel_min) = if katana {
+            (2.35, 0.135)
+        } else {
+            (CHIBURI_PEAK_SPEED, CHIBURI_MIN_TRAVEL)
+        };
+        let (last, t) = self.previous.replace((point, now))?;
+        let dt = (now - t) as f32;
+        let step = sub3(point, last);
+        if now < self.quiet_until || dt > 0.095 || dt < 0.0 || len3(step) > 0.55 {
+            self.stroke.armed = false;
+            return None;
+        }
+        if dt < 0.003 {
+            self.previous = Some((last, t));
+            return None;
+        }
+        let speed = len3(step) / dt;
+        let stroke = &mut self.stroke;
+        if !stroke.armed {
+            if (1.65..=20.0).contains(&speed) {
+                self.first_step = point;
+                *stroke = ChiburiTrack {
+                    armed: true,
+                    start_pos: last,
+                    started_at: t,
+                    peak_dir: norm3(step),
+                    peak_speed: speed,
+                };
+            }
+            return None;
+        }
+        let elapsed = now - stroke.started_at;
+        let travel = sub3(point, stroke.start_pos);
+        if elapsed > 0.26 || speed > 20.0 || len3(travel) > 0.62 {
+            stroke.armed = false;
+            self.quiet_until = now + 0.18;
+        } else {
+            if speed > stroke.peak_speed {
+                stroke.peak_speed = speed;
+                stroke.peak_dir = norm3(step);
+            }
+            if elapsed >= 0.035
+                && stroke.peak_speed >= peak
+                && dot3(travel, stroke.peak_dir) >= travel_min
+                && dot3(sub3(point, self.first_step), stroke.peak_dir) >= 0.025
+                && speed <= stroke.peak_speed * CHIBURI_STOP_RATIO
+            {
+                stroke.armed = false;
+                return Some(stroke.peak_dir);
+            }
+        }
+        None
+    }
+
+    fn tracked(
+        &mut self,
+        snap: &cvr_rig::vrik::cyberware_natives::HandWorldSnapshot,
+        side: usize,
+        now: f64,
+        katana: bool,
+    ) -> Option<[f32; 3]> {
+        if !snap.valid || !snap.hand_valid[side] {
+            self.reset(now);
+            return None;
+        }
+        let [x, y, z] = snap.hand_track_pos[side];
+        let (s, c) = snap.tracking_yaw.sin_cos();
+        let [a, b, h] = snap.hand_fwd[side];
+        let forward = [a * c + b * s, b * c - a * s, h];
+        let p = v3_add([x, -z, y], v3_mul(forward, 0.32));
+        self.sample(p, now, katana).map(|[a, b, h]| [a * c - b * s, a * s + b * c, h])
+    }
+}
+
+fn blood_tier(level: f32) -> u8 {
+    if level >= 0.65 {
+        3
+    } else if level >= 0.35 {
+        2
+    } else if level >= CHIBURI_MIN_LEVEL {
+        1
+    } else {
+        0
+    }
+}
+
 #[derive(Default)]
 struct HandSurfaceState {
     last_mark_pos: Option<[f32; 3]>,
@@ -242,7 +360,6 @@ struct HandSurfaceState {
     spark_at: f64,
     sound_at: f64,
     haptic_at: f64,
-    corpse_at: f64,
 }
 
 #[derive(Default)]
@@ -254,7 +371,9 @@ struct HandThermalBlood {
     chiburi: ChiburiTrack,
     chiburi_at: f64,
     last_stage_applied: i32,
-    last_blood_applied: bool,
+    last_blood_applied: u8,
+    wrist_flick: WristFlick,
+    drops_left: u8,
 }
 
 struct TimedFx {
@@ -262,13 +381,65 @@ struct TimedFx {
     ttl: f32,
 }
 
-struct CorpseDismRetry {
-    npc: WeakHandle,
-    part_enum: f64,
-    hit_pos: [f32; 3],
-    baseline: i32,
-    tries: u8,
-    due_at: f64,
+// A cut is a new transverse stroke after the previous contact has
+// cleared. A death under a planted blade isn't another attack.
+#[derive(Clone, Copy, Default)]
+struct BodyContact {
+    recent: [RecentBody; 8],
+}
+
+#[derive(Clone, Copy, Default)]
+struct RecentBody {
+    id: u64,
+    touched: f64,
+    cut: Option<f64>,
+}
+
+impl BodyContact {
+    fn enter(&mut self, id: u64, now: f64, dead: bool, velocity: [f32; 3], axis: [f32; 3]) -> bool {
+        if id == 0 {
+            return false;
+        }
+        // Two blades can touch different targets in the same tick. Neither
+        // contact should rearm the other or turn its killing stroke into a cut.
+        let slot = self.recent.iter().position(|item| item.id == id)
+            .or_else(|| self.recent.iter().position(|item| item.id == 0))
+            .unwrap_or_else(|| (0..self.recent.len())
+                .min_by(|&a, &b| self.recent[a].touched.total_cmp(&self.recent[b].touched)).unwrap_or(0));
+        let body = &mut self.recent[slot];
+        let fresh = body.id != id || now - body.touched > 0.18;
+        if body.id != id {
+            body.cut = None;
+            body.id = id;
+        }
+        body.touched = now;
+        if !dead || !fresh || body.cut.is_some_and(|t| now - t < 0.45) {
+            return false;
+        }
+        let along = super::dot3(velocity, axis);
+        let across = len3(sub3(velocity, v3_mul(axis, along)));
+        if !across.is_finite() || across < CORPSE_SLASH_SPEED || across <= along.abs() {
+            return false;
+        }
+        body.cut = Some(now);
+        true
+    }
+}
+#[test]
+fn no_secondary_sever_on_thrust_death_or_repeated_contact() {
+    let mut c = BodyContact::default();
+    let cut = [4.,0.,0.];
+    let axis = [0.,1.,0.];
+    assert!(!c.enter(1, 0., false, cut, axis));
+    assert!(c.enter(2, 0., true, cut, axis));
+    assert!(!c.enter(1, 0.01, true, cut, axis));
+    assert!(!c.enter(2, 0.02, true, cut, axis));
+    assert!(!c.enter(1, 0.4, true, [0.,7.,0.], axis));
+    assert!(c.enter(1, 0.8, true, cut, axis));
+    for i in 1..100 {
+        assert!(!c.enter(1, 0.8 + i as f64 / 60., true, cut, axis));
+    }
+    assert!(c.enter(1, 3., true, cut, axis));
 }
 
 pub struct EffectsState {
@@ -278,8 +449,9 @@ pub struct EffectsState {
     blood_decals: VecDeque<TimedFx>,
     holster_store: HashMap<u64, (f32, f32, f64)>, // tdbid -> (heat, blood, saved_at)
     active_weapon_tdbid: u64,
+    katana_emitter: Option<(WeakHandle, f64)>,
     clash_at: f64,
-    corpse_retries: Vec<CorpseDismRetry>,
+    corpse_contact: BodyContact,
     cached_katana_overlay: WeakHandle,
     cached_katana_eid: u64,
     cached_mantis_edges: [WeakHandle; 2],
@@ -302,8 +474,9 @@ impl Default for EffectsState {
             blood_decals: VecDeque::with_capacity(MAX_BLOOD_DECALS + 4),
             holster_store: HashMap::new(),
             active_weapon_tdbid: 0,
+            katana_emitter: None,
             clash_at: -10.0,
-            corpse_retries: Vec::new(),
+            corpse_contact: BodyContact::default(),
             cached_katana_overlay: WeakHandle::null(),
             cached_katana_eid: 0,
             cached_mantis_edges: [WeakHandle::null(), WeakHandle::null()],
@@ -320,7 +493,19 @@ impl Default for EffectsState {
 }
 
 impl EffectsState {
+    pub fn end_katana_drop(&mut self) {
+        if let Some((owner, started)) = self.katana_emitter.take() {
+            stop_katana_drip(&owner.lock());
+            if std::env::var_os("CVR_MELEE_TRACE").is_some() {
+                cvr_host::vlog!(
+                    "[blade_protocol] katana drip ended age_ms={:.1}\n",
+                    (crate::mechanics::melee::real_time() - started) * 1000.
+                );
+            }
+        }
+    }
     pub fn reset(&mut self) {
+        self.end_katana_drop();
         for fx in self.scratch_marks.drain(..) {
             if !fx.is_null() {
                 rt::call(&fx, "Kill", &[]);
@@ -358,6 +543,11 @@ impl EffectsState {
     pub fn add_flesh_blood(&mut self, side: usize, amount: f32) {
         if side < 2 {
             self.tb[side].blood = (self.tb[side].blood + amount).clamp(0.0, 1.0);
+            let now = crate::mechanics::melee::real_time();
+            let tb = &mut self.tb[side];
+            tb.wrist_flick.reset(now);
+            tb.drops_left = 3;
+            tb.drip_at = tb.drip_at.max(now + 0.65);
         }
     }
 
@@ -402,18 +592,27 @@ impl EffectsState {
         if self.active_weapon_tdbid != 0 {
             let h = self.tb[0].heat.max(self.tb[1].heat);
             let b = self.tb[0].blood.max(self.tb[1].blood);
+            self.holster_store.remove(&self.active_weapon_tdbid);
             if h > 0.005 || b > 0.005 {
                 self.holster_store.insert(self.active_weapon_tdbid, (h, b, now));
             }
         }
+        self.end_katana_drop();
         self.active_weapon_tdbid = cur_tdb;
+        for tb in &mut self.tb {
+            tb.wrist_flick.reset(now);
+            tb.drops_left = 0;
+            tb.chiburi.armed = false;
+            tb.blood = 0.;
+            tb.last_stage_applied = -1;
+        }
         // Restore incoming weapon's decayed heat & blood.
         if let Some(&(saved_h, saved_b, saved_at)) = self.holster_store.get(&cur_tdb) {
             let elapsed = (now - saved_at).max(0.0) as f32;
             let cooled = (saved_h - elapsed / COOL_DURATION).max(0.0);
             let dried = (saved_b - elapsed * BLOOD_DRY_RATE * 0.35).max(0.0);
             self.tb[1].heat = cooled;
-            self.tb[1].blood = dried;
+            self.tb[usize::from(!crate::mechanics::weapon_in_left_hand())].blood = dried;
         }
     }
 
@@ -428,12 +627,18 @@ impl EffectsState {
         parry_heat: [f32; 2],
         dt: f32,
         now: f64,
+        snap: &cvr_rig::vrik::cyberware_natives::HandWorldSnapshot,
     ) {
         self.sync_weapon_persistence(weapon, now);
+        if self
+            .katana_emitter
+            .as_ref()
+            .is_some_and(|(_, t)| now < *t || now - *t >= 0.024 || !cfg.blood_enabled.load(Ordering::Relaxed))
+        {
+            self.end_katana_drop();
+        }
 
-        // Age timed blood decals & run pending corpse dismemberment retries.
         self.tick_blood_decal_ttl(dt);
-        self.tick_corpse_retries(now);
 
         let scratch_on = cfg.surface_scratch_enabled.load(Ordering::Relaxed);
         let heat_on = cfg.heat_enabled.load(Ordering::Relaxed);
@@ -476,9 +681,8 @@ impl EffectsState {
                 if let Some(contact) = contacts[side].as_ref() {
                     if contact.is_flesh {
                         // Corpse dismemberment on dead NPCs when slashing >= 2.0 m/s!
-                        if corpse_on && blade.speed >= CORPSE_SLASH_SPEED && (now - self.surface[side].corpse_at) >= CORPSE_COOLDOWN {
-                            if self.try_corpse_dismember(contact, now) {
-                                self.surface[side].corpse_at = now;
+                        if corpse_on {
+                            if self.try_corpse_dismember(contact, &blade, now) {
                                 if blood_on {
                                     self.tb[side].blood = (self.tb[side].blood + 0.35).min(1.0);
                                 }
@@ -501,7 +705,15 @@ impl EffectsState {
 
                 // Arterial blood drying, passive dripping & Samurai Chiburi flick-cleaning.
                 if blood_on {
-                    self.tick_hand_blood(player, side, &blade, dt, now);
+                    let dirty = self.tb[side].blood >= CHIBURI_MIN_LEVEL;
+                    if contacts[side].as_ref().is_some_and(|c| c.is_flesh) || crate::mechanics::blade::pierce::is_piercing(side) {
+                        self.tb[side].wrist_flick.reset(now);
+                    }
+                    self.tick_hand_blood(player, side, &blade, dt, now, snap, weapon);
+                    if blade.is_katana && dirty && self.tb[side].blood < CHIBURI_MIN_LEVEL {
+                        self.end_katana_drop();
+                        stop_katana_drip(weapon);
+                    }
                 } else {
                     self.tb[side].blood = 0.0;
                 }
@@ -585,7 +797,11 @@ impl EffectsState {
                 self.surface[side].sound_at = now;
                 play_sound(
                     player,
-                    if tang_speed >= 1.6 { "w_cyb_mantis_scrape_fast" } else { "w_cyb_mantis_scrape_medium" },
+                    if tang_speed >= 1.6 {
+                        "w_cyb_mantis_scrape_fast"
+                    } else {
+                        "w_cyb_mantis_scrape_medium"
+                    },
                 );
             }
             if tang_speed >= 0.30 && (now - self.surface[side].haptic_at) >= HAPTIC_COOLDOWN {
@@ -619,14 +835,7 @@ impl EffectsState {
         }
     }
 
-    fn spawn_spark_if_applicable(
-        &self,
-        fam: SurfaceFamily,
-        point: [f32; 3],
-        normal: [f32; 3],
-        tangent: [f32; 3],
-        speed: f32,
-    ) -> bool {
+    fn spawn_spark_if_applicable(&self, fam: SurfaceFamily, point: [f32; 3], normal: [f32; 3], tangent: [f32; 3], speed: f32) -> bool {
         let Some(min_spd) = spark_min_speed(fam) else { return false };
         if speed < min_spd {
             return false;
@@ -699,7 +908,9 @@ impl EffectsState {
         if effect.is_null() {
             return 0;
         }
-        let Some(shared) = rt::call(&effect, "GetSharedData", &[]) else { return 0 };
+        let Some(shared) = rt::call(&effect, "GetSharedData", &[]) else {
+            return 0;
+        };
         let defs = super::effect_shared_defs();
         if defs.is_null() {
             return 0;
@@ -719,22 +930,10 @@ impl EffectsState {
             super::ed_set_fx_package(sptr, &defs, w);
         }
         super::ed_set_bool(sptr, &defs, "playerOwnedWeapon", true);
-        if r::b(&attack, "StartAttack", &[]) {
-            2
-        } else {
-            0
-        }
+        if r::b(&attack, "StartAttack", &[]) { 2 } else { 0 }
     }
 
-    fn tick_hand_heat(
-        &mut self,
-        player: &Handle,
-        side: usize,
-        blade: &BladeGeom,
-        heat_add: f32,
-        dt: f32,
-        now: f64,
-    ) {
+    fn tick_hand_heat(&mut self, player: &Handle, side: usize, blade: &BladeGeom, heat_add: f32, dt: f32, now: f64) {
         let tb = &mut self.tb[side];
         if heat_add > 0.0 {
             tb.heat = (tb.heat + heat_add).clamp(0.0, 1.0);
@@ -774,6 +973,8 @@ impl EffectsState {
         blade: &BladeGeom,
         dt: f32,
         now: f64,
+        snap: &cvr_rig::vrik::cyberware_natives::HandWorldSnapshot,
+        weapon: &Handle,
     ) {
         let mut do_chiburi: Option<[f32; 3]> = None;
         let mut do_drip = false;
@@ -787,51 +988,93 @@ impl EffectsState {
             tb.blood = (tb.blood - dt * BLOOD_DRY_RATE).max(0.0);
 
             // Passive blood dripping when calm (`speed < 1.85 m/s`).
-            if tb.blood >= DRIP_MIN_LEVEL && blade.speed <= DRIP_MAX_SPEED && now >= tb.drip_at {
+            if tb.blood >= DRIP_MIN_LEVEL
+                && blade.speed <= DRIP_MAX_SPEED
+                && now >= tb.drip_at
+                && (!blade.is_katana || (tb.drops_left > 0 && now >= tb.wrist_flick.quiet_until))
+            {
+                if blade.is_katana {
+                    tb.drops_left -= 1;
+                }
                 let interval = 1.20 - tb.blood * 0.75; // 0.45..1.20 s
-                tb.drip_at = now + f64::from(interval.clamp(0.45, 1.20));
+                tb.drip_at = now
+                    + if blade.is_katana {
+                        2.85
+                    } else {
+                        f64::from(interval.clamp(0.45, 1.20))
+                    };
                 tb.blood = (tb.blood - DRIP_COST).max(0.0);
                 do_drip = true;
             }
 
             // Samurai Chiburi flick-cleaning detector!
             if tb.blood >= CHIBURI_MIN_LEVEL && (now - tb.chiburi_at) >= CHIBURI_COOLDOWN {
-                let spd = blade.speed;
-                if !tb.chiburi.armed {
-                    if spd >= CHIBURI_ARM_SPEED && spd <= CHIBURI_MAX_SPEED {
-                        tb.chiburi = ChiburiTrack {
-                            armed: true,
-                            start_pos: blade.tip,
-                            peak_speed: spd,
-                            peak_dir: norm3(blade.vel),
-                            started_at: now,
-                        };
-                    }
+                if now < tb.wrist_flick.quiet_until {
+                    tb.chiburi.armed = false;
+                } else if blade.is_katana {
+                    do_chiburi = tb.wrist_flick.tracked(snap, side, now, true);
                 } else {
-                    if spd > tb.chiburi.peak_speed && spd <= CHIBURI_MAX_SPEED {
-                        tb.chiburi.peak_speed = spd;
-                        tb.chiburi.peak_dir = norm3(blade.vel);
-                    }
-                    let elapsed = now - tb.chiburi.started_at;
-                    let travel = len3(sub3(blade.tip, tb.chiburi.start_pos));
-                    if elapsed > 0.28 || spd > CHIBURI_MAX_SPEED {
-                        tb.chiburi.armed = false;
-                    } else if elapsed >= 0.035
-                        && tb.chiburi.peak_speed >= CHIBURI_PEAK_SPEED
-                        && travel >= CHIBURI_MIN_TRAVEL
-                        && spd <= tb.chiburi.peak_speed * CHIBURI_STOP_RATIO
-                    {
-                        do_chiburi = Some(tb.chiburi.peak_dir);
-                        tb.chiburi.armed = false;
+                    // Preserve implant tip flicks, including rotation in place.
+                    // A late/deferred pose may compress all the measured tip
+                    // travel into the first moving frame. In that case a tracked
+                    // wrist stroke must independently meet both implant minima.
+                    do_chiburi = tb.wrist_flick.tracked(snap, side, now, false);
+                    let spd = blade.speed;
+                    if !tb.chiburi.armed {
+                        if spd >= CHIBURI_ARM_SPEED && spd <= CHIBURI_MAX_SPEED {
+                            tb.chiburi = ChiburiTrack {
+                                armed: true,
+                                start_pos: blade.tip,
+                                peak_speed: spd,
+                                peak_dir: norm3(blade.vel),
+                                started_at: now,
+                            };
+                        }
+                    } else {
+                        if spd > tb.chiburi.peak_speed && spd <= CHIBURI_MAX_SPEED {
+                            tb.chiburi.peak_speed = spd;
+                            tb.chiburi.peak_dir = norm3(blade.vel);
+                        }
+                        let elapsed = now - tb.chiburi.started_at;
+                        let travel = len3(sub3(blade.tip, tb.chiburi.start_pos));
+                        if elapsed > 0.28 || spd > CHIBURI_MAX_SPEED {
+                            tb.chiburi.armed = false;
+                        } else if elapsed >= 0.035
+                            && tb.chiburi.peak_speed >= CHIBURI_PEAK_SPEED
+                            && travel >= CHIBURI_MIN_TRAVEL
+                            && spd <= tb.chiburi.peak_speed * CHIBURI_STOP_RATIO
+                        {
+                            do_chiburi = Some(tb.chiburi.peak_dir);
+                            tb.chiburi.armed = false;
+                        }
                     }
                 }
             } else {
                 tb.chiburi.armed = false;
+                tb.wrist_flick.previous = None;
+                tb.wrist_flick.stroke.armed = false;
             }
         }
 
         if do_drip {
-            self.spawn_passive_blood_drop(blade.tip);
+            if !blade.is_katana {
+                self.spawn_passive_blood_drop(blade.tip);
+            } else if do_chiburi.is_none()
+                && !weapon.is_null()
+                && self.katana_emitter.is_none()
+                && self.tb[side].blood >= CHIBURI_MIN_LEVEL
+            {
+                // Stock swords have a finisher spray but no dedicated blood
+                // mesh. Allow roughly one particle per pulse, then explicitly
+                // stop the weapon event on the next real-time update.
+                rt::static_call(
+                    "GameObjectEffectHelper",
+                    "StartEffectEvent",
+                    &[A::H(weapon), A::Name(CName::hashed("blood_dripping").0)],
+                );
+                self.katana_emitter = Some((WeakHandle::from_handle(weapon), now));
+                self.drip_count += 1;
+            }
         }
         if let Some(dir) = do_chiburi {
             self.execute_chiburi(player, blade, side, dir, now);
@@ -859,7 +1102,16 @@ impl EffectsState {
     }
 
     fn execute_chiburi(&mut self, player: &Handle, blade: &BladeGeom, side: usize, flick_dir: [f32; 3], now: f64) {
-        self.tb[side].blood *= 1.0 - CHIBURI_CLEAN;
+        if blade.is_katana {
+            self.end_katana_drop();
+            self.tb[side].blood = 0.;
+            self.tb[side].drops_left = 0;
+            cvr_host::vlog!("[blade_protocol] katana flick clean side={side}\n");
+        } else {
+            self.tb[side].blood *= 1.0 - CHIBURI_CLEAN;
+        }
+        self.tb[side].chiburi.armed = false;
+        self.tb[side].wrist_flick.reset(now);
         self.tb[side].chiburi_at = now;
         self.chiburi_count += 1;
         play_sound(player, "w_cyb_mantis_whoosh_fast");
@@ -875,11 +1127,20 @@ impl EffectsState {
             let reach = 1.4 + (i as f32) * 0.85;
             let drop_z = 0.55 + (i as f32) * 0.65;
             let start = v3_add(blade.base, v3_mul(sub3(blade.tip, blade.base), 0.5 + (i as f32) * 0.25));
-            let end = [start[0] + dir[0] * reach, start[1] + dir[1] * reach, start[2] + dir[2] * reach - drop_z];
+            let end = [
+                start[0] + dir[0] * reach,
+                start[1] + dir[1] * reach,
+                start[2] + dir[2] * reach - drop_z,
+            ];
             let mut tr = TraceHit::default();
             if raycast_preset(&sq, start, end, "Bullet logic", false, &mut tr) && !tr.is_flesh {
                 let is_wall = tr.normal[2].abs() < 0.55;
-                let path = if is_wall {
+                let path = if blade.is_katana {
+                    if !super::depot_has("pco_vr\\mantis\\pco_mantis_blood_dot.effect") {
+                        return;
+                    }
+                    "pco_vr\\mantis\\pco_mantis_blood_dot.effect"
+                } else if is_wall {
                     "base\\fx\\quest\\q001\\00cc_boss\\boss_blood_wall.effect"
                 } else {
                     "base\\fx\\quest\\q001\\00cc_boss\\boss_blood_ground.effect"
@@ -897,7 +1158,10 @@ impl EffectsState {
                 rt::call(&old.handle, "Kill", &[]);
             }
         }
-        self.blood_decals.push_back(TimedFx { handle, ttl: BLOOD_DECAL_TTL });
+        self.blood_decals.push_back(TimedFx {
+            handle,
+            ttl: BLOOD_DECAL_TTL,
+        });
     }
 
     fn tick_blood_decal_ttl(&mut self, dt: f32) {
@@ -926,21 +1190,37 @@ impl EffectsState {
             ((self.tb[side].heat * 30.0).round() as i32).clamp(0, 30)
         };
         let stained = self.tb[side].blood >= 0.12;
-        if self.tb[side].last_stage_applied == stage && self.tb[side].last_blood_applied == stained {
+        let tier = if blade.is_katana {
+            blood_tier(self.tb[side].blood)
+        } else {
+            u8::from(stained)
+        };
+        if self.tb[side].last_stage_applied == stage
+            && self.tb[side].last_blood_applied == tier
+            && (!blade.is_katana || self.cached_katana_eid == wid)
+        {
             return;
         }
         self.tb[side].last_stage_applied = stage;
-        self.tb[side].last_blood_applied = stained;
+        self.tb[side].last_blood_applied = tier;
 
         if blade.is_katana {
             if self.cached_katana_eid != wid {
                 self.cached_katana_eid = wid;
+                stop_katana_drip(weapon);
                 let overlay = rt::obj(weapon, "FindComponentByName", &[A::Name(CName::hashed("pco_katana_finish").0)]);
-                self.cached_katana_overlay = if overlay.is_null() { WeakHandle::null() } else { WeakHandle::from_handle(&overlay) };
+                if std::env::var_os("CVR_MELEE_TRACE").is_some() {
+                    cvr_host::vlog!("[blade_protocol] katana finish overlay available={}\n", !overlay.is_null());
+                }
+                self.cached_katana_overlay = if overlay.is_null() {
+                    WeakHandle::null()
+                } else {
+                    WeakHandle::from_handle(&overlay)
+                };
             }
             let ov = self.cached_katana_overlay.lock();
             if !ov.is_null() {
-                let blood_tier = if self.tb[side].blood >= 0.65 { 3 } else if self.tb[side].blood >= 0.35 { 2 } else if stained { 1 } else { 0 };
+                let blood_tier = tier;
                 let mut mask: u64 = 0;
                 if blood_tier > 0 {
                     mask |= 1u64 << (blood_tier - 1);
@@ -948,21 +1228,28 @@ impl EffectsState {
                 if stage > 0 {
                     mask |= 1u64 << (2 + stage as u32);
                 }
-                rt::call(&ov, "Toggle", &[A::B(mask != 0)]);
                 if let Some(f) = rt::field(&ov, "chunkMask") {
                     unsafe { *(f.ptr as *mut u64) = mask };
                 }
+                rt::call(&ov, "Toggle", &[A::B(mask != 0)]);
             }
         } else {
             // Native Mantis Blades edge appearances (`pco_heat_default_{1..30}[_blood]` if Hybrid.archive mounted).
             // Match exact vanilla Mantis edge mesh resource hashes across weapon + player + arm slot items (zero strings!).
             const LEFT_EDGE_HASH: u64 = 12_670_533_389_191_713_348;
             const RIGHT_EDGE_HASH: u64 = 6_428_493_069_994_195_059;
-            if self.cached_mantis_eid != wid || (self.cached_mantis_edges[0].lock().is_null() && self.cached_mantis_edges[1].lock().is_null()) {
+            if self.cached_mantis_eid != wid
+                || (self.cached_mantis_edges[0].lock().is_null() && self.cached_mantis_edges[1].lock().is_null())
+            {
                 self.cached_mantis_eid = wid;
                 self.cached_mantis_edges = [WeakHandle::null(), WeakHandle::null()];
                 let mut extra_owners: Vec<Handle> = Vec::new();
-                for slot in ["AttachmentSlots.WeaponRight", "AttachmentSlots.WeaponLeft", "AttachmentSlots.LeftArm", "AttachmentSlots.RightArm"] {
+                for slot in [
+                    "AttachmentSlots.WeaponRight",
+                    "AttachmentSlots.WeaponLeft",
+                    "AttachmentSlots.LeftArm",
+                    "AttachmentSlots.RightArm",
+                ] {
                     let it = crate::mechanics::belt::in_slot(player, slot);
                     if !it.is_null() {
                         extra_owners.push(it);
@@ -978,9 +1265,7 @@ impl EffectsState {
                         if h.is_null() || (!r::is_a(&h, "entMeshComponent") && !r::is_a(&h, "entSkinnedMeshComponent")) {
                             continue;
                         }
-                        let mh = rt::field(&h, "mesh")
-                            .map(|f| unsafe { *(f.ptr as *const u64) })
-                            .unwrap_or(0);
+                        let mh = rt::field(&h, "mesh").map(|f| unsafe { *(f.ptr as *const u64) }).unwrap_or(0);
                         if mh == LEFT_EDGE_HASH {
                             self.cached_mantis_edges[0] = WeakHandle::from_handle(&h);
                         } else if mh == RIGHT_EDGE_HASH {
@@ -1007,85 +1292,37 @@ impl EffectsState {
         }
     }
 
-    fn try_corpse_dismember(&mut self, contact: &WorldContact, now: f64) -> bool {
+    fn try_corpse_dismember(&mut self, contact: &WorldContact, blade: &BladeGeom, now: f64) -> bool {
         let npc = contact.entity.lock();
-        if npc.is_null() || !r::is_a(&npc, "NPCPuppet") || !r::b(&npc, "IsDead", &[]) {
+        if npc.is_null() || !r::is_a(&npc, "NPCPuppet") {
             return false;
         }
-        let dcomp = rt::obj(&npc, "GetDismembermentComponent", &[]);
-        if dcomp.is_null() {
+        let id = crate::mechanics::melee::entity_id(&npc);
+        let axis = norm3(sub3(blade.tip, blade.base));
+        if !self.corpse_contact.enter(id, now, r::b(&npc, "IsDead", &[]), blade.vel, axis) {
             return false;
         }
-        let baseline = dismembered_count(&dcomp);
         let part_name = closest_corpse_body_part(&npc, contact.pos);
+        if part_name == "BODY" {
+            return false;
+        }
         let part_enum = r::ev("gameDismBodyPart", part_name);
         let wound_clean = r::ev("gameDismWoundType", "CLEAN");
         let hp4 = [contact.pos[0], contact.pos[1], contact.pos[2], 1.0f32];
         rt::static_call(
             "DismembermentComponent",
             "RequestDismemberment",
-            &[A::H(&npc), A::N(part_enum), A::N(wound_clean), A::P(hp4.as_ptr().cast()), A::B(true)],
+            &[
+                A::H(&npc),
+                A::N(part_enum),
+                A::N(wound_clean),
+                A::P(hp4.as_ptr().cast()),
+                A::B(true),
+            ],
         );
         self.corpse_dismember_count += 1;
-        self.corpse_retries.push(CorpseDismRetry {
-            npc: WeakHandle::from_handle(&npc),
-            part_enum,
-            hit_pos: contact.pos,
-            baseline,
-            tries: 0,
-            due_at: now + 0.06,
-        });
         true
     }
-
-    fn tick_corpse_retries(&mut self, now: f64) {
-        let mut i = 0;
-        while i < self.corpse_retries.len() {
-            if now < self.corpse_retries[i].due_at {
-                i += 1;
-                continue;
-            }
-            let npc = self.corpse_retries[i].npc.lock();
-            if npc.is_null() || !r::b(&npc, "IsDead", &[]) {
-                self.corpse_retries.swap_remove(i);
-                continue;
-            }
-            let dcomp = rt::obj(&npc, "GetDismembermentComponent", &[]);
-            if dcomp.is_null() || dismembered_count(&dcomp) > self.corpse_retries[i].baseline {
-                self.corpse_retries.swap_remove(i);
-                continue;
-            }
-            let hp = self.corpse_retries[i].hit_pos;
-            let hp4 = [hp[0], hp[1], hp[2], 1.0f32];
-            if self.corpse_retries[i].tries < 2 {
-                self.corpse_retries[i].tries += 1;
-                self.corpse_retries[i].due_at = now + 0.06;
-                let clean = r::ev("gameDismWoundType", "CLEAN");
-                rt::static_call(
-                    "DismembermentComponent",
-                    "RequestDismemberment",
-                    &[A::H(&npc), A::N(self.corpse_retries[i].part_enum), A::N(clean), A::P(hp4.as_ptr().cast()), A::B(true)],
-                );
-                i += 1;
-            } else {
-                let hole = r::ev("gameDismWoundType", "HOLE");
-                rt::static_call(
-                    "DismembermentComponent",
-                    "RequestDismemberment",
-                    &[A::H(&npc), A::N(self.corpse_retries[i].part_enum), A::N(hole), A::P(hp4.as_ptr().cast()), A::B(false)],
-                );
-                self.corpse_retries.swap_remove(i);
-            }
-        }
-    }
-}
-
-fn dismembered_count(dcomp: &Handle) -> i32 {
-    let Some(res) = rt::call(dcomp, "GetDismemberedLimbCount", &[]) else { return 0 };
-    let v = Val::of(&res);
-    let f = v.f("fleshDismemberments").and_then(|x| x.num()).unwrap_or(0.0) as i32;
-    let c = v.f("cyberDismemberments").and_then(|x| x.num()).unwrap_or(0.0) as i32;
-    f + c
 }
 
 fn closest_corpse_body_part(npc: &Handle, hit_pos: [f32; 3]) -> &'static str {
@@ -1102,7 +1339,7 @@ fn closest_corpse_body_part(npc: &Handle, hit_pos: [f32; 3]) -> &'static str {
         ("Chest", "BODY"),
     ];
     let mut best_part = "BODY";
-    let mut best_d = 999.0f32;
+    let mut best_d = 0.33f32;
     for (slot_name, part_name) in CANDIDATES {
         if let Some(frame) = crate::blade_natives::slot_frame(slots.instance, CName::hashed(slot_name).0) {
             let p = frame.position();
@@ -1166,12 +1403,18 @@ fn is_point_underwater(pt: [f32; 3]) -> bool {
         return false;
     }
     let eid = crate::mechanics::melee::entity_id(&pl);
-    let Ok(def) = crate::mechanics::boards::cached_definition("PlayerStateMachine") else { return false };
-    let Ok(bb) = crate::mechanics::boards::local_board(eid, &def) else { return false };
+    let Ok(def) = crate::mechanics::boards::cached_definition("PlayerStateMachine") else {
+        return false;
+    };
+    let Ok(bb) = crate::mechanics::boards::local_board(eid, &def) else {
+        return false;
+    };
     if bb.is_null() {
         return false;
     }
-    let Ok(f) = crate::mechanics::boards::cached_field("PlayerStateMachine", "Swimming") else { return false };
+    let Ok(f) = crate::mechanics::boards::cached_field("PlayerStateMachine", "Swimming") else {
+        return false;
+    };
     let swim = rt::num(&bb, "GetInt", &[A::P(f)]).unwrap_or(0.0) as i32;
     if swim > 0 {
         return true;
@@ -1182,8 +1425,14 @@ fn is_point_underwater(pt: [f32; 3]) -> bool {
         return false;
     }
     let mut tr = TraceHit::default();
-    raycast_preset(&sq, [pt[0], pt[1], pt[2] + 0.35], [pt[0], pt[1], pt[2] - 0.02], "Water", false, &mut tr)
-        && pt[2] < tr.pos[2] - 0.015
+    raycast_preset(
+        &sq,
+        [pt[0], pt[1], pt[2] + 0.35],
+        [pt[0], pt[1], pt[2] - 0.02],
+        "Water",
+        false,
+        &mut tr,
+    ) && pt[2] < tr.pos[2] - 0.015
 }
 
 #[cfg(test)]
@@ -1219,5 +1468,80 @@ mod tests {
         assert!(spark_min_speed(SurfaceFamily::Wood).is_none());
         assert!(spark_min_speed(SurfaceFamily::Glass).is_none());
         assert!(spark_min_speed(SurfaceFamily::Fabric).is_none());
+    }
+}
+
+fn stop_katana_drip(weapon: &Handle) {
+    if !weapon.is_null() {
+        rt::static_call(
+            "GameObjectEffectHelper",
+            "StopEffectEvent",
+            &[A::H(weapon), A::Name(CName::hashed("blood_dripping").0)],
+        );
+    }
+}
+
+#[cfg(test)]
+mod katana_blood_tests {
+    use super::*;
+
+    fn replay(hz: usize, dist: f32, duration: f64) -> usize {
+        let mut k = WristFlick::default();
+        let mut count = 0;
+        for i in 0..hz {
+            let t = i as f64 / hz as f64;
+            let x = (t / duration).min(1.) as f32 * dist;
+            if k.sample([x, 0., 0.], t + 1., true).is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+    #[test]
+    fn implant_wrist_fallback_needs_real_flick_speed_and_distance() {
+        for hz in [30, 45, 60, 72, 80, 90, 120, 144, 240] {
+            for (dist, duration, expected) in [(0.41, 0.060, 1), (0.17, 0.03, 0), (0.41, 0.2, 0)] {
+                let mut k = WristFlick::default();
+                let mut count = 0;
+                for i in 0..hz {
+                    let t = i as f64 / hz as f64;
+                    if k.sample([dist * (t / duration).min(1.) as f32, 0., 0.], 1. + t, false).is_some() {
+                        count += 1
+                    }
+                }
+                assert_eq!(count, expected, "rate {hz} distance {dist}");
+            }
+        }
+    }
+    #[test]
+    fn one_flick_cleans_once_across_sample_rates() {
+        for hz in [30, 45, 60, 72, 80, 90, 120, 144, 240] {
+            assert_eq!(replay(hz, 0.32, 0.08), 1, "{hz} Hz");
+            assert_eq!(replay(hz, 0.32, 0.6), 0);
+            assert_eq!(replay(hz, 0.09, 0.025), 0);
+            assert_eq!(replay(hz, 0.94, 0.18), 0);
+        }
+    }
+    #[test]
+    fn one_sample_recenter_is_not_a_flick() {
+        for hz in [30, 45, 60, 72, 80, 90, 120, 144, 240] {
+            assert_eq!(replay(hz, 0.18, 0.001), 0);
+        }
+    }
+    #[test]
+    fn hit_animation_and_tracking_loss_cancel_a_flick() {
+        let mut k = WristFlick::default();
+        assert!(k.sample([0.; 3], 1., true).is_none());
+        assert!(k.sample([0.19, 0., 0.], 1.04, true).is_none());
+        k.reset(1.05);
+        assert!(k.sample([0.2, 0., 0.], 1.08, true).is_none());
+        assert!(k.sample([0.45, 0., 0.], 1.14, true).is_none());
+        assert!(k.sample([0.45, 0., 0.], 1.2, true).is_none());
+        assert!(k.sample([0.95, 0., 0.], 2., true).is_none());
+        assert!(k.sample([0.95, 0., 0.], 2.07, true).is_none());
+    }
+    #[test]
+    fn blood_tiers_follow_overlay_thresholds() {
+        assert_eq!([0., 0.11, 0.12, 0.35, 0.65, 1.].map(blood_tier), [0, 0, 1, 2, 3, 3]);
     }
 }

@@ -1,7 +1,7 @@
-//! World UI sharpness on 2.51:
+//! World UI sharpness on 2.50:
 //! 1. Shared atlas scaling (`xr_world_ui_atlas`: 2K / 4K / 6K / 8K, default 4K).
 //!    Scales the shared `inkWorldLayer` atlas texture and the 126 rectangles packed into it together while keeping
-//!    logical tier thresholds and the dedicated 2048 target unchanged. `VirtualWindow::UpdateRenderRect` (`0xB29400`)
+//!    logical tier thresholds and the dedicated 2048 target unchanged. `VirtualWindow::UpdateRenderRect`
 //!    derives the render viewport from `DynamicTexture`'s physical size * UVs, so all three widget classes (device
 //!    screens, street signs, ads) render at the scaled physical resolution.
 //! 2. VR coverage normalization (`xr_world_ui_coverage_fix`, default 1).
@@ -92,7 +92,7 @@ impl Setting {
     }
 }
 
-// One mip, RGBA8 sRGB, four bytes per texel (verified in sub_14352EF80).
+// One mip, RGBA8 sRGB, four bytes per texel.
 pub(super) fn mib(pixels: u32) -> i32 {
     (u64::from(pixels).pow(2) * 4 / (1024 * 1024)) as i32
 }
@@ -114,6 +114,8 @@ pub(super) fn adjust_coverage_proj(
     p21: f32,
 ) -> f32 {
     if !(raw > 0.0 && raw.is_finite())
+        || !rect.iter().all(|v| v.is_finite())
+        || !vp_w.is_finite() || !vp_h.is_finite()
         || !(vp_w > 1.0 && vp_h > 1.0)
         || !(p00 > 0.05 && p11 > 0.05 && p00.is_finite() && p11.is_finite())
         || !(p20.is_finite() && p21.is_finite())
@@ -255,18 +257,18 @@ mod hooks {
     use std::io::ErrorKind;
     use std::sync::OnceLock;
 
-    // 2.51 shared atlas builder & rect packer RVAs.
-    const BUILD: usize = 0xD3D0F0;
-    const CREATE: usize = 0x3929630;
-    const PACK: usize = 0x39297C0;
+    // 2.50 shared atlas builder & rect packer RVAs.
+    const BUILD: usize = 0x5EAFE0;
+    const CREATE: usize = 0xA90304;
+    const PACK: usize = 0x5EB480;
 
-    // 2.51 coverage update RVAs (all three wrapper classes).
-    // - 0x1A2ED70: worlduiWorldLayerWidget (device/computer screens), rect +0x50, cov +0x68
-    // - 0x1A3C1F0: worlduiStreetSignWidgetComponentWrapper & worlduiAdvertisementWidgetComponentWrapper, rect +0x40, cov +0x58
-    // - 0x1A50260: worlduiAdvertisementWidgetNodeInstanceWrapper, rect +0x40, cov +0x58
-    const COV_DEVICE: usize = 0x1A2ED70;
-    const COV_SIGN_AD_COMP: usize = 0x1A3C1F0;
-    const COV_AD_NODE: usize = 0x1A50260;
+    // 2.50 coverage update RVAs (all three wrapper classes).
+    // - 0x606DBC: worlduiWorldLayerWidget (device/computer screens), rect +0x50, cov +0x68
+    // - 0x608508: worlduiStreetSignWidgetComponentWrapper & worlduiAdvertisementWidgetComponentWrapper, rect +0x40, cov +0x58
+    // - 0x31025C: worlduiAdvertisementWidgetNodeInstanceWrapper, rect +0x40, cov +0x58
+    const COV_DEVICE: usize = 0x606DBC;
+    const COV_SIGN_AD_COMP: usize = 0x608508;
+    const COV_AD_NODE: usize = 0x31025C;
 
     type Build = unsafe extern "C" fn(usize);
     type Create = unsafe extern "C" fn(usize, *const Size, u8, f32);
@@ -281,7 +283,10 @@ mod hooks {
     static mut ORIGINAL_COV_SIGN_AD_COMP: *mut c_void = core::ptr::null_mut();
     static mut ORIGINAL_COV_AD_NODE: *mut c_void = core::ptr::null_mut();
 
-    static LOGGED_COV_FIX: AtomicBool = AtomicBool::new(false);
+    static LOGGED_COV_FIX: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+    thread_local! {
+        static SLOTS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
 
     fn read_config() -> (u32, bool) {
         let path = paths::file(paths::Folder::Config, "vrport.ini");
@@ -321,11 +326,16 @@ mod hooks {
             log!("[world-ui] unexpected manager layout, keeping the native atlas\n");
         }
         // SAFETY: forward the engine's manager unchanged.
+        let outer = SLOTS.replace((0, 0));
         building(atlas, || unsafe { original(manager) });
+        let (packed, failed) = SLOTS.replace(outer);
+        if atlas.is_some() {
+            log!("[world-ui] shared slots packed={} failed={} expected=126\n", packed, failed);
+        }
     }
 
     unsafe extern "C" fn create(atlas: usize, size: *const Size, texture: u8, padding: f32) {
-        // SAFETY: the guarded 2.51 texture packer initializer.
+        // SAFETY: the guarded 2.50 texture packer initializer.
         let original = unsafe { core::mem::transmute::<*mut c_void, Create>(ORIGINAL_CREATE) };
         let pixels = setting().startup;
         let changed = initialize(atlas, size, texture, padding, pixels, |dimensions| {
@@ -342,19 +352,24 @@ mod hooks {
     }
 
     unsafe extern "C" fn pack(atlas: usize, id: u64, size: *const Size) -> *mut c_void {
-        // SAFETY: the guarded 2.51 rectangle packer.
+        // SAFETY: the guarded 2.50 rectangle packer.
         let original = unsafe { core::mem::transmute::<*mut c_void, Pack>(ORIGINAL_PACK) };
         // The packer consumes a copy. The builder keeps the logical dimensions
         // for the coverage thresholds, even when the physical texture is larger.
         let physical = packed_size(atlas, size);
         let dimensions = physical.as_ref().map_or(size, core::ptr::from_ref);
         // SAFETY: both pairs remain live for the duration of this call.
-        unsafe { original(atlas, id, dimensions) }
+        let result = unsafe { original(atlas, id, dimensions) };
+        if physical.is_some() {
+            let (ok, failed) = SLOTS.get();
+            SLOTS.set((ok + u32::from(!result.is_null()), failed + u32::from(result.is_null())));
+        }
+        result
     }
 
-    // 2.51 UI projection view & gameCameraSystem vtable RVAs (verified in world_markers.rs & IDA).
-    const UI_VIEW_VTABLE: usize = 0x46D82F8;
-    const CAMERA_SYS_VTABLE: usize = 0x47FCB18;
+    // 2.50 UI projection view & gameCameraSystem vtable RVAs (verified in world_markers.rs).
+    const UI_VIEW_VTABLE: usize = 0x3620AA8;
+    const CAMERA_SYS_VTABLE: usize = 0x30BB4A8;
 
     #[inline(always)]
     unsafe fn read_view_projection(ctx: usize) -> Option<[f32; 4]> {
@@ -380,6 +395,7 @@ mod hooks {
         let p33 = unsafe { *((proj + 60) as *const f32) };
         if !(p00 > 0.05 && p11 > 0.05 && p00.is_finite() && p11.is_finite())
             || !(p20.is_finite() && p21.is_finite())
+            || !p23.is_finite()
             || (p23 - 1.0).abs() > 1e-4
             || p33 != 0.0
         {
@@ -430,7 +446,8 @@ mod hooks {
             adjust_coverage_fov(raw, rect, vp_w, vp_h, h_fov, v_fov)
         };
         unsafe { *cov_ptr = fixed };
-        if (fixed - raw).abs() > 1e-5 && !LOGGED_COV_FIX.swap(true, Relaxed) {
+        let logged = &LOGGED_COV_FIX[match kind { "device" => 0, "sign/ad-comp" => 1, _ => 2 }];
+        if (fixed - raw).abs() > 1e-5 && !logged.load(Relaxed) && !logged.swap(true, Relaxed) {
             if let Some([p00, p11, p20, p21]) = proj {
                 let h_deg = 2.0 * (1.0 / p00).atan() / D2R;
                 let v_deg = 2.0 * (1.0 / p11).atan() / D2R;
@@ -489,9 +506,11 @@ mod hooks {
         if setting().startup == STOCK {
             return true;
         }
-        // Verify both direct calls in the builder as well as the three entries.
-        if read::<[u8; 5]>(base + 0xD3D145) != Some([0xE8, 0xE6, 0xC4, 0xBE, 0x02])
-            || read::<[u8; 5]>(base + 0xD3D3FE) != Some([0xE8, 0xBD, 0xC3, 0xBE, 0x02])
+        // The 2.50 builder goes through a rect-to-size adapter before Pack.
+        // Check both hops. Only the inner function takes a two-float Size.
+        if read::<[u8; 5]>(base + 0x5EB043) != Some([0xE8, 0xBC, 0x52, 0x4A, 0x00])
+            || read::<[u8; 5]>(base + 0x5EB1D2) != Some([0xE8, 0x71, 0x02, 0x00, 0x00])
+            || read::<[u8; 5]>(base + 0x5EB474) != Some([0xE8, 0x07, 0x00, 0x00, 0x00])
         {
             log!("[world-ui] unexpected atlas builder, leaving atlas at native 2048\n");
             return false;
@@ -503,7 +522,7 @@ mod hooks {
                 absolute: false,
                 detour: create as *const c_void,
                 original: core::ptr::addr_of_mut!(ORIGINAL_CREATE),
-                expect: Some("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 4C"),
+                expect: Some("48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8B"),
             },
             Detour {
                 name: "WorldUiAtlasPack",
@@ -511,7 +530,7 @@ mod hooks {
                 absolute: false,
                 detour: pack as *const c_void,
                 original: core::ptr::addr_of_mut!(ORIGINAL_PACK),
-                expect: Some("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48"),
+                expect: Some("48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83"),
             },
             Detour {
                 name: "WorldUiAtlasBuild",
@@ -519,14 +538,26 @@ mod hooks {
                 absolute: false,
                 detour: build as *const c_void,
                 original: core::ptr::addr_of_mut!(ORIGINAL_BUILD),
-                expect: Some("48 8B C4 48 89 48 08 55 53 56 41 56 41 57 48 8D"),
+                expect: Some("48 8B C4 55 53 56 57 41 54 41 55 41 56 41 57 48"),
             },
         ];
-        // SAFETY: boot only, 2.51 build and entry guards, static trampoline slots.
+        // SAFETY: boot only, 2.50 build and entry guards, static trampoline slots.
         unsafe { install_chain("world-ui-atlas", &chain) }.is_ok()
     }
 
-    fn install_coverage() -> bool {
+    fn install_coverage(base: usize) -> bool {
+        // Two wrappers have identical entry instructions. Verify the actual coverage
+        // writes and the rect offsets before taking ownership of either field.
+        if read::<[u8; 4]>(base + 0x606E54) != Some([0x0F, 0x11, 0x43, 0x50])
+            || read::<[u8; 5]>(base + 0x606EDA) != Some([0xF3, 0x0F, 0x11, 0x43, 0x68])
+            || read::<[u8; 4]>(base + 0x608593) != Some([0x0F, 0x11, 0x43, 0x40])
+            || read::<[u8; 5]>(base + 0x6085FD) != Some([0xF3, 0x0F, 0x11, 0x4B, 0x58])
+            || read::<[u8; 4]>(base + 0x3102E7) != Some([0x0F, 0x11, 0x43, 0x40])
+            || read::<[u8; 5]>(base + 0x310351) != Some([0xF3, 0x0F, 0x11, 0x4B, 0x58])
+        {
+            log!("[world-ui] coverage fields differ, using native priorities\n");
+            return false;
+        }
         let chain = [
             Detour {
                 name: "WorldUiCovDevice",
@@ -553,7 +584,7 @@ mod hooks {
                 expect: Some("48 89 5C 24 10 57 48 83 EC 40 48 8B 41 18 0F 57"),
             },
         ];
-        // SAFETY: boot only, 2.51 build and prologue guards, lock-free detours.
+        // SAFETY: boot only, 2.50 build and prologue guards, lock-free detours.
         let ok = unsafe { install_chain("world-ui-coverage", &chain) }.is_ok();
         if ok {
             log!(
@@ -572,8 +603,11 @@ mod hooks {
         if base == 0 {
             return false;
         }
-        let cov_ok = install_coverage();
+        let cov_ok = install_coverage(base);
         let atlas_ok = install_atlas(base);
+        if !cov_ok || !atlas_ok {
+            log!("[world-ui] optional coverage={} atlas={} (false uses original game path)\n", cov_ok, atlas_ok);
+        }
         cov_ok || atlas_ok
     }
 }
@@ -658,6 +692,7 @@ mod tests {
         );
 
         // Clamping & invalid inputs.
+        assert_eq!(adjust_coverage_proj(0.01, [f32::NAN; 4], w, h, 0.8, 0.9, 0., 0.), 0.01);
         assert_eq!(adjust_coverage_fov(0.5, center_rect, w, h, 120.0, 110.0), 1.0);
         assert_eq!(adjust_coverage_fov(0.0, center_rect, w, h, 104.0, 96.0), 0.0);
         assert_eq!(adjust_coverage_fov(0.02, center_rect, w, h, 0.0, 0.0), 0.02);

@@ -158,6 +158,16 @@ fn input_button_reset(call: &mut Call) {
     }
 }
 // ---- Finisher
+fn leap_workspot_started(call: &mut Call) {
+    super::melee::flash::workspot(&call.this(),true);
+    workspot_changed(call);
+}
+
+fn leap_workspot_ended(call: &mut Call) {
+    super::melee::flash::workspot(&call.this(),false);
+    workspot_changed(call);
+}
+
 fn workspot_changed(call: &mut Call) {
     let this = call.this();
     let finisher = rt::call(&this, "GetIsInWorkspotFinisher", &[]).is_some_and(|o| Val::of(&o).bool())
@@ -626,8 +636,8 @@ pub(super) fn install_all() {
         ("UISystem", "RestorePreviousVisualState", Kind::Override, visual_state_restore),
         ("InteractionsInputView", "SetInputButton", Kind::Before, input_button),
         ("InteractionsInputView", "ResetInputButton", Kind::After, input_button_reset),
-        ("PlayerPuppet", "OnWorkspotStartedEvent", Kind::After, workspot_changed),
-        ("PlayerPuppet", "OnWorkspotFinishedEvent", Kind::After, workspot_changed),
+        ("PlayerPuppet", "OnWorkspotStartedEvent", Kind::After, leap_workspot_started),
+        ("PlayerPuppet", "OnWorkspotFinishedEvent", Kind::After, leap_workspot_ended),
         ("WorldMapMenuGameController", "OnInitialize", Kind::After, map_open),
         ("WorldMapMenuGameController", "OnUninitialize", Kind::After, map_close),
         ("DefaultTransition", "ShouldEnterSafe", Kind::Override, should_enter_safe),
@@ -666,6 +676,9 @@ pub(super) fn install_all() {
     hooks.extend_from_slice(&super::camera_assist_guard::HOOKS);
     hooks.extend_from_slice(&super::left_handed::HOOKS);
     hooks.extend_from_slice(&super::melee::HOOKS);
+    if crate::script_call::class_any("XnTkSystem").is_some() {
+        hooks.push(("XnTkSystem", "AboveMode", Kind::After, super::melee::flight::above_mode));
+    }
     // MEL-37 (r111): a deflected bullet along the headset's straight ahead
     hooks.extend_from_slice(&super::deflect_aim::HOOKS);
     // SHOT-01 (r112): why a shot at V did not hurt

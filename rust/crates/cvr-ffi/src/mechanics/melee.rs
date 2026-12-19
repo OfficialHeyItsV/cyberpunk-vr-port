@@ -23,6 +23,8 @@ use red4ext_abi::handle::{Handle, WeakHandle};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+pub(super) mod flight;
+
 pub(super) type V3 = [f64; 3];
 pub(super) type Item = [u64; 2];
 
@@ -176,6 +178,7 @@ pub(super) fn npcs(pl: &Handle, max: f64) -> Vec<Handle> {
 // ---------------------------------------------------------------- the state
 /// The enhanced melee's ticket of an attack the player started (VrMeleeEnhancedTicket).
 struct Enhanced {
+    side: usize,
     attack: Handle,
     weapon: Item,
     target: u64,
@@ -267,6 +270,7 @@ unsafe impl Send for Combat {}
 static COMBAT: Mutex<Option<Combat>> = Mutex::new(None);
 /// PlayerPuppet.OnDetach: drop all cached melee weapon/attack handles before the old world tears down.
 pub(in crate::mechanics) fn detach() {
+    flight::clear();
     flash::reset();
     cvr_rig::vrik::cyberware::set_fists_equipped(false);
     let old = COMBAT.lock().unwrap_or_else(|p| p.into_inner()).take();
@@ -525,6 +529,54 @@ fn set_effect(data: &Owned, defs: &Handle, field: &str, setter: &str, value: A) 
 /// The half of the attack's box against a target whose hit shapes are boxes (a mech): measured on the Minotaur, 0.08
 /// finds no shape, 0.3 does.
 pub(super) const WIDE_HALF: f64 = 0.30;
+pub(super) fn recent_blade_contact(pl: &Handle, weapon: &Handle, target: u64, side: usize, now: f64) -> bool {
+    if weapon.is_null() {
+        return false;
+    }
+    let id = item_id(weapon);
+    with(pl, |c| {
+        c.enhanced.iter().rev().any(|t| {
+            t.target == target && t.side == side && (t.confirmed || t.claimed) && same_item(&t.weapon, &id) && t.created >= now - 0.14
+        })
+    })
+}
+
+// A sustained press can seat without ever crossing the swing speed threshold.
+// Submit a single ordinary light strike at the verified contact. The engine
+// still resolves armour, resistances, health, hit reactions and finishers.
+pub(super) fn pressure_strike(pl: &Handle, weapon: &Handle, npc: &Handle, side: usize, point: [f32; 3], axis: [f32; 3]) -> bool {
+    let _g = super::blade::lock();
+    let id = entity_id(npc);
+    if id == 0
+        || !r::is_a(npc, "NPCPuppet")
+        || r::b(npc, "IsDead", &[])
+        || super::blade::sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(npc)])
+        || super::vr_perks::is_execution_target(id)
+        || super::vr_perks::finisher_action_active()
+    {
+        return false;
+    }
+    // If the normal sweep missed its damage shapes, preserve the
+    // original speed for linear damage and local impulse scaling.
+    let wid = item_id(weapon);
+    let now = real_time();
+    let speed = with(pl, |c| {
+        c.enhanced
+            .iter()
+            .rev()
+            .filter(|t| t.side == side && t.target == id && same_item(&t.weapon, &wid) && (0.0..0.22).contains(&(now - t.created)))
+            .map(|t| t.speed)
+            .fold(f64::from(cvr_settings::melee_force::strike_speed()), f64::max)
+    });
+    let idx = if kind(weapon) == 2 { side as i32 } else { 1 };
+    if !begin_swing(pl, weapon, idx, false, speed) {
+        return false;
+    }
+    let centre = point.map(f64::from);
+    let dir = axis.map(f64::from);
+    attack(pl, idx, sub(centre, mul(dir, 0.12)), add(centre, mul(dir, 0.25)), id, 0.09, None)
+}
+
 fn attack(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radius: f64, impact: Option<super::blade::Sh<super::blade::Impact>>) -> bool {
     let _g = super::blade::lock();
     let Some(swing) = with(pl, |c| c.swings.get(side as usize).and_then(|s| s.clone())) else { return false };
@@ -556,7 +608,19 @@ pub(super) fn hybrid_strike(pl: &Handle, hit: &super::blade_protocol::hybrid::Hy
 fn deliver(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radius: f64,
     impact: Option<super::blade::Sh<super::blade::Impact>>, swing: Swing, hybrid: Option<&super::blade_protocol::hybrid::HybridHitEvent>) -> bool {
     let now = super::gesture_time::now();
-    // SLO-01 (r103): the world's scale while its time is slowed (the Sandevistan), else None
+    let hand = if hybrid.is_none() && side == 1 && super::weapon_in_left_hand() && kind(&swing.weapon) != 2 {
+        0
+    } else {
+        side as usize
+    };
+    let eid = if hybrid.is_none() && super::blade::pierce::is_piercing(hand) {
+        entity_id(&swing.weapon)
+    } else {
+        0
+    };
+    if eid != 0 && super::blade::pierce::seated_contact(hand, eid, target_id, false) {
+        return false;
+    }
     let slow = super::melee_slow::slowed();
     with(pl, |c| c.tickets.retain(|t| now - t.time <= 2.0));
     let Some(ctx) = r::new_struct("AttackInitContext") else { return false };
@@ -737,10 +801,13 @@ fn deliver(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radi
         c.last_geometry = geometry;
         c.tickets.push(AttackTicket { attack: att.clone(), time: now, targets: Vec::new(), intended: target_id, weapon: wid });
     });
-    let serial = register_attack(pl, &att, &swing.weapon, target_id, swing.peak_speed, dir);
+    let serial = register_attack(pl, &att, &swing.weapon, target_id, swing.peak_speed, dir, hand);
     // MEL-01 (r71): the attack's stroke noted for its hit's reaction, push and pulse
     super::melee_force::note_attack(&att, &swing.weapon, side, target_id, contact, stroke_motion, swing.peak_speed, impact.as_ref());
     let started = r::b(&att, "StartAttack", &[]);
+    if started && eid != 0 {
+        super::blade::pierce::seated_contact(hand, eid, target_id, true);
+    }
     // SLO-01 (r103): a strike in slow motion holds the view (CAM-05) and is told
     if let Some(scale) = slow {
         super::melee_slow::strike(scale, side, &swing.weapon, &att, swing.number, swing.peak_speed, target_id, started, super::melee_slow::world_secs(0.05, slow));
@@ -949,7 +1016,7 @@ fn multiplier(hit: i32, speed: f64, fast: f64, two_handed: bool, weapon_kind: &s
     combo * if two_handed { 2.0 } else { 1.0 } * if speed >= fast { 1.5 } else { 1.0 }
 }
 /// VRMeleeRegisterAttack: the ticket the hit will be matched to (its serial; 0 for none).
-fn register_attack(pl: &Handle, att: &Handle, weapon: &Handle, target: u64, speed: f64, swing_dir: V3) -> u64 {
+fn register_attack(pl: &Handle, att: &Handle, weapon: &Handle, target: u64, speed: f64, swing_dir: V3, side: usize) -> u64 {
     let (now, sim) = (real_time(), sim_time());
     let two = two_hand_eligible(weapon) && native::<bool>("VRMeleeTwoHandedActive", &[]) == Some(true);
     let finisher_armed = super::vr_perks::is_finisher_trigger_held();
@@ -971,6 +1038,7 @@ fn register_attack(pl: &Handle, att: &Handle, weapon: &Handle, target: u64, spee
         c.serial += 1;
         let serial = c.serial;
         c.enhanced.push(Enhanced {
+            side,
             attack: att.clone(),
             weapon: wid,
             target,
@@ -1316,8 +1384,18 @@ fn confirm_enhanced(pl: &Handle, hit: &Handle, damage: f64) {
     if let Some(data) = rt::field(hit, "attackData").map(|v| v.handle()).filter(|h| !h.is_null()) {
         let w = r::o(&data, "GetWeapon", &[]);
         let target = rt::field(hit, "target").map(|v| v.handle()).unwrap_or_else(Handle::null);
-        let side = if super::weapon_in_left_hand() { 0 } else { 1 };
-        if !w.is_null() && !target.is_null() && r::is_a(&target, "NPCPuppet") {
+        let side = if kind(&w) == 2 {
+            view.side
+        } else if super::weapon_in_left_hand() {
+            0
+        } else {
+            1
+        };
+        if !w.is_null()
+            && !target.is_null()
+            && r::is_a(&target, "NPCPuppet")
+            && super::blade_protocol::hybrid::lookup_hybrid_target(view.attack.instance as usize).is_none()
+        {
             let hp = rt::field(hit, "hitPosition")
                 .map(|v| [v.f("X").and_then(|x| x.num()).unwrap_or(0.0) as f32,
                           v.f("Y").and_then(|x| x.num()).unwrap_or(0.0) as f32,
@@ -1356,6 +1434,7 @@ fn confirm_enhanced(pl: &Handle, hit: &Handle, damage: f64) {
 }
 /// gameHitEvent.vrMeleeEnhancedTicket as the blade reads it.
 pub(super) struct TicketView {
+    side: usize,
     pub serial: u64,
     pub attack: Handle,
     pub weapon: Item,
@@ -1375,7 +1454,15 @@ pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
         if c.event_identity.get(&key)?.ref_count != hit.ref_count { return None; }
         let &(serial, _) = c.hit_ticket.get(&key)?;
         let t = c.enhanced.iter().find(|t| t.serial == serial)?;
-        Some(TicketView { serial, attack: t.attack.clone(), weapon: t.weapon, target: t.target, speed: t.speed, confirmed: t.confirmed })
+        Some(TicketView {
+            side: t.side,
+            serial,
+            attack: t.attack.clone(),
+            weapon: t.weapon,
+            target: t.target,
+            speed: t.speed,
+            confirmed: t.confirmed,
+        })
     }) {
         return Some(view);
     }
@@ -1393,7 +1480,15 @@ pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
             .iter()
             .rev()
             .filter(|t| t.claimed && t.target == tid && same_item(&t.weapon, &wid))
-            .map(|t| TicketView { serial: t.serial, attack: t.attack.clone(), weapon: t.weapon, target: t.target, speed: t.speed, confirmed: t.confirmed })
+            .map(|t| TicketView {
+                side: t.side,
+                serial: t.serial,
+                attack: t.attack.clone(),
+                weapon: t.weapon,
+                target: t.target,
+                speed: t.speed,
+                confirmed: t.confirmed,
+            })
             .collect()
     });
     candidates.into_iter().find(|t| super::blade::same_attack(&t.attack, &definition))
@@ -1851,6 +1946,7 @@ pub(super) mod flash {
         next_scan: f64,
         began: f64,
         cue: super::super::vr_perks::LeapCue,
+        missed_at: Option<f64>,
     }
     thread_local! {
         static PRESS: RefCell<Press> = RefCell::new(Press::default());
@@ -1868,8 +1964,33 @@ pub(super) mod flash {
         blocked: bool,
         stamp: Instant,
     }
+    // Same distance at acquisition, state-machine validation and execution.
+    const REACH: f64 = 40.;
     static SELECTION: Mutex<Option<Selection>> = Mutex::new(None);
     static PENDING: Mutex<Option<Selection>> = Mutex::new(None);
+    // Only a scripted transition immediately following a confirmed VR leap
+    // can arm the heading guard. Unrelated scenes keep their native behavior.
+    static LANDING: Mutex<Option<(u64,Instant,bool)>> = Mutex::new(None);
+
+    pub(in crate::mechanics) fn workspot(player:&Handle, entering:bool) {
+        let id=entity_id(player);
+        let mut landing=LANDING.lock().unwrap_or_else(|p|p.into_inner());
+        let Some((owner,stamp,started))=*landing else {return};
+        if owner!=id {return;}
+        let age=stamp.elapsed().as_secs_f32();
+        // A vault can precede the authored takedown by over two seconds.
+        if entering && !started && age < 3.25 {
+            cvr_rig::vrik::body_heading::leap_scene_started();
+            if melee_trace_on() { cvr_host::log!("[flash] scripted landing started after {age:.3}s\n"); }
+            *landing=Some((id,Instant::now(),true));
+        } else {
+            *landing=None;
+            if !entering && started && age<8.0 {
+                cvr_rig::vrik::body_heading::leap_scene_ended();
+                if melee_trace_on() { cvr_host::log!("[flash] scripted landing ended after {age:.3}s\n"); }
+            }
+        }
+    }
     fn store(slot: &Mutex<Option<Selection>>, value: Option<Selection>) {
         *slot.lock().unwrap_or_else(|p| p.into_inner()) = value;
     }
@@ -1894,7 +2015,9 @@ pub(super) mod flash {
 
     pub(in crate::mechanics) fn tick(player: &Handle, weapon: u64, side: usize, held: bool, allowed: bool, now: f64) {
         PRESS.with_borrow_mut(|p| {
-            if p.weapon != 0 && (weapon != p.weapon || side != p.side || now < p.last || now - p.last > 0.2 || now > p.until) {
+            // The state-machine selection expires independently. Keep the
+            // physical press through a long frame to avoid a second chime.
+            if p.weapon != 0 && (weapon != p.weapon || side != p.side || now < p.last || now - p.last > 0.85 || now > p.until) {
                 p.cue.clear();
                 *p = Press::default();
             }
@@ -1902,9 +2025,13 @@ pub(super) mod flash {
                 // The input manager and state machine can see the same
                 // release one tick apart. Don't discard the target early.
                 if p.weapon != 0 && p.until.is_infinite() {
-                    if p.id != 0 && (!allowed || p.cue.pick(player, p.id, 2., 5., None).is_none()) {
+                    if p.id != 0 && (!allowed || p.cue.pick(player, p.id, 2., REACH, None).is_none()) {
                         p.blocked = true;
                         p.id = 0;
+                    }
+                    p.missed_at = None;
+                    if p.id != 0 && p.charged && !p.blocked {
+                        cvr_rig::vrik::haptics::play_envelope(1 << side, 9, [(1., 98.), (0., 0.), (0., 0.)]);
                     }
                     p.until = now + 0.12;
                     p.cue.clear();
@@ -1926,19 +2053,19 @@ pub(super) mod flash {
                 };
             }
             p.last = now;
-            if !allowed {
-                p.blocked = true;
-            }
-            if p.blocked {
+            if !allowed || p.blocked {
+                // A trigger pressed during the last frames of deployment
+                // can still charge. Never switch an established target.
+                p.blocked |= p.id != 0;
                 p.cue.clear();
                 p.id = 0;
                 return;
             }
-            if now - p.began < 0.23 || now < p.next_scan {
+            if now < p.next_scan {
                 return;
             }
-            p.next_scan = now + 0.036;
-            p.charged = psm_int(player, "MeleeWeapon") == r::ev("gamePSMMeleeWeapon", "ChargedHold") as i32;
+            p.next_scan = now + if p.id == 0 { 0.024 } else { 0.016 };
+            p.charged = p.id != 0 || psm_int(player, "MeleeWeapon") == r::ev("gamePSMMeleeWeapon", "ChargedHold") as i32;
             if !p.charged
                 || stat(p.player, "CanMeleeLeap") <= 0.
                 || psm_entity(player, "FinisherTarget") != 0
@@ -1951,17 +2078,28 @@ pub(super) mod flash {
                 }
                 return;
             }
-            let Some(npc) = p.cue.pick(player, p.id, 2., 5., Some(now)) else {
+            let Some(npc) = p.cue.pick(player, p.id, 2., REACH, Some(now)) else {
                 if p.id != 0 {
+                    // Hide a single missed scan from the visual state only.
+                    // Release still validates range, cover and facing afresh.
+                    if now - *p.missed_at.get_or_insert(now) < 0.20 { return; }
                     p.blocked = true;
                     p.id = 0;
                 }
                 p.cue.clear();
                 return;
             };
+            p.missed_at = None;
             if p.id == 0 {
                 p.id = entity_id(&npc);
-                super::super::blade_protocol::play_haptic(1 << side, 0.80, 38.);
+                use cvr_rig::vrik::haptics;
+                haptics::play_envelope(1 << side, 8, [(1., 68.), (0., 42.), (0.88, 54.)]);
+                let chime = "w_cyb_mantis_spy_perk_charged";
+                super::super::blade_protocol::play_sound(player, chime);
+                if melee_trace_on() {
+                    cvr_host::log!("[flash] charged lock {} hand={} chime={} held_ms={:.0}\n",
+                        p.id, side, chime, (now-p.began)*1000.);
+                }
             }
         });
         PRESS.with_borrow(|p| {
@@ -1971,7 +2109,7 @@ pub(super) mod flash {
                     Some(Selection {
                         player: p.player,
                         id: p.id,
-                        blocked: p.blocked,
+                        blocked: p.blocked || p.missed_at.is_some(),
                         stamp: Instant::now(),
                     }),
                 );
@@ -1979,6 +2117,10 @@ pub(super) mod flash {
                 store(&SELECTION, None);
             }
         });
+    }
+
+    pub(super) fn adjusting(npc: &Handle) -> bool {
+        OVERRIDE.with_borrow(|h| !npc.is_null() && h.as_ref().is_some_and(|x| x.instance == npc.instance))
     }
 
     pub(super) fn diagnostic() -> String {
@@ -2000,6 +2142,16 @@ pub(super) mod flash {
         let _restore = Restore(OVERRIDE.replace(Some(npc)));
         call.original();
     }
+    pub(super) fn reach(call: &mut Call) {
+        if !OVERRIDE.with_borrow(Option::is_some) { return; }
+        // Either overload can be registered. Never widen the minimum-distance
+        // exclusion query or unrelated attacks, finishers and AI lookups.
+        let i = if call.arg_type_name(1) == "Float" { 1 } else { 2 };
+        if call.arg_type_name(i) == "Float" && call.arg_number(i).is_some_and(|d| (5.0..REACH).contains(&d)) {
+            call.set_arg_float(i, REACH as f32);
+        }
+    }
+
     pub(super) fn target(call: &mut Call) {
         OVERRIDE.with_borrow(|o| {
             let Some(npc) = o else { return };
@@ -2032,7 +2184,7 @@ pub(super) mod flash {
             call.set_result_bool(false);
             return;
         };
-        if npc.is_null() || r::b(&npc, "IsDead", &[]) {
+        if !super::super::vr_perks::leap_combatant(&player, &npc) {
             call.set_result_bool(false);
             return;
         }
@@ -2054,12 +2206,21 @@ pub(super) mod flash {
     pub(super) fn start(call: &mut Call) {
         if let Some(sel) = selected(&PENDING, true) {
             let owner = si_owner(&call.arg_handle(1));
-            if entity_id(&owner) == sel.player && psm_entity(&owner, "FinisherTarget") == 0 {
+            if entity_id(&owner) == sel.player && psm_entity(&owner, "FinisherTarget") == 0
+                && !r::b(&call.arg_handle(0), "GetBoolParameter", &[n("bossFinisherAttack"), A::B(true)])
+                && !super::super::vr_perks::finisher_action_active()
+            {
                 if let Ok(npc) = super::super::find_entity(sel.id) {
+                    if !super::super::vr_perks::leap_combatant(&owner, &npc) {return;}
                     if melee_trace_on() {
                         cvr_host::log!("[flash] entering leap on {}\n", sel.id);
                     }
+                    cvr_rig::vrik::body_heading::remember_leap_view();
+                    *LANDING.lock().unwrap_or_else(|p|p.into_inner())=Some((sel.player,Instant::now(),false));
                     with_target(call, npc);
+                    if psm_bool(&owner, "MeleeLeap") {
+                        flight::start(sel.player);
+                    }
                 }
             }
         }
@@ -2143,6 +2304,7 @@ pub(super) fn tick_post_leap(pl: &Handle) {
     if pl.is_null() {
         return;
     }
+    flight::tick(pl);
     let now = real_time();
     let expired = with(pl, |c| {
         if c.post_leap_active && now >= c.post_leap_until {
@@ -2551,6 +2713,80 @@ fn melee_leap_exit(call: &mut Call) {
     cvr_host::vlog!("[melee] leap exited to idle: dist={dist:.2} m\n");
 }
 const LEAP_LAND_SHORT_M: f64 = 0.35;
+
+// AdjustPlayerPosition already selects parabolic motion. The stock
+// CompensateTargetPos only supplies gravity beyond five metres, outside
+// short hops. Preserve its duration and
+// destination and choose gravity from the rise above the landing chord.
+fn hop_gravity(height: f64, duration: f64) -> Option<f64> {
+    if !(0.06..=3.0).contains(&duration) || !(0.01..=10.0).contains(&height) {
+        return None;
+    }
+    Some(-8. * height / (duration * duration))
+}
+
+fn hop_clearance(start: V3, end: V3, mut blocked: impl FnMut(V3,V3)->bool) -> f64 {
+    let delta = sub(end, start);
+    let horizontal = [delta[0],delta[1],0.];
+    let run = len(horizontal);
+    if !(0.7..=41.).contains(&run) || !(-40.0..=40.0).contains(&delta[2]) { return 0.; }
+    let right = norm([-horizontal[1],horizontal[0],0.]);
+    let rise = (0.16 * run + 0.62 * delta[2].max(0.)).clamp(0.27,9.0);
+    // Bound arc-to-chord error even at long range. Test the body and
+    // crown, and keep the native fallback under a low ceiling.
+    let steps = ((run/1.8).ceil() as usize).clamp(4,24);
+    for h in [rise, rise * 0.5] {
+        let clear = [0., -0.20, 0.20].into_iter().all(|side| {
+            let point = |t:f64,z:f64| add(add(start,mul(delta,t)), add(mul(right,side),
+                [0.,0.,z + h*4.*t*(1.-t)]));
+            [1.96+h/(steps*steps) as f64,0.94,0.15].into_iter().all(|z|
+                (0..steps).all(|i| !blocked(point(i as f64/steps as f64,z),point((i+1) as f64/steps as f64,z))))
+        });
+        if clear { return h; }
+    }
+    0.
+}
+
+fn flash_hop(this: &Handle, request: &Handle, target: &Handle, player: V3, landing: V3) {
+    if request.is_null() || !flash::adjusting(target) { return; }
+    let Some(at) = world_pos(target) else { return };
+    let distance = dist(at, player);
+    let Some(duration) = rt::num(this, "CalculateAdjustmentDuration", &[A::N(distance)]) else { return };
+    let sq = super::game_system("GetSpatialQueriesSystem");
+    if sq.is_null() { return; }
+    let height = hop_clearance(player,landing,|a,b| {
+        let mut hit = super::blade_protocol::TraceHit::default();
+        super::blade_protocol::raycast_method(&sq,a.map(|x| x as f32),b.map(|x| x as f32),
+            "Static",false,false,&mut hit,"SyncRaycastByCollisionGroup")
+    });
+    let Some(gravity) = hop_gravity(height,duration) else { return };
+    rt::call(request,"SetGravity",&[A::N(gravity)]);
+    if melee_trace_on() {
+        cvr_host::log!("[flash] hop distance={distance:.3} duration={duration:.3} rise={height:.3} gravity={gravity:.3} end_z={:.3} start_z={:.3}\n",landing[2],player[2]);
+    }
+}
+
+#[test]
+fn flash_hop_lands_on_a_slope_and_respects_low_ceiling() {
+    for run in [1.7,3.3,4.65,8.,15.,29.,39.5] {
+        let h = hop_clearance([0.;3],[run,0.,0.],|_,_| false);
+        assert!(h > 0.25);
+        assert!(hop_clearance([0.;3],[run,0.,3.],|_,_|false) > h + 1.5);
+        assert_eq!(hop_clearance([0.;3],[run,0.,0.],|_,_| true),0.);
+        assert_eq!(hop_clearance([0.;3],[run,0.,0.],|a,b| a[2].max(b[2]) > 1.96+0.8*h),h/2.);
+        for t in [0.17,0.33,0.49] {
+            let g=hop_gravity(h,t).unwrap();
+            for dz in [-0.3,0.,0.5] {
+                let z = |u:f64| (dz/t-0.5*g*t)*u + 0.5*g*u*u;
+                assert!((z(t)-dz).abs()<1e-8);
+                assert!((z(0.5*t)-0.5*dz-h).abs()<1e-8);
+            }
+        }
+    }
+    assert!(hop_gravity(0.3,0.).is_none());
+    assert!(hop_gravity(f64::NAN,0.32).is_none());
+}
+
 /// MEL-35: the leaps moved onto their target this launch.
 static LEAPS_LANDED_ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// MEL-35: the leap's new end `short_m` from the target's centre `t` on the line from the player `p`, the height the game
@@ -2595,11 +2831,18 @@ fn leap_lands_on_target(call: &mut Call) {
         if request.is_null() {
             return;
         }
+        let target = call.arg_handle(1);
+        if let Some(at) = world_pos(&target) {
+            let landing = sub(at, mul(norm(sub(at, p)), LEAP_LAND_SHORT_M));
+            flash_hop(&this, &request, &target, p, landing);
+        }
         rt::call(&request, "SetDistanceRadius", &[A::N(LEAP_LAND_SHORT_M)]);
         cvr_host::vlog!("[melee] leap with no slot point: it stops 0.35 m from the target, not 0.9 m (MEL-35)\n");
         return;
     }
-    let Some((to, short)) = leap_landing(t, p, l, LEAP_LAND_SHORT_M) else { return };
+    let endpoint = leap_landing(t, p, l, LEAP_LAND_SHORT_M);
+    flash_hop(&this,&call.arg_handle(0),&call.arg_handle(1),p,endpoint.map_or(l,|v|v.0));
+    let Some((to, short)) = endpoint else { return };
     let leap = len(sub(t, p));
     // SAFETY: as above; the result's w is kept.
     unsafe { *(rp as *mut [f32; 4]) = [to[0] as f32, to[1] as f32, to[2] as f32, landing[3]] };
@@ -2617,7 +2860,8 @@ fn no_idle_unequip(call: &mut Call) {
 }
 
 /// The hooks on members, in reds_hooks' table.
-pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 18] = [
+pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 19] = [
+    ("ScriptedPuppetPS", "PushAerialTakedownActionEventToPSM", Kind::Override, flight::auto_drop),
     ("MeleeLeapDecisions", "EnterCondition", Kind::Override, flash::decide),
     ("MeleeLeapEvents", "OnEnter", Kind::Override, flash::start),
     ("DamageSystem", "CalculateDamageVariants", Kind::Before, calculate_damage),
@@ -2640,7 +2884,8 @@ pub(super) const HOOKS: [(&str, &str, Kind, HookFn); 18] = [
     ("MeleeLeapEvents", "CompensateTargetPos", Kind::After, leap_lands_on_target),
 ];
 /// The hooks on scripted statics.
-pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 4] = [
+pub(super) const STATIC_HOOKS: [(&str, &str, Kind, HookFn); 5] = [
+    ("DefaultTransition", "GetTargetObject", Kind::Before, flash::reach),
     ("DefaultTransition", "GetLeapableObject", Kind::Override, flash::target),
     ("MeleeTransition", "WantsToLightAttack", Kind::Override, wants_attack),
     ("MeleeTransition", "WantsToStrongAttack", Kind::Override, wants_attack),
@@ -3096,6 +3341,7 @@ mod firearm_impact_tests {
         let mut c = Combat::default();
         let hit_ptr: usize = 0x1234_5678;
         c.enhanced.push(Enhanced {
+            side: 1,
             attack: Handle::null(),
             weapon: [1, 2],
             target: 99,

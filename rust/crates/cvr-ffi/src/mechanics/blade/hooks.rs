@@ -349,7 +349,7 @@ fn dismemberment(call: &mut Call) {
     let hrc = call.this();
     let Some(impact) = local_impact(&hrc) else { return };
     let i = impact.borrow();
-    if i.no_dismember {
+    if i.thrust || i.no_dismember {
         call.set_result_bool(false);
         return;
     }
@@ -363,7 +363,7 @@ fn wounded_cyber(call: &mut Call) {
     let _g = lock();
     let Some(impact) = local_impact(&call.this()) else { return };
     let i = impact.borrow();
-    if i.no_dismember || (i.parent_serial != 0 && !call.arg_bool(0)) {
+    if i.thrust || i.no_dismember || (i.parent_serial != 0 && !call.arg_bool(0)) {
         call.set_result_bool(false);
     }
 }

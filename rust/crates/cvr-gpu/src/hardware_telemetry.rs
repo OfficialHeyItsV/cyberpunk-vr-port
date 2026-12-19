@@ -251,17 +251,66 @@ const ADAPTER_ADDRESS: u32 = 6;
 /// An NVML call faulted (GPU-01): nvml.dll is not loaded or called again in this process, its state after the fault
 /// unknown.
 static NVML_FAULTED: AtomicBool = AtomicBool::new(false);
+// A driver reset can invalidate the NVML handle before DXGI reports device
+// removal. REDengine's crash handler can run before the SEH fallback. Stop
+// polling as soon as the render thread stops making progress.
+static GPU_STALLED: AtomicBool = AtomicBool::new(false);
+
+// Device loss is independent of whether ImGui is currently submitting.
+// Hold a COM reference only for the life of the monitor. No per-frame
+// polling, no added queue work and no Windows event handles.
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+static MONITORED_DEVICE: Mutex<Option<ID3D12Device>> = Mutex::new(None);
+
+fn device_available() -> bool {
+    if GPU_STALLED.load(Acquire) || NVML_FAULTED.load(Acquire) {
+        return false;
+    }
+    let device = MONITORED_DEVICE.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    // SAFETY: cloned reference holds the device alive for the query.
+    if device.is_some_and(|d| unsafe { d.GetDeviceRemovedReason().is_err() }) {
+        quarantine_nvml();
+        return false;
+    }
+    true
+}
+
+
+pub fn overlay_progress(completed: u64, target: u64) -> bool {
+    if completed == u64::MAX {
+        quarantine_nvml();
+        return false;
+    }
+    let done = completed >= target;
+    if GPU_STALLED.load(Acquire) == done {
+        GPU_STALLED.store(!done, Release);
+    }
+    done
+}
+
+fn quarantine_nvml() {
+    if !NVML_FAULTED.swap(true, AcqRel) {
+        cvr_host::log!("[telemetry] GPU device lost. NVIDIA telemetry suspended until restart.\n");
+    }
+}
+
 /// `f(args)` inside the SEH adapter: NVML's status (0 = success), or `None` when `f` is absent, NVML faulted before or
 /// this call faulted (then one line in the port's log, and never another call).
 ///
 /// # Safety
 /// `f` is an NVML function of up to four integer or pointer arguments, and the arguments what it expects.
 unsafe fn nvml_call(f: Option<usize>, args: [u64; 4]) -> Option<i32> {
-    if NVML_FAULTED.load(Acquire) {
+    if !device_available() {
         return None;
     }
     match guarded_call4x(f?, args) {
-        Some((status, _)) => Some(status as u32 as i32),
+        Some((status, _)) => {
+            let rc = status as u32 as i32;
+            if rc == 15 { // NVML_ERROR_GPU_IS_LOST
+                quarantine_nvml();
+            }
+            Some(rc)
+        }
         None => {
             if !NVML_FAULTED.swap(true, AcqRel) {
                 cvr_host::log!("[telemetry] NVML faulted inside nvml.dll (the GPU driver reset?): the overlay's NVIDIA load, memory and temperature are off until the game restarts; nothing else changes (GPU-01, from Rust)\n");
@@ -587,7 +636,7 @@ impl Nvml {
 impl Drop for Nvml {
     fn drop(&mut self) {
         // After a fault (GPU-01) NVML is neither shut down nor unloaded: its state is unknown, and the module stays.
-        if NVML_FAULTED.load(Acquire) {
+        if !device_available() {
             return;
         }
         // SAFETY: the library this loaded.
@@ -754,6 +803,10 @@ impl Sampler {
             out.app_working_set = process.working_set as u64;
             out.app_commit = process.private_usage as u64;
         }
+        if !device_available() {
+            out.sample_ms = now_ms() - start;
+            return out;
+        }
         if let Some(adapter) = &self.adapter {
             let mut video = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
             if adapter
@@ -763,6 +816,10 @@ impl Sampler {
                 out.gpu_process_memory_valid = true;
                 out.gpu_process_used = video.CurrentUsage;
                 out.gpu_process_budget = video.Budget;
+            } else if !self.nv.is_null() {
+                // Don't use a cached vendor device after a failed OS query.
+                out.sample_ms = now_ms() - start;
+                return out;
             }
         }
         if !self.nv.is_null() && !NVML_FAULTED.load(Acquire) {
@@ -898,6 +955,7 @@ pub unsafe extern "C" fn cvr_gpu_hw_telemetry_configure(
     let luid = device.GetAdapterLuid();
     let luid = ((luid.HighPart as u32 as u64) << 32) | luid.LowPart as u64;
     if REQUESTED_ADAPTER.swap(luid, AcqRel) != luid || !MONITOR_RUNNING.load(Acquire) {
+        *MONITORED_DEVICE.lock().unwrap_or_else(|p| p.into_inner()) = Some(device.clone());
         wake(metrics);
     }
 }
@@ -926,6 +984,8 @@ pub extern "C" fn cvr_gpu_hw_telemetry_stop() {
         };
     });
     MONITOR_RUNNING.store(false, Release);
+    REQUESTED_ADAPTER.store(0, Release);
+    MONITORED_DEVICE.lock().unwrap_or_else(|p| p.into_inner()).take();
 }
 /// The last snapshot.
 ///

@@ -43,7 +43,8 @@
   },
   "Drug Dealer - VR Patch": {
     "files": [
-      "r6/scripts/DrugDealerVRPatch/DrugDealerVRPatch.reds"
+      "r6/scripts/DrugDealerVRPatch/DrugDealerVRPatch.reds",
+      "r6/scripts/VRDrugDealerHUD/DrugDealerHUD.reds"
     ],
     "patches": []
   },
@@ -178,5 +179,11 @@
         "diff": "patches/Stamina Penalties/ui.lua.patch"
       }
     ]
+  },
+  "Neuralware - Sandevistan Duration Fix": {
+    "files": [
+      "r6/scripts/NeuralwareSandevistan/NeuralwareSandevistan.reds"
+    ],
+    "patches": []
   }
 }

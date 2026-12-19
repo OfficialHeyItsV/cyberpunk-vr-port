@@ -10,11 +10,7 @@
 //!   `ERenderingPlane.RPl_Weapon`, 19-bone game-extracted finger pose from `pma_consumables.anims`).
 //!   Held while Left Grip is held; bring to mouth/face and press Left Trigger (`shared[154]`) to
 //!   heal directly without playing the vanilla FPP arm animation. Releasing Left Grip stows it.
-//! - **Syringe / Injector (Bounce Back / `Con_Injector`)**: pressing Left Grip behind the left
-//!   shoulder takes the equipped syringe into the left hand (`RPl_Weapon` + 19-bone grip pose).
-//!   Press Left Trigger (`shared[154]`) to prime/activate (thumb-down pose, latched until jab or
-//!   grip release), then jab into any part of the player's body (chest, belly, hips, right arm /
-//!   forearm, thighs, shins — excluding the holding left arm and head) to heal directly.
+//! - Bounce Back uses the same skin lock and post-contact trigger as a neck draw.
 use super::belt::{conj, f3, f4, native, player, qmul, qrot, shared, V3, Q};
 use super::lobby_ink as ink;
 use super::lobby_rtti::{self as rt, Val, A};
@@ -54,7 +50,6 @@ const MOUTH_EXIT_HYST: f64 = 0.03;
 
 // Syringe body-contact thresholds (model space, metres).
 const SYRINGE_PROBE_RADIUS: f64 = 0.038;
-const SYRINGE_CLEAR_MARGIN: f64 = 0.045;
 const SYRINGE_TIP_LOCAL: V3 = [0.095, -0.030, -0.024]; // approx needle tip in LeftHand bone frame
 
 // Head-relative torso cylinder fallback (covers chest + abdomen even when leaning/crouching).
@@ -323,8 +318,6 @@ struct State {
     grip: bool,
     trigger: bool,
     primed: bool,
-    /// Syringe anti-self-jab: if armed while already touching the body, require pulling clear first.
-    need_clear: bool,
     /// Hysteresis flag for subtle shoulder-zone entry haptic.
     in_shoulder: bool,
     /// Last finger pose applied: (kind, pressed).
@@ -338,7 +331,6 @@ struct State {
     /// Telemetry counters for diagnostics / dev console.
     heals_ok: u32,
     heals_refused: u32,
-    last_hit_part: &'static str,
 }
 
 impl Default for State {
@@ -354,7 +346,6 @@ impl Default for State {
             grip: false,
             trigger: false,
             primed: false,
-            need_clear: false,
             in_shoulder: false,
             pose_applied: None,
             trigger_writer: None,
@@ -362,7 +353,6 @@ impl Default for State {
             pump_cooldown_until: 0.0,
             heals_ok: 0,
             heals_refused: 0,
-            last_hit_part: "none",
         }
     }
 }
@@ -920,7 +910,6 @@ fn stow(s: &mut State, pl: Option<&Handle>, why: &str) {
     s.present = false;
     s.waited = 0.0;
     s.primed = false;
-    s.need_clear = false;
     HOLDING_LEFT.store(false, Ordering::Release);
     release_finger_pose(s);
     set_trigger_block(s, false);
@@ -1017,7 +1006,14 @@ pub(super) fn tick(dt: f32) {
                         trigger_heal(s, &pl, "blood_pump");
                     }
                 }
-                HealKind::Inhaler | HealKind::Injector => {
+                HealKind::Injector => {
+                    // A shoulder draw must not leave a second, trigger-primed injector
+                    // alive while the consumables engine owns the tracked wrist.
+                    if !super::consume::shoulder_injector(&pl, item.0) {
+                        play_fail_buzz(s);
+                    }
+                }
+                HealKind::Inhaler => {
                     if let Some((slot_name, slot_tdb)) = attach_held_item(&pl, &item) {
                         s.phase = Phase::Holding;
                         s.kind = kind;
@@ -1026,7 +1022,6 @@ pub(super) fn tick(dt: f32) {
                         s.present = false;
                         s.waited = 0.0;
                         s.primed = false;
-                        s.need_clear = false;
                         HOLDING_LEFT.store(true, Ordering::Release);
                         claim_left_hand(true);
                         set_trigger_block(s, true);
@@ -1110,42 +1105,6 @@ pub(super) fn tick(dt: f32) {
                 }
                 apply_finger_pose(s, HealKind::Inhaler, s.trigger);
             }
-            HealKind::Injector => {
-                let body_hit = syringe_body_clearance(hf.as_ref());
-                let touching = body_hit.is_some_and(|(c, _)| c <= 0.0);
-                let cleared = body_hit.is_none_or(|(c, _)| c > SYRINGE_CLEAR_MARGIN);
-
-                if trig_down {
-                    if let Some(reason) = refuse_reason(&pl) {
-                        play_fail_buzz(s);
-                        log!("[VRHeal] injector prime refused: {reason}\n");
-                    } else {
-                        s.primed = true;
-                        // If player activated the syringe while already resting against their body,
-                        // wait for a brief pull-away before contact triggers the jab.
-                        s.need_clear = touching;
-                        haptic(HAPTIC_PRIME);
-                        log!("[VRHeal] injector primed (need_clear={})\n", s.need_clear);
-                    }
-                }
-
-                if s.primed {
-                    if s.need_clear {
-                        if cleared {
-                            s.need_clear = false;
-                        }
-                    } else if touching {
-                        let part = body_hit.map_or("body", |(_, p)| p);
-                        s.last_hit_part = part;
-                        trigger_heal(s, &pl, &format!("injector({part})"));
-                        s.primed = false;
-                        s.need_clear = true;
-                    }
-                }
-
-                // Thumb pressed down while primed or while trigger is held.
-                apply_finger_pose(s, HealKind::Injector, s.primed || s.trigger);
-            }
             _ => {}
         }
     });
@@ -1163,7 +1122,6 @@ pub(super) fn detach() {
         s.grip = false;
         s.trigger = false;
         s.primed = false;
-        s.need_clear = false;
         s.in_shoulder = false;
         s.fail_knock_at = None;
         HOLDING_LEFT.store(false, Ordering::Release);
@@ -1268,7 +1226,7 @@ pub(super) fn dev(arg: &str) -> String {
     let refuse = refuse_reason(&pl).unwrap_or("allowed");
     with_state(|s| {
         format!(
-            "phase={:?} kind={} item={} charges={:.0} hp={:.1}% refuse={} shoulder=[{}] mouth={} body=[{}] slot={:?} present={} primed={} need_clear={} ok={} ref={} last_part={}",
+            "phase={:?} kind={} item={} charges={:.0} hp={:.1}% refuse={} shoulder=[{}] mouth={} body=[{}] slot={:?} present={} primed={} ok={} ref={}",
             s.phase,
             kind_str,
             item_name,
@@ -1281,10 +1239,8 @@ pub(super) fn dev(arg: &str) -> String {
             s.slot_name,
             s.present,
             s.primed,
-            s.need_clear,
             s.heals_ok,
-            s.heals_refused,
-            s.last_hit_part
+            s.heals_refused
         )
     })
 }
@@ -1335,9 +1291,7 @@ mod tests {
         let belly_pt = add(hf.pivot, [0.04, 0.15, -0.45]);
         assert!(hf.torso_cylinder_clearance(belly_pt, SYRINGE_PROBE_RADIUS) <= 0.0);
 
-        // Hand held out 45 cm in front -> clear (> SYRINGE_CLEAR_MARGIN)
         let air_pt = add(hf.pivot, [-0.10, 0.45, -0.15]);
-        assert!(hf.torso_cylinder_clearance(air_pt, SYRINGE_PROBE_RADIUS) > SYRINGE_CLEAR_MARGIN);
 
         // Right forearm bone capsule jab -> hit (<= 0)
         let forearm = BODY_CAPS.iter().find(|c| c.name == "forearm_r").unwrap();

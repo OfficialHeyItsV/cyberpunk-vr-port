@@ -534,7 +534,7 @@ pub unsafe extern "C" fn VRHandStop(_this: *mut c_void, frame: *mut Frame, out: 
     put(out, true);
 }
 /// World -> model with the same frame pair: (rotation, world anchor, model anchor), or None before it is ready.
-unsafe fn world_model_frame() -> Option<([f32; 4], [f32; 3], [f32; 3])> {
+pub(super) unsafe fn world_model_frame() -> Option<([f32; 4], [f32; 3], [f32; 3])> {
     if g_VRPalmModelValid == 0 || g_VRViewWorldValid == 0 {
         return None;
     }

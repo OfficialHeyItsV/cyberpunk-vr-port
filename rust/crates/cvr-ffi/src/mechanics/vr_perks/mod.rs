@@ -11,7 +11,7 @@ mod bolt;
 mod shooting;
 mod reload_cover;
 mod finishers;
-pub(in crate::mechanics) use finishers::LeapCue;
+pub(in crate::mechanics) use finishers::{leap_combatant, LeapCue};
 mod melee_perks;
 
 use super::lobby_rtti::{self as rt, Val, A};

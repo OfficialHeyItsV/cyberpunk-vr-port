@@ -605,6 +605,10 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
     };
     let r = rt();
     (r.init_runtime_paths)();
+    // A first-run save may precede the render hooks. Snapshot before truncation.
+    let world_ui = crate::world_ui_atlas::setting();
+    let atlas_pixels = world_ui.pixels() as i32;
+    let coverage = world_ui.coverage_fix();
     // SAFETY: the C++ half's path.
     let Some(file) = (unsafe { cvr_crt::File::open_shared_mode(r.live_control_path, c"w") }) else {
         return false;
@@ -626,8 +630,8 @@ pub unsafe extern "C" fn cvr_persist_live_controls_ui_state(state: *const LiveCo
     o.f(c"xr_force_fov=%.3f\n", st.xrForceFov);
     o.i(c"xr_menu_rect=%d\n", b(st.xrMenuRect != 0));
     o.f(c"xr_menu_fov=%.3f\n", st.xrMenuFov);
-    o.i(c"xr_world_ui_atlas=%d\n", crate::world_ui_atlas::setting().pixels() as i32);
-    o.i(c"xr_world_ui_coverage_fix=%d\n", b(crate::world_ui_atlas::setting().coverage_fix()));
+    o.i(c"xr_world_ui_atlas=%d\n", atlas_pixels);
+    o.i(c"xr_world_ui_coverage_fix=%d\n", b(coverage));
     o.f(
         c"xr_menu_follow_deg=%.3f\n",
         if st.xrMenuFollowDeg >= 5.0 {

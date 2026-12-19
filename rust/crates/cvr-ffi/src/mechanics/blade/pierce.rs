@@ -1,22 +1,6 @@
-//! Goal 3 — Native PhysX Honest-Hitbox VR Melee Piercing / Impaling Engine for Cyberpunk 2077 2.51.
-//!
-//! Pure physical blade-penetration rail + living-NPC spine coupling + native CP2077 blood/wound VFX/haptics:
-//! 1. **100% Native PhysX Honest Hitboxes (ZERO raycasts, ZERO outer-cylinder air hits)**:
-//! - Tests the actual physical blade tip capsule (`r = 6 mm`, zero length inflation) directly against
-//! each nearby NPC's exact `gameHitRepresentationComponent` skeletal shapes (`Capsule` / `Sphere` / `OBB`)
-//! via `PhysX3Common_x64.dll` `PxGeometryQuery::computePenetration` + exact swept anti-tunneling (`radius_pad = 0`).
-//! - Static world sticking & behind-enemy wall-pinning query `physhands::near` static PhysX geometry via
-//! `PxGeometryQuery::computePenetration` (ZERO `SyncRaycastByQueryPreset` raycasts!).
-//! - `measure_hitrep_chord` returns `Option<HitRepChord>` with NO fallback — every NPC pierce is guaranteed `exact_cap=true`.
-//! 2. **100% Original Native CP2077 Melee Damage (ZERO one-shots, ZERO custom damage, ZERO artificial dismemberment)**:
-//! - CP2077's native `weapon_combat` -> `blade::sweep` -> `Attack_GameEffect` owns 100% of damage, crits, perks,
-//! bleeding, and lethal dismemberment. This module adds ZERO extra HP subtraction, ZERO `ForcedDeathEvent`/`Kill`,
-//! ZERO `RequestDismemberment`, and ZERO ragdoll flinging.
-//! 3. **Tactile Penetration Physics**:
-//! - Bone-local virtual penetration rail `T_bone(t)` (`bn::slot_frame`) with seamless living -> ragdoll handoff.
-//! - Coulomb deadzone, asymmetric IN/OUT viscous drag, depth-scaled conical wiggle (`25° -> 5°`),
-//! static-friction zero-jitter pin, anti-hand-twist VRIK compliance (`preserve_combat=true`),
-//! 3-criterion desync guard, CP2077 puppet escape guard, and procedural `npc_grip` spine coupling.
+//! Native skeletal contact, tracked thrusts and compliant attachment.
+//! The game owns all damage via the melee attack pipeline. Only the visual
+//! attachment follows the hit bone. Input decisions stay in tracking space.
 
 use super::vfx::{self, BodyZone};
 use crate::blade_natives::{self as bn, WorldTransform};
@@ -756,16 +740,16 @@ pub fn solve_rail_step(
 ) -> (f32, f32, f32) {
     let target = target_depth.clamp(-0.08, profile.length);
     let err = target - yield_anchor;
-    if err.abs() <= DEADZONE_M {
-        // Inside 4 mm Coulomb plastic-yield deadzone: hold solidly with zero drift!
+    // Breakaway on withdrawal only. Keep entry, emergency detach and rip free.
+    let deadband = if err < 0.0 { 0.007 } else { DEADZONE_M };
+    if err.abs() <= deadband {
         return (cur_depth, yield_anchor, 0.0);
     }
     let pushing_in = err > 0.0;
-    let excess = if pushing_in { err - DEADZONE_M } else { err + DEADZONE_M };
-    let base_damp = if pushing_in { profile.damper_in } else { profile.damper_out };
+    let excess = err - deadband.copysign(err);
+    let base_damp = if pushing_in { profile.damper_in } else { profile.damper_out * 1.20 };
     let d_norm = (cur_depth / profile.length.max(0.05)).clamp(0.0, 1.0);
     let eff_damp = (base_damp * drag_mult.max(0.25) * (1.0 + 0.85 * d_norm)).max(1.0);
-    // Snappy yet tactile viscous plastic follow rate: pulling out (0.5x damper) responds 2x faster than pushing in!
     let alpha = (1.0 - (-dt * (78.0 / eff_damp)).exp()).clamp(0.025, 0.92);
     let next_depth = (cur_depth + excess * alpha).clamp(-0.06, profile.length);
     let next_anchor = next_depth;
@@ -1080,7 +1064,107 @@ pub fn ray_obb_interval(
 
 // ------------------------------------------------------------------ Active Runtime Pierce Rail
 
+// A hit reaction moves the skeleton and the rendered wrist. Neither is
+// evidence that the player pulled back or made a new cut.
+fn track_world(snap: &HandWorldSnapshot, side: usize) -> [f32; 3] {
+    let [x, y, z] = snap.hand_track_pos[side];
+    let (s, c) = snap.tracking_yaw.sin_cos();
+    [x * c + z * s, x * s - z * c, y]
+}
+
+#[derive(Clone, Copy)]
+struct Drive {
+    origin: [f32; 3],
+    last: [f32; 3],
+    root: [f32; 3],
+    wrist: [f32; 3],
+    axis: [f32; 3],
+    edge: [f32; 3],
+    twist_reference: [f32; 3],
+    depth: f32,
+    last_time: f64,
+}
+
+impl Drive {
+    fn new(snap: &HandWorldSnapshot, side: usize, root: [f32; 3], axis: [f32; 3], edge: [f32; 3], depth: f32, now: f64) -> Self {
+        let origin = track_world(snap, side);
+        let edge = norm3(sub3(edge, v3_mul(axis, dot3(edge, axis))));
+        Self {
+            origin,
+            last: origin,
+            root,
+            wrist: snap.hand_world_pos[side],
+            axis,
+            edge,
+            twist_reference: edge,
+            depth,
+            last_time: now,
+        }
+    }
+    fn sample(&mut self, current: [f32; 3], now: f64) -> ([f32; 3], [f32; 3]) {
+        let movement = sub3(current, self.origin);
+        let velocity = v3_mul(sub3(current, self.last), 1.0 / (now - self.last_time).clamp(0.004, 0.10) as f32);
+        self.last = current;
+        self.last_time = now;
+        (movement, velocity)
+    }
+    fn guide(&self, root: [f32; 3], depth: f32) -> [f32; 3] {
+        v3_add(v3_add(self.wrist, sub3(root, self.root)), v3_mul(self.axis, depth - self.depth))
+    }
+    fn slicing(&self, movement: [f32; 3], velocity: [f32; 3]) -> bool {
+        let sideways = dot3(movement, self.edge).abs();
+        let along = dot3(movement, self.axis).abs();
+        let speed = dot3(velocity, self.edge).abs();
+        sideways >= 0.045 && sideways > along * 0.40 && speed > 0.38 && speed > dot3(velocity, self.axis).abs() * 0.65
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct InputHistory {
+    positions: [([f32; 3], f64); 24],
+    next: usize,
+    weapon: u64,
+}
+impl InputHistory {
+    fn push(&mut self, p: [f32; 3], now: f64, weapon: u64) {
+        if self.weapon != weapon {
+            *self = Self {
+                weapon,
+                ..Default::default()
+            };
+        }
+        self.positions[self.next] = (p, now);
+        self.next = (self.next + 1) % self.positions.len();
+    }
+    // Look back across repeated render frames. Use the most recent
+    // continuous stroke and never bridge a change of weapon.
+    fn travel(&self, p: [f32; 3], now: f64) -> [f32; 3] {
+        let mut best = [0.; 3];
+        for n in 1..=self.positions.len() {
+            let (v, t) = self.positions[(self.next + self.positions.len() - n) % self.positions.len()];
+            if t <= 0.0 || now < t || now - t > 0.125 {
+                break;
+            }
+            let delta = sub3(p, v);
+            if len3(delta) > 0.65 {
+                break;
+            }
+            if len3(delta) > len3(best) {
+                best = delta;
+            }
+        }
+        best
+    }
+}
+fn forward_input(travel: [f32; 3], axis: [f32; 3]) -> bool {
+    let forward = dot3(travel, axis);
+    forward >= 0.012 && forward >= 0.72 * len3(travel)
+}
+
 struct ActivePierce {
+    drive: Option<Drive>,
+    pending_damage: bool,
+    claimed: bool,
     side: usize,
     mode: PierceMode,
     profile: PierceProfile,
@@ -1220,6 +1304,7 @@ struct PressureTrack {
     npc_eid: u64,
     contact_world: [f32; 3],
     start_tip_world: [f32; 3],
+    start_controller: [f32; 3],
     normal_world: [f32; 3],
     zone: Option<BodyZone>,
     slot_name: &'static str,
@@ -1235,6 +1320,7 @@ struct PerfRing {
 }
 
 struct PierceManager {
+    history: [InputHistory; 2],
     active: [Option<ActivePierce>; 2],
     pressure: [Option<PressureTrack>; 2],
     reentry_until: [f64; 2],
@@ -1292,6 +1378,7 @@ impl Default for PierceManager {
     fn default() -> Self {
         Self {
             active: [None, None],
+            history: [InputHistory::default(); 2],
             pressure: [None, None],
             reentry_until: [0.0; 2],
             deflect_until: [0.0; 2],
@@ -1390,6 +1477,7 @@ pub fn detach() {
         let lh0 = m.lodged_handheld[0].take();
         let lh1 = m.lodged_handheld[1].take();
         m.pressure = [None, None];
+        m.history = [InputHistory::default(); 2];
         m.prev_base = [None, None];
         m.prev_tip = [None, None];
         m.nearby_npcs.clear();
@@ -1645,7 +1733,7 @@ pub fn on_confirmed_blade_hit(
     let snap = read_hand_world_snapshot();
     if let Some((base, tip, up)) = resolve_live_blade_segment(weapon, arch, &snap, side) {
         let fwd = norm3(sub3(tip, base));
-        let vel = v3_mul(norm3(hit_dir), speed);
+        let motion = track_world(&snap, side);
         let approx_n = [-fwd[0], -fwd[1], -fwd[2]];
         let now = crate::mechanics::melee::real_time();
         let can_enter = with_mgr(|m| {
@@ -1665,7 +1753,13 @@ pub fn on_confirmed_blade_hit(
                 } else {
                     try_armor_deflect(player, side, two_handed, hit_pos, approx_n, gate, speed, now);
                 }
-            } else if speed >= 1.0 && check_entry_angles(fwd, up, approx_n, vel) {
+            } else if speed >= 1.0
+                && (if matches!(arch, BladeArchetype::Katana | BladeArchetype::Knife | BladeArchetype::Mantis) {
+                    with_mgr(|m| forward_input(m.history[side].travel(motion, now), fwd))
+                } else {
+                    check_entry_angles(fwd, up, approx_n, v3_mul(norm3(hit_dir), speed))
+                })
+            {
                 if speed >= gate.min_speed {
                     entered_pierce = begin_pierce(player, weapon, npc, arch, side, zone, hit_pos, base, fwd, up, len3(sub3(tip, base)), &snap, 0.045, now, false, true);
                 } else {
@@ -1823,9 +1917,25 @@ pub fn tick(dt: f32) {
         return;
     }
     let weapon_in_left = crate::mechanics::weapon_in_left_hand();
+    with_mgr(|m| {
+        for side in 0..2 {
+            if !snap.hand_valid[side] || m.history[side].weapon != active_weapon_eid {
+                m.pressure[side] = None;
+                m.prev_base[side] = None;
+                m.prev_tip[side] = None;
+                m.history[side] = InputHistory::default();
+            }
+            if snap.hand_valid[side] {
+                m.history[side].push(track_world(&snap, side), now, active_weapon_eid);
+            }
+        }
+    });
 
     // 1. Update any active impaled rail(s), bone-anchored thrown blades, and drop-lodged handheld blades!
     for side in 0..2 {
+        if snap.hand_valid[side] {
+            settle_contact(&player, side, active_weapon_eid, now);
+        }
         tick_active_side(&player, &snap, side, active_weapon_eid, dt, now);
     }
     tick_lodged_thrown(&player, &snap, now);
@@ -1843,10 +1953,15 @@ pub fn tick(dt: f32) {
             if arch == BladeArchetype::Mantis && crate::mechanics::blade_protocol::mantis_deploy_for_hand(side) < 0.85 {
                 // Reopening after a fold must not sweep through a target
                 // from the old position on the far side of the player.
-                with_mgr(|m| { m.prev_base[side] = None; m.prev_tip[side] = None; });
+                with_mgr(|m| {
+                    m.prev_base[side] = None;
+                    m.prev_tip[side] = None;
+                    m.history[side] = InputHistory::default();
+                    m.pressure[side] = None;
+                });
                 continue;
             }
-            if is_piercing(side) || with_mgr(|m| m.lodged_handheld[side].is_some()) {
+            if !snap.hand_valid[side] || is_piercing(side) || with_mgr(|m| m.lodged_handheld[side].is_some()) {
                 continue;
             }
             let can_enter = with_mgr(|m| now >= m.reentry_until[side]);
@@ -1871,7 +1986,7 @@ pub fn tick(dt: f32) {
     }
     // Free-arm Blade Protocol Hybrid Mantis piercing (e.g. pistol/katana in right hand + open Mantis on left arm).
     for side in 0..2 {
-        if probed[side] || is_piercing(side) || with_mgr(|m| m.lodged_handheld[side].is_some()) {
+        if !snap.hand_valid[side] || probed[side] || is_piercing(side) || with_mgr(|m| m.lodged_handheld[side].is_some()) {
             continue;
         }
         if with_mgr(|m| now < m.reentry_until[side]) {
@@ -2203,6 +2318,10 @@ fn probe_entry_on_side(
         return;
     };
 
+    let controller = track_world(snap, side);
+    let travel = with_mgr(|m| m.history[side].travel(controller, now));
+    let driven =
+        !matches!(arch, BladeArchetype::Katana | BladeArchetype::Knife | BladeArchetype::Mantis) || forward_input(travel, blade_fwd);
     // Evaluate Armor / Cyberware Gate + Two-Handed Katana Leverage!
     let two_handed = is_two_hand_katana(arch);
     let gate = apply_two_hand_gate(classify_npc_armor(&hit.npc, &hit.material_lower), two_handed);
@@ -2224,7 +2343,7 @@ fn probe_entry_on_side(
 
     // Path A: Honest Impact Thrust entry (gated by split-plane alignment + ArmorTier + Two-Hand Boost)!
     // Ordinary slashes are NEVER hijacked into piercing — CP2077 native `melee.rs` owns all slashes!
-    if check_entry_angles(blade_fwd, blade_up, hit.normal, tip_vel) {
+    if driven && check_entry_angles(blade_fwd, blade_up, hit.normal, tip_vel) {
         if axial_spd >= gate.min_speed {
             let depth_mult = if two_handed { 1.35 } else { 1.0 };
             let init_depth = ((0.03 + (axial_spd - gate.min_speed) * 0.015) * depth_mult).clamp(0.03, 0.12);
@@ -2245,12 +2364,18 @@ fn probe_entry_on_side(
     let mut emit_creep = false;
     let press_enter = with_mgr(|m| {
         if let Some(pr) = m.pressure[side].as_mut().filter(|p| p.npc_eid == hit.tid) {
-            let pushed = dot3(sub3(tip, pr.start_tip_world), blade_fwd);
+            let pushed = dot3(sub3(controller, pr.start_controller), blade_fwd);
+            let along = dot3(sub3(tip, pr.start_tip_world), blade_fwd);
+            // The normal can rotate sideways once a point lies inside a capsule.
+            // For a sustained push, also accept a measured, aligned centreline
+            // crossing. The exact skeletal chord is still mandatory at seating.
+            let pressed = check_pressure_entry(blade_fwd, pr.normal_world, pushed)
+                || (along >= 0.015 && pushed >= 0.025 && dot3(blade_fwd, norm3(travel)) >= 0.90);
             if !pr.creep_pulsed && axial_spd >= 0.05 && pushed >= req_press * 0.30 && pushed < req_press {
                 pr.creep_pulsed = true;
                 emit_creep = true;
             }
-            if axial_spd >= 0.08 && pushed >= req_press && check_pressure_entry(blade_fwd, pr.normal_world, pushed) {
+            if driven && pushed >= req_press && pressed {
                 let z = pr.zone.unwrap_or(hit.zone);
                 let pos = pr.contact_world;
                 m.pressure[side] = None;
@@ -2265,6 +2390,7 @@ fn probe_entry_on_side(
                 npc_eid: hit.tid,
                 contact_world: hit.contact_pos,
                 start_tip_world: tip,
+                start_controller: controller,
                 normal_world: hit.normal,
                 zone: Some(hit.zone),
                 slot_name: hit.zone.primary_slot(),
@@ -2301,6 +2427,9 @@ fn begin_pierce(
     from_pressure: bool,
     from_confirmed_hit: bool,
 ) -> bool {
+    if !snap.hand_valid[side] || (!r::b(npc, "IsDead", &[]) && super::sb("GameObject", "IsFriendlyTowardsPlayer", &[A::H(npc)])) {
+        return false;
+    }
     // STRICT HONEST-HITBOX GATE: require an actual intersection with the NPC's real `gameHitRepresentationComponent`
     // skeletal shapes (`exact_cap = true` ALWAYS, ZERO fallback to outer cylinder or raycast!).
     let fwd = norm3(blade_fwd);
@@ -2400,7 +2529,15 @@ fn begin_pierce(
         .map(|(ep, eq)| qrot(qconj(eq), sub3(entry_snap, ep)))
         .unwrap_or([0.0, 0.0, 1.24]);
 
+    let drive = Drive::new(snap, side, npc_root_init, fwd, edge, init_clamped, now);
+    let claimed = from_confirmed_hit || crate::mechanics::melee::recent_blade_contact(player, weapon, tid, side, now);
     let ap = ActivePierce {
+        drive: matches!(arch, BladeArchetype::Katana | BladeArchetype::Knife | BladeArchetype::Mantis).then_some(drive),
+        claimed,
+        pending_damage: !claimed
+            && !is_dead
+            && !weapon.is_null()
+            && matches!(arch, BladeArchetype::Katana | BladeArchetype::Knife | BladeArchetype::Mantis),
         side,
         mode: PierceMode::Stab,
         profile,
@@ -2537,6 +2674,9 @@ fn begin_world_stick(
     play_pierce_cue(side, is_two_hand_katana(arch), HapticCue::ArmorCrunch);
     let ap = ActivePierce {
         side,
+        drive: None,
+        pending_damage: false,
+        claimed: false,
         mode: PierceMode::WorldStick,
         profile,
         armor_gate: ArmorGateParams {
@@ -2620,6 +2760,66 @@ fn begin_world_stick(
     });
 }
 
+// Both the ordinary sweep and the pressure probe may see the very same
+// stroke. Keep the claim local to one hand, weapon and target.
+pub(in crate::mechanics) fn seated_contact(side: usize, weapon: u64, target: u64, started: bool) -> bool {
+    with_mgr(|m| {
+        let Some(ap) = m.active.get_mut(side).and_then(Option::as_mut) else {
+            return false;
+        };
+        if ap.drive.is_none()
+            || weapon == 0
+            || ap.weapon_eid != weapon
+            || ap.npc_eid != target
+            || ap.mode != PierceMode::Stab
+            || ap.dev_locked
+        {
+            return false;
+        }
+        if started {
+            ap.claimed = true;
+        }
+        ap.claimed
+    })
+}
+
+fn settle_contact(player: &Handle, side: usize, eid: u64, now: f64) {
+    let pending = with_mgr(|m| {
+        let ap = m.active[side].as_mut()?;
+        if !ap.pending_damage || now - ap.entered_at < 0.075 {
+            return None;
+        }
+        ap.pending_damage = false;
+        if ap.dev_locked || ap.weapon_eid != eid || eid == 0 || ap.mode != PierceMode::Stab {
+            return None;
+        }
+        // Give the ordinary sweep first refusal. Only a hit that reached
+        // damage calculation counts, not a successfully launched query.
+        ap.claimed = false;
+        Some((
+            ap.weapon.clone(),
+            ap.npc.clone(),
+            ap.npc_eid,
+            ap.prev_entry_world,
+            ap.drive?.axis,
+            ap.entered_at,
+        ))
+    });
+    let Some((weapon, npc, tid, point, axis, entered)) = pending else {
+        return;
+    };
+    let (weapon, npc) = (weapon.lock(), npc.lock());
+    if weapon.is_null() || npc.is_null() {
+        return;
+    }
+    if crate::mechanics::melee::recent_blade_contact(player, &weapon, tid, side, entered) {
+        seated_contact(side, eid, tid, true);
+        return;
+    }
+    let started = crate::mechanics::melee::pressure_strike(player, &weapon, &npc, side, point, axis);
+    cvr_host::vlog!("[pierce] seated contact side={side} tid={tid:#x} started={started}\n");
+}
+
 fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, active_weapon_eid: u64, dt: f32, now: f64) {
     // Take active pierce temporarily so we can safely invoke engine calls without holding MGR lock!
     let Some(mut ap) = with_mgr(|m| m.active[side].take()) else { return };
@@ -2644,6 +2844,16 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
         reconstruct_world_rail_with_rot(&ap, &npc)
     };
     // In 2D live `Slice` mode, the rail origin slides laterally along `edge_dir` by `ap.edge_pos`!
+    // The entry point follows the bone, while the lever follows the hand.
+    // A few degrees of torso rotation otherwise move a sword hilt by
+    // tens of centimetres, even when the controller has stayed still.
+    let is_dead = is_world_stick || r::b(&npc, "IsDead", &[]);
+    let live_drive = ap.drive.filter(|_| !ap.dev_locked && !is_dead);
+    let (rail_dir, edge_dir) = if let Some(d) = live_drive {
+        (d.axis, d.edge)
+    } else {
+        (rail_dir, edge_dir)
+    };
     let entry_world = v3_add(base_entry_world, v3_mul(edge_dir, ap.edge_pos));
     let bone_jump = len3(sub3(base_entry_world, ap.prev_entry_world));
     let bone_speed = bone_jump / dt.max(1e-4);
@@ -2662,7 +2872,7 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
 
     // Seamless Living -> Ragdoll Handoff: the instant an impaled NPC dies, release `npc_grip`,
     // remove stun & knockdown immunity so the corpse collapses naturally while the bone-local rail `T_bone(t)` stays seated!
-    let is_dead = is_world_stick || r::b(&npc, "IsDead", &[]);
+
     if !is_world_stick && ap.was_living && is_dead && !ap.ragdoll_handed_off {
         ap.ragdoll_handed_off = true;
         ap.ragdoll_handoff_at = now;
@@ -2700,7 +2910,13 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
     let hand_blade_fwd = norm3(qrot(hand_rot, ap.blade_fwd_in_hand));
     let desired_tip = v3_add(desired_base, v3_mul(hand_blade_fwd, ap.actual_blade_len));
 
-    let rel_tip = sub3(desired_tip, entry_world);
+    let (rel_tip, hand_vel, deliberate_slice) = if let Some(d) = live_drive {
+        let (movement, v) = ap.drive.as_mut().unwrap().sample(track_world(snap, side), now);
+        let relative = v3_add(movement, v3_mul(d.axis, d.depth));
+        (sub3(relative, v3_mul(d.edge, ap.edge_pos)), v, d.slicing(movement, v))
+    } else {
+        (sub3(desired_tip, entry_world), hand_vel, true)
+    };
     let target_depth = dot3(rel_tip, rail_dir);
     let lateral_vec = sub3(rel_tip, v3_mul(rail_dir, target_depth));
     let edge_offset = dot3(lateral_vec, edge_dir);
@@ -2744,7 +2960,11 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
         let pre_hilt_dist = ap.actual_blade_len - (ap.depth - pre_mid);
         let pre_hilt = v3_add(pre_fulcrum, v3_mul(pre_dir, -pre_hilt_dist));
         let pre_wrist = sub3(pre_hilt, qrot(hand_rot, ap.blade_base_in_hand));
-        let raw_wrist_stretch = len3(sub3(hand_world, pre_wrist));
+        let raw_wrist_stretch = if let Some(d) = live_drive {
+            len3(sub3(hand_world, d.guide(ap.prev_npc_root_world, ap.depth)))
+        } else {
+            len3(sub3(hand_world, pre_wrist))
+        };
         // Give dual-blade impales extra stretch leverage while lifting/spreading toward `DUAL_SCISSOR_RIP`!
         let wrist_desync_stretch = if other_same_npc_now && ap.dual_impale_triggered {
             raw_wrist_stretch * 0.70
@@ -2798,7 +3018,13 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
         // 2. Live Stab -> 2D Slice Channel Promotion & Progressive Partial Severing (`CuttingPartiallySever`)!
         // When BOTH blades impale the same enemy (`other_same_npc_now`), hold Stab rails locked for clean
         // Dual-Mantis Vertical Torso Lift & `DUAL_SCISSOR_RIP` instead of sliding off into 1-hand Slice!
-        if !is_world_stick && !other_same_npc_now && ap.mode == PierceMode::Stab && (now - ap.entered_at) >= 0.16 && ap.depth >= 0.04 {
+        if deliberate_slice
+            && !is_world_stick
+            && !other_same_npc_now
+            && ap.mode == PierceMode::Stab
+            && (now - ap.entered_at) >= 0.16
+            && ap.depth >= 0.04
+        {
             let promote_dist = (ap.profile.slice_rip_dist * 0.62).max(0.08);
             let promote_spd = (ap.profile.slice_rip_speed * 0.80).max(1.15);
             if (edge_offset.abs() >= promote_dist && edge_speed.abs() >= 0.45)
@@ -2817,8 +3043,16 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
         }
 
         if ap.mode == PierceMode::Slice && !is_world_stick {
-            let target_edge = dot3(sub3(desired_tip, base_entry_world), edge_dir);
-            let slice_drag = if two_handed_now { ap.armor_gate.drag_mult * 0.72 } else { ap.armor_gate.drag_mult };
+            let target_edge = if live_drive.is_some() {
+                edge_offset + ap.edge_pos
+            } else {
+                dot3(sub3(desired_tip, base_entry_world), edge_dir)
+            };
+            let slice_drag = if two_handed_now {
+                ap.armor_gate.drag_mult * 0.72
+            } else {
+                ap.armor_gate.drag_mult
+            };
             let (next_edge, next_e_anchor, d_edge, d_sever) = solve_slice_edge_step(
                 ap.edge_pos,
                 ap.edge_yield_anchor,
@@ -2892,7 +3126,7 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
             }
         }
 
-        // 3. Solve tactile 1D rail step (4 mm deadzone + 2:1 asymmetric damper * ArmorTier drag * 2H leverage * C4 pull-assist)!
+        // 3. Solve tactile 1D rail step (4 mm entry / 7 mm withdrawal + asymmetric damper * ArmorTier drag * 2H leverage * C4 pull-assist)!
         let base_rail_drag = if two_handed_now && target_depth > ap.depth {
             ap.armor_gate.drag_mult * 0.68
         } else {
@@ -2964,13 +3198,19 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
     let mut twist_resist_rad = 0.0f32;
     if !is_world_stick && ap.depth >= 0.03 {
         let hand_edge_w = norm3(qrot(hand_rot, ap.blade_up_in_hand));
-        let ref_edge_w = norm3(qrot(bone_rot, ap.last_twist_edge_bone));
+        let ref_edge_w = live_drive.map_or_else(|| norm3(qrot(bone_rot, ap.last_twist_edge_bone)), |d| d.twist_reference);
         let (twist_rad, proj_hand_w) = eval_twist_roll(hand_edge_w, ref_edge_w, rail_dir);
         let (drill_triggered, resist) = eval_twist_drill_step(twist_rad, ap.depth, now, ap.last_twist_at);
         twist_resist_rad = resist;
         if drill_triggered && !ap.dev_locked {
             ap.last_twist_at = now;
-            ap.last_twist_edge_bone = norm3(qrot(qconj(bone_rot), proj_hand_w));
+            if live_drive.is_some() {
+                if let Some(d) = ap.drive.as_mut() {
+                    d.twist_reference = proj_hand_w;
+                }
+            } else {
+                ap.last_twist_edge_bone = norm3(qrot(qconj(bone_rot), proj_hand_w));
+            }
             let weapon = ap.weapon.lock();
             vfx::emit_twist_wound_vfx(player, &npc, &weapon, side, ap.zone, entry_world, rail_dir);
             play_pierce_cue(side, two_handed_now, HapticCue::TwistGrind);
@@ -3258,13 +3498,17 @@ fn tick_active_side(player: &Handle, snap: &HandWorldSnapshot, side: usize, acti
     );
     // Walk-Away Arm-Reach Safeguard:
     // if player steps past arm's length while impaled, either auto-lodge (Drop mode) or cleanly rip out!
-    let shoulder_to_hilt = len3(sub3(raw_wrist_target, shoulder));
+    // The reach guard measures separation at the entity root, independent
+    // of the flinch. The actual rendered wrist is still clamped below.
+    let guard_wrist = live_drive.map_or(raw_wrist_target, |d| d.guide(ap.prev_npc_root_world, ap.depth));
+    let shoulder_to_hilt = len3(sub3(guard_wrist, shoulder));
     let arm_reach_limit = if other_same_npc_now && ap.dual_impale_triggered {
         DEFAULT_ARM_LEN + 0.24
     } else {
         DEFAULT_ARM_LEN + 0.15
     };
-    if !ap.dev_locked && (now - ap.entered_at) >= 0.20 && shoulder_to_hilt > arm_reach_limit {
+    let separating = live_drive.is_none_or(|d| len3(sub3(hand_world, d.guide(ap.prev_npc_root_world, ap.depth))) > 0.18);
+    if !ap.dev_locked && (now - ap.entered_at) >= 0.20 && separating && shoulder_to_hilt > arm_reach_limit {
         if drop_lodge_enabled()
             && !is_world_stick
             && !ap.profile.is_cyberware
@@ -3368,6 +3612,10 @@ fn finish_pierce(
     let cooldown = reentry_cooldown_for_reason(reason);
     with_mgr(|m| {
         m.reentry_until[ap.side] = now + cooldown;
+        m.history[ap.side] = InputHistory::default();
+        m.prev_tip[ap.side] = None;
+        m.prev_base[ap.side] = None;
+        m.pressure[ap.side] = None;
         m.last_event = format!(
             "exit reason={reason} zone={:?} max_depth={:.3}m deep={} skewer={} dead={dead_now}",
             ap.zone, ap.max_depth, ap.deep_fired, ap.skewer_fired
@@ -3735,6 +3983,10 @@ fn regrip_lodged_handheld(player: &Handle, lh: LodgedHandheld, snap: &HandWorldS
     }
     if snap.hand_valid[side] {
         ap.prev_hand_world = snap.hand_world_pos[side];
+        if !is_world && ap.drive.is_some() {
+            let (_, dir, edge) = reconstruct_world_rail(&ap, &npc_live);
+            ap.drive = Some(Drive::new(snap, side, ap.prev_npc_root_world, dir, edge, ap.depth, now));
+        }
     }
     let arch = ap.profile.archetype;
     let zone = ap.zone;
@@ -4767,6 +5019,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tracked_stroke_uses_time_not_render_frame_count() {
+        let axis = [0., 1., 0.];
+        for hz in [30., 45., 60., 72., 90., 120., 144., 240.] {
+            let mut h = InputHistory::default();
+            for i in 0..=(hz * 0.1) as usize {
+                let t = i as f64 / hz;
+                h.push([0., t as f32 * 0.4, 0.], 1. + t, 5);
+            }
+            let p = [0., 0.04, 0.];
+            assert!(forward_input(h.travel(p, 1.1), axis));
+            assert!(!forward_input(h.travel(p, 1.3), axis));
+            h.push(p, 1.11, 6);
+            assert!(!forward_input(h.travel(p, 1.11), axis));
+        }
+    }
+
+    #[test]
+    fn side_swipe_retraction_and_tracking_jump_never_authorize_stab() {
+        let mut h = InputHistory::default();
+        h.push([0.; 3], 4., 42);
+        for pos in [[0.22, 0.05, 0.], [0., -0.18, 0.], [0., 0.001, 0.], [0., 1.1, 0.]] {
+            assert!(!forward_input(h.travel(pos, 4.03), [0., 1., 0.]));
+        }
+    }
+
+    #[test]
+    fn driving_hand_ignores_flinch_but_allows_withdrawal_and_deliberate_cut() {
+        let mut snap = HandWorldSnapshot::default();
+        snap.tracking_yaw = -std::f32::consts::FRAC_PI_2;
+        snap.hand_track_pos[0] = [0.1, 1.2, -0.35];
+        let mut d = Drive::new(&snap, 0, [0.; 3], [1., 0., 0.], [0., 0., 1.], 0.04, 1.);
+        snap.hand_track_pos[0][2] -= 0.13;
+        let (m, v) = d.sample(track_world(&snap, 0), 1.05);
+        assert!((d.depth + dot3(m, d.axis) - 0.17).abs() < 0.001 && !d.slicing(m, v));
+        snap.hand_world_pos[0] = [0.7, 0., 0.3];
+        let (m, v) = d.sample(track_world(&snap, 0), 1.4);
+        assert!(len3(v) < 1e-5 && !d.slicing(m, v));
+        assert!((d.guide([0.3, 0., 0.], 0.17)[0] - 0.43).abs() < 0.001);
+        snap.hand_track_pos[0][1] += 0.17;
+        let (m, v) = d.sample(track_world(&snap, 0), 1.44);
+        assert!(d.slicing(m, v));
+        snap.hand_track_pos[0] = [0.1, 1.2, -0.20];
+        let (m, _) = d.sample(track_world(&snap, 0), 1.55);
+        assert!(d.depth + dot3(m, d.axis) < 0.);
+    }
+
+    #[test]
     fn bs_split_plane_angles_accept_clean_thrust_and_reject_glancing_slap() {
         let fwd = [0.0, 1.0, 0.0];
         let up = [0.0, 0.0, 1.0];
@@ -4788,7 +5087,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_deadzone_holds_still_and_asymmetric_2_to_1_withdraws_twice_as_fast() {
+    fn rail_resists_small_pulls_and_releases_on_deliberate_withdrawal() {
         let prof = PierceProfile::for_archetype(BladeArchetype::Katana);
         // Inside 4 mm deadzone -> zero drift!
         let (d0, a0, dd0) = solve_rail_step(0.15, 0.15, 0.153, &prof, 1.0, 0.016);
@@ -4796,11 +5095,18 @@ mod tests {
         assert_eq!(d0, 0.15);
         assert_eq!(a0, 0.15);
 
-        // Push-in vs pull-out for equal 10 cm offset: pull-out moves noticeably faster (0.5x damper)!
+        assert_eq!(solve_rail_step(0.15,0.15,0.144,&prof,1.0,0.016).2,0.0);
+        for hz in [30, 60, 90, 144, 240] {
+            let mut depth = 0.15;
+            for _ in 0..hz/2 {
+                depth = solve_rail_step(depth,depth,-0.05,&prof,1.,1./hz as f32).0;
+            }
+            assert!(depth < 0.);
+        }
         let (_, _, dd_in) = solve_rail_step(0.20, 0.20, 0.30, &prof, 1.0, 0.016);
         let (_, _, dd_out) = solve_rail_step(0.20, 0.20, 0.10, &prof, 1.0, 0.016);
         assert!(dd_in > 0.0 && dd_out < 0.0);
-        assert!(dd_out.abs() > dd_in.abs() * 1.7, "withdrawal ({}) should be ~2x easier than push-in ({})", dd_out.abs(), dd_in.abs());
+        assert!((1.38..1.66).contains(&(dd_out.abs()/dd_in)));
     }
 
     #[test]

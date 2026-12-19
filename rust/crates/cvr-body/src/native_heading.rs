@@ -52,6 +52,14 @@ impl NativeBodyHeading {
             self.view = wrap(view);
         }
     }
+    /// Resume the same calibrated physical turn pivot after the game gave
+    /// the character a temporary facing direction for a scripted landing.
+    pub fn resume_tracking(&mut self, view:f32, centre:f32) {
+        if self.valid && view.is_finite() && centre.is_finite() {
+            self.view=wrap(view);
+            self.centre_yaw=wrap(centre);
+        }
+    }
     pub fn commit(&mut self, body_yaw: f32, native_turn: f32) {
         if !self.valid || !body_yaw.is_finite() || !native_turn.is_finite() {
             return;
@@ -264,4 +272,18 @@ mod tests {
         m.step(true, false, 21.3);
         assert!(!m.release_due(30.0));
     }
+}
+
+#[test]
+fn landing_restores_tracking_without_reorienting_the_actor() {
+    let mut h=NativeBodyHeading::default();
+    h.observe(1,3,-1.54);
+    h.commit(-1.21,0.33);
+    let (view,pivot)=(h.view(),h.centre_yaw());
+    h.reset();
+    h.observe(1,3,1.60);
+    h.resume_tracking(view,pivot);
+    assert_eq!(h.view(),view);
+    assert_eq!(h.centre_yaw(),pivot);
+    assert!((h.body()-1.60).abs()<0.001);
 }

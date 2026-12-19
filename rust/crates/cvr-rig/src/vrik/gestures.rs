@@ -413,6 +413,9 @@ pub unsafe extern "C" fn cvr_gestures_apply(buffer: *mut u8) {
         // R3 belongs only to the right hand. L3 remains the game's ability.
         let thumb = side == 1 && ((controls >> 32) & 1) != 0;
         let wire = kind == 3;
+        let skim = if kind == 2 && !ringed && super::cyberware::planted(s) {
+            super::body::wall::palm_open()
+        } else { 0.0 };
         let st = &mut STATE[s];
         if st.epoch != epoch {
             // Close the pointing finger around a planted wrist. This is visual
@@ -431,6 +434,15 @@ pub unsafe extern "C" fn cvr_gestures_apply(buffer: *mut u8) {
             }
             for digit in 0..5 {
                 GESTURE_WANTED[s][digit].store(wanted.closed[digit]);
+            }
+            if skim > 0.0 {
+                // The grip is keeping the blade engaged. Relax the palm for
+                // the passing skim only. Tracked gloves take precedence.
+                let w=skim;
+                for (digit, curl) in [0.14,0.04,0.03,0.06,0.11].into_iter().enumerate() {
+                    wanted.closed[digit] += w * (curl-wanted.closed[digit]);
+                    wanted.straight[digit] += w * (1.-wanted.straight[digit]);
+                }
             }
             let contact_at = CONTACT_STAMP[s].load(Ordering::Relaxed);
             let mut may_close = [1.0f32; 5];
@@ -481,6 +493,9 @@ pub unsafe extern "C" fn cvr_gestures_apply(buffer: *mut u8) {
         let mut posed = [0i32; 5];
         let (pose, calibration) = (STATE[s].pose, STATE[s].calibration);
         pose_digits(buffer, side, &pose, Some(&calibration), &mut posed, false, now);
+        if skim > 0.0 {
+            spread_digits(buffer, side, &[0.90, 0.86, 0.76, 0.82], skim);
+        }
         if eased {
             for k in 0..g_VRSmokeFingerCount.clamp(0, 32) as usize {
                 if (0..MAXB).contains(&g_VRSmokeFingerIdx[k]) && kept[k] != [0.0; 4] {

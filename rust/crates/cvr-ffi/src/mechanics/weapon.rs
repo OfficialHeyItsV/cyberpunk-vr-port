@@ -16,8 +16,8 @@
 //! - handedness: a change of the setting puts the weapon away and draws it again into the other hand; a loaded save's
 //!   weapon is restored into the hand the controls use (watched for 120 s after the attach: VRWeaponAttached);
 //! - the draw sound (VREquipSound) on a new weapon entity, the camera zoom (SetVRZoomLevel);
-//! - the blade guard: IsBlocking / IsDeflecting stat modifiers on the player while a melee blade is held outside the
-//!   forward thrust cone (a parry window of 0.25 s on entry); taken off otherwise and at the shutdown;
+//! - guard stats use physical Mantis poses, native sword LT, and the
+//!   forward cone for other melee weapons. Parry lasts 0.25 s on entry.
 //! - GRD-02 (r112): a block or parry stat on the player that nobody holds (the game's parry window cut short, a guard
 //!   modifier left behind) taken off (block_sweep), and the shots at V told (shots_at_v.rs).
 use crate::script_call::{call_handle, call_native, invoke, invoke_handle, method, static_function, Value};
@@ -167,6 +167,7 @@ struct State {
     melee_was: bool,
     melee_tdbid: u64,
     melee_slot_exempt: bool,
+    blade_kind: i32,
     kind_for: Option<u64>,
     kind: i32,
     handed_was: Option<bool>,
@@ -1482,17 +1483,23 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
         } else {
             false
         };
-        let exempt = v && (is_type("Wea_Fists") || is_type("Wea_Knife") || is_type("Wea_ShortBlade") || is_throwable);
+        let knife = is_type("Wea_Knife") || is_type("Wea_ShortBlade");
+        let v = v || knife;
+        let exempt = v && (is_type("Wea_Fists") || knife || is_throwable);
         s.melee_for = cur;
         s.melee_was = v;
         s.melee_tdbid = id[0];
         s.melee_slot_exempt = exempt;
+        // A thrown weapon can appear before GetWeaponRecord returns a
+        // value. The item ID is already available when the slot is bound.
+        let sword = v && ck == 0 && !exempt && ["Wea_Katana", "Wea_Sword",
+            "Wea_LongBlade", "Wea_Machete", "Wea_Chainsword"].iter().any(|ty| is_type(ty));
+        s.blade_kind = if knife { 1 } else if sword { 2 } else { 0 };
         v
     };
-    // Lock `WeaponRight`/`WeaponLeft` local transform for non-cyberware held melee weapons (excluding bare fists,
-    // knives, and throwables) across all non-bullet-deflect melee states (`MeleeBlock`, `MeleeDeflect`, `MeleeHold`,
-    // `MeleeChargedHold`, `MeleeSafe`, `MeleePublicSafe`, `MeleeParried`, locomotion, etc.).
-    if is_melee && ck == 0 && !s.melee_slot_exempt {
+    // Cache an idle local transform for swords, heavy melee and knife spins.
+    let knife = s.blade_kind == 1;
+    if is_melee && ck == 0 && (knife || !s.melee_slot_exempt) {
         let side = if unsafe { cvr_rig::vrik::weapon_arm::cvr_anim_weapon_in_left_hand() } { 0 } else { 1 };
         let key = if s.melee_tdbid != 0 { s.melee_tdbid } else { cur.unwrap_or(0) };
         let can_capture = if cvr_rig::vrik::melee_slot_lock::has_cached(key, side) {
@@ -1501,9 +1508,20 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
             static IDLE_STATE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
             let idle = *IDLE_STATE.get_or_init(|| crate::script_call::enum_value("gamePSMMeleeWeapon", "Idle").unwrap_or(2));
             let mw = super::blade::psm_int(p, "MeleeWeapon").map(|v| v as i64).unwrap_or(-1);
-            mw == idle && shared(154) < 0.25 && shared(160) < 0.25
+            (mw == idle || (knife && matches!(mw, 0 | 3 | 4 | -1))) && shared(154) < 0.25 && shared(160) < 0.25
         };
-        cvr_rig::vrik::melee_slot_lock::set_active_melee(true, key, side, can_capture);
+        if knife {
+            let other = 1 - side;
+            let busy = super::consume::occupied_hand(other, false) || super::vr_healing::holding_hand(other)
+                || super::hand_collision::holding(other);
+            let throw = if busy || shared(31) > 0.5 { 0. } else {
+                shared([154,160][other])
+            };
+            let trigger = if shared(31) > 0.5 { 0. } else { shared([154,160][side]) };
+            cvr_rig::vrik::melee_slot_lock::set_knife(key, side, can_capture && throw < 0.25, trigger, throw);
+        } else {
+            cvr_rig::vrik::melee_slot_lock::set_active_melee(true, key, side, can_capture);
+        }
     } else {
         cvr_rig::vrik::melee_slot_lock::set_active_melee(false, 0, 1, false);
     }
@@ -1528,6 +1546,14 @@ fn weapon_frame(s: &mut State, p: &Handle, dt: f64) {
         if pfl > 0.001 && bfl > 0.001 {
             guard_on = (bx * pfx + by * pfy) / (pfl * bfl) < GUARD_THRUST_DOT;
         }
+    }
+    // Mantis geometry and sword LT belong to separate owners. Knife grip
+    // changes and idle weapon-forward axes must never grant a passive block.
+    if ck == 2 {
+        guard_on = super::blade_protocol::mantis_guard();
+    } else if s.blade_kind != 0 {
+        // The sword's original LT Block/Deflect states supply their own stats.
+        guard_on = false;
     }
     if guard_on && !s.guard_was_on {
         s.guard_parry_until = s.guard_clock + GUARD_PARRY_WINDOW;

@@ -1151,6 +1151,9 @@ impl Contact {
     // Require withdrawal first (including after a neck draw or lost pose).
     // A sideways brush consumes this approach, as does a refused charge.
     fn step(&mut self, sample: Option<(f64, f64)>) -> bool {
+        self.approach(sample, false)
+    }
+    fn approach(&mut self, sample: Option<(f64, f64)>, injector: bool) -> bool {
         let Some((gap, facing)) = sample.filter(|(g,f)| g.is_finite() && f.is_finite()) else {
             *self = Self::default();
             return false;
@@ -1159,10 +1162,15 @@ impl Contact {
         if gap > 0.050 {
             self.clear = true;
         }
-        if gap > 0.009 || !std::mem::take(&mut self.clear) {
-            return false;
-        }
-        gap >= -0.055 && facing >= 0.52 && before.is_some_and(|g| g > gap && g - gap < 0.16)
+        // The short auto-injector has a broad spring-loaded contact face.
+        // The kit syringe remains a fine needle with its own precise gate.
+        let (limit, overshoot, alignment, jump) = if injector {
+            (0.016, 0.080, 0.40, 0.20)
+        } else {
+            (0.009, 0.055, 0.52, 0.16)
+        };
+        if gap > limit || !std::mem::take(&mut self.clear) { return false; }
+        gap >= -overshoot && facing >= alignment && before.is_some_and(|g| g > gap && g - gap < jump)
     }
 }
 // Map the tip once into V's model space. Use the post-IK bones for both
@@ -1310,6 +1318,7 @@ fn heal_frame(s: &mut State, pl: &Handle, side: usize, trig: f64, wp: V3, wq: Q,
         h.ready = false;
         return;
     }
+    if s.input.medical_up[side].is_some() { return; }
     let injector = std::ptr::eq(h.model, &INJECTOR);
     let activate = if injector {
         if s.clock - h.since < 0.20 { return; }
@@ -2200,6 +2209,7 @@ include!("consume_pours.rs");
 #[derive(Default)]
 struct Interaction {
     medical_down: [bool; 2],
+    medical_up: [Option<std::time::Instant>; 2],
     armed_drop: [Option<u64>;2],
     backpack: [Option<u64>;2],
     tab_down: [bool;2],
@@ -2248,6 +2258,40 @@ fn backpack_frame(s:&mut State, side:usize, pose:Option<(V3,V3)>, released:bool)
     false
 }
 
+// Ignore an isolated zero in the gameplay grip channel. A real release
+// still drops the neck item even in slow motion. Never turn a missing
+// trigger sample into a fresh injection while the grip is uncertain.
+fn medical_release(up: &mut Option<std::time::Instant>, down: bool, blocked: bool,
+                   pinned: bool, now: std::time::Instant) -> bool {
+    if down || blocked {
+        *up = None;
+        return !down;
+    }
+    // A seated injector can bridge a few missing input frames while
+    // remaining fixed to the injection site. Loose props release sooner.
+    let grace_ms = if pinned { 72 } else { 38 };
+    now.saturating_duration_since(*up.get_or_insert(now)).as_millis() >= grace_ms
+}
+
+#[test]
+fn medical_grip_survives_short_zero_but_releases_even_when_paused() {
+    use std::time::{Instant, Duration};
+    let t = Instant::now();
+    let mut up = None;
+    for (ms, down, blocked, drop) in [
+        (0,false,false,false), (21,false,false,false), (33,true,false,false),
+        (85,false,false,false), (116,false,false,false), (124,false,false,true),
+        (150,true,false,false), (160,false,true,true)
+    ] {
+        assert_eq!(medical_release(&mut up, down, blocked, false, t+Duration::from_millis(ms)),drop);
+        if down || blocked { assert!(up.is_none()); }
+    }
+    for (ms, down, drop) in [(0,false,false),(63,false,false),(64,true,false),
+                              (120,false,false),(180,false,false),(193,false,true)] {
+        assert_eq!(medical_release(&mut up, down, false, true, t+Duration::from_millis(ms)),drop);
+    }
+}
+
 fn grip_frame(s: &mut State, down: [bool; 2], block: bool) -> [GripAction; 2] {
     let previous = std::mem::replace(&mut s.grip, down);
     [0, 1].map(|side| {
@@ -2257,8 +2301,12 @@ fn grip_frame(s: &mut State, down: [bool; 2], block: bool) -> [GripAction; 2] {
         // portions and other props still require a separate release gesture.
         if s.held[side].as_ref().is_some_and(|h|h.kind==HEAL) {
             *armed=None;
-            return if down[side] {GripAction::Idle} else {GripAction::Drop};
+            let pinned = s.held[side].as_ref().is_some_and(|h| h.contact.pin.is_some());
+            let release = medical_release(&mut s.input.medical_up[side], down[side],
+                                          block, pinned, std::time::Instant::now());
+            return if release {GripAction::Drop} else {GripAction::Idle};
         }
+        s.input.medical_up[side] = None;
         if block || *armed != id { *armed = None; }
         if block || previous[side] == down[side] { return GripAction::Idle; }
         if down[side] {
@@ -2782,6 +2830,18 @@ fn neck() -> Option<V3> {
     let level = sp::norm([f[0], f[1], 0.0]);
     Some(add(add(sub(eye, mul(f, NECK_BACK)), mul(level, NECK_AHEAD)), [0.0, 0.0, -NECK_DOWN]))
 }
+/// Share the injector's single owner, occupied-hand gates and release path.
+pub(super) fn shoulder_injector(pl: &Handle, id: [u64;2]) -> bool {
+    with(pl, |s| {
+        if blocked() || !there(s) || s.held.iter().flatten().any(|h| h.kind == HEAL)
+            || !available(s,pl,0,true) || !begin(s,pl,0,id,HEAL,&INJECTOR) {
+            return false;
+        }
+        pulse(0,0.96,74);
+        say(s,"left shoulder draw, injector ready to seat");
+        true
+    })
+}
 /// CON-06: a fresh press of a grip with that hand empty at the front of the neck, not within reach of a holstered
 /// weapon (the chest's throwing knife) and not a grip the holsters took this frame: V's healing item into that hand.
 fn neck_frame(s: &mut State, pl: &Handle, grips: [GripAction; 2], used:[bool;2]) {
@@ -2796,12 +2856,19 @@ fn neck_frame(s: &mut State, pl: &Handle, grips: [GripAction; 2], used:[bool;2])
             continue;
         };
         let d=neck().map_or(f64::INFINITY,|p|super::belt::dist(p,hand));
-        if d>NECK+0.025 || super::holster::near_other_holster(side,None) {
+        // With blades extended the wrist can't comfortably come as close
+        // to the neck. Use the tracked controller, never the stopped blade
+        // tip. Keep the normal hand ownership, holster and climb gates.
+        let radius = if d <= NECK + 0.080 && WEAPON_SLOT.iter().any(|slot| {
+            super::belt::item_id(&super::belt::in_slot(pl,slot))
+                .is_some_and(|id| is_type(&id,"Cyb_MantisBlades"))
+        }) { NECK + 0.055 } else { NECK };
+        if d>radius+0.025 || super::holster::near_other_holster(side,None) {
             s.input.pickup[side]=Cue::default();
             continue;
         }
-        s.input.pickup[side].near(0,side,d,NECK,NECK+0.025);
-        if !fresh || d>NECK || super::holster::grip_consumed(side){continue}
+        s.input.pickup[side].near(0,side,d,radius,radius+0.025);
+        if !fresh || d>radius || super::holster::grip_consumed(side){continue}
         let Some(id) = script_item("VRConHealItem", pl) else {
             pulse(side, 0.25, 40);
             say(s, "a grip at the neck: V has no inhaler or injector as the healing item");
@@ -2869,7 +2936,7 @@ fn there(s: &mut State) -> bool {
     s.there
 }
 fn clear(s: &mut State) {
-    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None);}
+    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None,false);}
     output_feedback(0.,true);
     for x in s.loose.drain(..) {super::smoke_toss::reclaim(x.part.id);}
     for d in s.dropped.drain(..) {
@@ -2961,7 +3028,9 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
                 held_frame(s, pl, side, trig[side], grips[side] == GripAction::Drop, dt, block);
             }
             let pin=s.held[side].as_ref().and_then(|h|h.contact.pin).map(|c|c.pose);
-            cvr_rig::vrik::arm::injector_pin(side,pin);
+            let drawing = s.held[side].as_ref().is_some_and(|h|
+                h.kind == HEAL && std::ptr::eq(h.model, &INJECTOR));
+            cvr_rig::vrik::arm::injector_pin(side,pin,drawing && !block);
             used[side]|=owned[side] || s.input.nearby[side];
             if block || (!occupied(s,side) && s.held[side].is_none()){s.input.mouth[side]=Cue::default();}
         }
@@ -2978,7 +3047,7 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
 }
 /// No player (a save loading, the main menu): what was held goes with the world it was in.
 pub(super) fn lost() {
-    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None);}
+    for side in 0..2 {cvr_rig::vrik::arm::injector_pin(side,None,false);}
     let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(s) = g.as_mut() {
         if s.second.is_some() || !s.loose.is_empty() || !s.dropped.is_empty() || s.held.iter().any(Option::is_some) || s.grasp.iter().any(Option::is_some) {

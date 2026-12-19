@@ -968,19 +968,23 @@ fn sampled_cut(old: &OSample, end: &OSample, span: f64, moved: f64) -> bool {
     if trace() {
         log!("[melee-trace] intermediate grip check: {} to {}, from {start:?} along {delta:?}, XR {trail:?}\n", old.stamp, end.stamp);
     }
+    recorded_midpoint(start, delta, old.stamp, end.stamp, span, moved, trail)
+}
+
+fn recorded_midpoint(start: V3, delta: V3, old_stamp: f32, end_stamp: f32, span: f64, moved: f64, trail: [(f32, [f32; 3]); 6]) -> bool {
     // When game and display ticks straddle the same controller update,
     // measure from the last matching XR start just before the game sample.
     // An isolated endpoint cannot supply the required intermediate grip.
-    let mut start_stamp = old.stamp;
+    let mut start_stamp = old_stamp;
     if span < 0.014 || moved > 39.0 * (span + 0.004) {
         let Some((initial, _)) = trail.iter().find(|(stamp, pos)| {
-            *stamp >= 0.0 && age(old.stamp, *stamp) <= 0.014
-                && age(end.stamp, *stamp) >= 0.014 && moved <= 39.0 * (age(end.stamp, *stamp) + 0.004)
+            *stamp >= 0.0 && age(old_stamp, *stamp) <= 0.014
+                && age(end_stamp, *stamp) >= 0.014 && moved <= 39.0 * (age(end_stamp, *stamp) + 0.004)
                 && len(sub(pos.map(f64::from), start)) <= 0.015
         }) else { return false };
         start_stamp = *initial;
     }
-    let span = age(end.stamp, start_stamp);
+    let span = age(end_stamp, start_stamp);
     let mut found = false;
     for (stamp, pos) in trail {
         if stamp < 0.0 { break; }
@@ -1014,13 +1018,14 @@ fn follows_cut(old: &OSample, first: &OSample, end: &OSample, span: f64) -> bool
     let total = len(lead) + len(tail);
     let along = v3(tracked_world_motion(end, old));
     let solved = solved_motion(end, old);
-    // 88 cm in two 90 Hz poses measures 22 ms (sometimes 20) after
-    // publication jitter and millisecond truncation. Use the same small
-    // timing allowance as an independently confirmed XR midpoint.
+    // The game can publish two 90 Hz grip intervals only 18 ms apart.
+    // Apply the same independent XR history check used for a skipped frame
+    // if the game clock alone is too short. Keep all tracking, alignment,
+    // solved-blade and total-travel checks, including the 39 m/s limit.
     (0.012..=0.55).contains(&len(tail)) && len(tail) <= super::blade::swipe::tracked_limit(dt)
-        && total <= 1.0 && total <= (span + 0.004) * 39.0
-        && dot(lead, tail) >= 0.80 * len(lead) * len(tail)
+        && total <= 1.0 && dot(lead, tail) >= 0.80 * len(lead) * len(tail)
         && dot(along, solved) >= 0.5 * total * len(solved) && len(solved) >= 0.12
+        && (total <= (span + 0.004) * 39.0 || sampled_cut(old, end, span, len(sub(v3(end.control), v3(old.control)))))
 }
 /// ordinary_melee.lua's M.update: the solved item's swept points, the tracking confirming the player's motion;
 /// the XR grip's sample for the blade's pose (before any virtual resistance).
@@ -1826,5 +1831,36 @@ pub(in crate::mechanics) fn tick(dt: f32) {
             log!("[CyberpunkVRPort_Weapon] cyberware combat: {e} (from Rust)\n");
             s.errors.push(e);
         }
+    }
+}
+
+#[cfg(test)]
+mod fast_cut_tests {
+    use super::*;
+
+    // Relative timestamps and lateral grip coordinates from the 90 Hz
+    // Sandevistan replay. Each slot is a real packet, newest first.
+    fn corroborated(samples: &[(f32, [f32; 3])]) -> bool {
+        let mut trail = [(-1.0, [0.0; 3]); 6];
+        trail[..samples.len()].copy_from_slice(samples);
+        recorded_midpoint([0.44, 0., 0.], [-0.88, 0., 0.], 57., 75., 0.018, 0.88, trail)
+    }
+
+    #[test]
+    fn early_publication_needs_a_recent_start_and_real_midpoint() {
+        let start = (48., [0.44, 0., 0.]);
+        let middle = (70., [-0.05, 0., 0.]);
+        let parked = (59., [0.44, 0., 0.]);
+        assert!(corroborated(&[middle, parked, start]));
+        assert!(!corroborated(&[parked, start]));
+        assert!(!corroborated(&[middle, parked]));
+        assert!(!corroborated(&[middle, (35., start.1)]));
+    }
+
+    #[test]
+    fn off_axis_or_reversing_samples_cannot_validate_a_jump() {
+        let start = (48., [0.44, 0., 0.]);
+        assert!(!corroborated(&[(70., [-0.05, 0.3, 0.]), start]));
+        assert!(!corroborated(&[(70., [-0.05, 0., 0.]), (61., [0.75, 0., 0.]), start]));
     }
 }

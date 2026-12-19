@@ -1,10 +1,10 @@
 # Cyberpunk VR for game 2.50
 
-**[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[r166 traversal, combat and rendering](RELEASE-166.md)** · **[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
-**[Download the r160 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r160/CyberpunkVR-2.50-r160-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-159.md)
+**[Download the r166 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/CyberpunkVR-2.50-r166-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-160.md)
 
-**[r160](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r166](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -19,13 +19,13 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r160"
+py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r166"
 ```
 
-4. Install **CyberpunkVR-2.50-r160-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-2.50-r166-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the r160 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the Flash lock archive and companion WAV, the r166 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
@@ -65,13 +65,17 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Bite or sip | Bring the exposed end to the mouth and pull it away between portions. The first accepted bite or sip spends one inventory unit and applies the normal game effects. Later portions only change that physical object. |
 | Set down or resume | Squeeze and release grip on a carried item, or use another trigger cycle for a detached lid or portion. Press grip near the resting object to recover it in either free hand. The item retains its opening and remaining portions even when inventory reaches zero. A second copy starts full. It stays available nearby without a timer. Leaving the area by more than 40 m, losing an unused inventory unit or unloading the world can retire it. |
 | Draw or stow a Mantis Blade | Hold trigger on that hand. Flick outward to extend or inward to fold. Use a quick flick before a leap locks. |
-| Flash and Thunderclap | Face a visible hostile about 3–4 m away with the perk available and Mantis Blades or a katana drawn. Hold the weapon trigger until a gold chest marker and one pulse. Release to lunge, then swing. Look away to cancel. |
-| Climb | Touch a steep wall with an extended blade and hold grip. Pull down to climb. Plant the next blade before releasing the first. Pull above a clear ledge to mantle. |
-| [Wallrun](RELEASE-160.md#how-to-wallrun) | With both feet off the ground, hold grip on one planted blade. Facing the wall, pull your hand sharply left to run right or right to run left. Keep holding grip. You can also catch the wall while jumping parallel to it. |
+| Flash and Thunderclap | Face a visible enemy, including an unaware combatant, within the 2–40 m targeting window. With the perk and a katana or Mantis Blades, hold the weapon trigger for the orange lock, charge sound and pulse. Release to jump, then swing. Turn away to cancel. |
+| Climb and mantle | Touch the wall with an extended Mantis Blade, hold grip and pull down. Push or pull to change distance. Pull up toward a clear ledge or launch into reach to mantle. |
+| [Wall run](RELEASE-166.md#mantis-blades-and-traversal) | Plant one blade while airborne and hold grip. Pull sideways opposite your intended direction or catch the wall in a parallel jump. Maximum duration is 3.52 seconds. |
+| Wall jump | Press Jump during the run or up to 0.20 seconds after leaving the wall. Release grip to rearm the next catch. |
 | Wall slide | Push one planted hand up deliberately, or hold both blades still on the wall and look down. |
-| Ceiling | Plant the second blade overhead before releasing the wall grip. Alternate hands and pull sideways. Release both to drop. |
-| Jump away | Pull away quickly and release grip. Look away from the wall during a stronger push for a backflip if enabled. Pause before releasing grip to drop normally. |
-| Neck healing slot | Use a free hand. A weapon, magazine, held object or add-on hand claim blocks the draw on that side. Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth. For an injector, seat the tip against the body or arm, squeeze trigger once, then pull back to remove it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
+| Ceiling | Plant overhead, then transfer grips. Pull your hands down to move closer, push up to lower yourself and release both grips to drop. |
+| Launch | Pull down quickly and release grip. Use both arms and release together for twice the vertical takeoff speed. Push away and release to jump out. Look back during a strong push to backflip if enabled. |
+| Block | Hold the off-hand trigger with a sword. With Mantis Blades, cross both blades or raise both hands to your face. |
+| Stab and withdraw | Drive a blade point into the target. Pull back to remove it or cut sideways to break the hold. A quick flick cleans a bloody katana. |
+| Knife | Tap the weapon trigger to switch grips. Tap again to complete the counterclockwise spin. Hold the other trigger to prepare a throw and release it to return. |
+| Neck healing slot | Use a free hand. A weapon, magazine, held object or add-on hand claim blocks the draw on that side. Approach the neck for one pulse. Squeeze grip to draw the equipped device and keep holding. Press trigger with the inhaler at the mouth. For an injector, seat the tip against the body or arm, make a fresh trigger press, then pull back to remove it. The first grip release drops the device. If the pose is unavailable or interaction is blocked, it stows instead. |
 | Black Lace, AssKick and Oxy Booster | Bring the nozzle to the mouth and press trigger. Successful use plays the game’s inhaler sound and health monitor effect. Each medication retains its own effect and leaves healing charges alone. Squeeze and release grip to drop the spent device. |
 | Health Booster | The case rests on the left palm. Take and discard the cover with two right trigger cycles. Press right trigger at the syringe and release to hold it. You can set down the case. Clear the tip, then touch the body or an arm to inject. Squeeze and release grip to drop the syringe. |
 | Capacity Booster, RAM Jolt, Stamina Booster | Take the lid with right trigger and repeat to discard it. Press right trigger again near the pills to take the handful. |
@@ -141,18 +145,21 @@ r108 ported selected fixes from [0.2.9](https://github.com/dariulone/cyberpunk-v
 
 ## Optional integrations
 
+[Ready-to-install downloads](RELEASE-166.md#optional-mo2-downloads) · [Build the Aftermath 1.0.1 override](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md)
+
 Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.json](addons.json). Repeat the option for multiple entries. Use `--addon all` only with all matching inputs. Install each resulting ZIP separately above its prerequisite. The five integrations with file patches require Git and the exact original versions in the MO2 mods directory. When an input differs the tool stops before creating an incompatible overlay.
 
 | Integration | Purpose |
 | --- | --- |
 | DigitalVixen Core | Body targeting, hit response and deflection integration. |
 | Neuralware – Chipware Expansion | A counted draw restores neural capacity on a cooldown. |
-| Enhanced Kerenzikov | End the effect with a held left stick click. |
+| Neuralware – Sandevistan Duration Fix | Extend an active effect in proportion to charge gained. |
+| Enhanced Kerenzikov | Hold left stick click to end the effect. The default is 0.7 seconds. |
 | Takedowns | Adapt prompt input. |
 | Trauma Team International – Premium Coverage | Fit rescue videos to the VR view. |
 | Preem Weaponsmith 2.0 | Align the picker window. |
 | Tutorial Popups | Adapt tutorial display in VR. |
-| Drug Dealer | Correct pages and notification scale. |
+| Drug Dealer | Correct pages and notification scale, and stabilize world markers with Objective’s HUD. |
 | Cyberware EX | Activate overclock while scanning. |
 | CyberFall Wallrunning Mod Menu | Separate Native Settings UI controls for wall jumps. |
 | 1st Night City Bank | Fill the terminal background. |
@@ -166,7 +173,7 @@ Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.
 
 ## Development and checks
 
-The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. This release used Rust 1.100.0 with the 2.50 branch dependencies and remapped local build paths. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
+The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. This release used Rust 1.100.0 with the 2.50 branch dependencies. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
 
 ```powershell
 py -3 -B edition/tests/beverages.py

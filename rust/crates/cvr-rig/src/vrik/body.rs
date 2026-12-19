@@ -1,6 +1,7 @@
 //! The body under the HMD: the pelvis and spine placed under the view, the legs solved back onto the animation's
 //! feet, the bend into a floor reach, the seated and swimming head-anchored bodies, the ladder's upper body and
 //! fingers, the clip's own body through a slide, a jump, a fall and a landing; and the shake probe.
+pub mod wall;
 use super::cache::VRIK_PublishBodyBones;
 use super::env::*;
 use super::rig::*;
@@ -2138,7 +2139,9 @@ pub(super) unsafe fn place_paired_body(
             }
         }
     }
-    clamp_running_feet(boneBuf, leg_saved, clip_w, is_crouch);
+    if !wall::solve(boneBuf,leg_saved) {
+        clamp_running_feet(boneBuf, leg_saved, clip_w, is_crouch);
+    }
     // Report the final FK result without exposing any mutable rig storage.
     let error = paired_xy.and_then(|[x, y]| {
         if headIdx < 0 || headIdx >= VRIK_FKCount() {

@@ -1041,6 +1041,17 @@ unsafe fn patch(camera_state: *mut f32, owner: usize) {
                             h_sy = sin(yaw * 0.5);
                             h_cy = cos(yaw * 0.5);
                         }
+                        // A scripted melee landing turns the actor toward its
+                        // workspot. Keep that turn out of the view in both eyes.
+                        if !g_isInVehicle && g_bdActive.load(Ordering::Relaxed)==0 && g_sceneTier.load(Ordering::Relaxed)<4 {
+                            if let Some((yaw,_))=super::body_heading::landing_view(current_player,p.origin_serial) {
+                                hold_resume_view(Some((current_player,p.origin_serial,yaw)));
+                                g_viewYawUsedRad=yaw;
+                                g_viewYawUsedValid=1;
+                                h_sy=sin(yaw*0.5);
+                                h_cy=cos(yaw*0.5);
+                            }
+                        }
                         // XR (x, y, z) -> game (x, -z, y); yaw * pitch * HMD.
                         let mut head = mul_quat([0.0, 0.0, h_sy, h_cy], [g_headingPitchS, 0.0, 0.0, g_headingPitchC]);
                         // Native 360° wall-backflip pitch overlay (Blade Protocol), strictly on-foot outside vehicles,

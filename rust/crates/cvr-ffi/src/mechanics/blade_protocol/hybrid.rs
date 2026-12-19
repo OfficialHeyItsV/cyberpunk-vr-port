@@ -405,10 +405,14 @@ impl HybridState {
         dt: f32,
         now: f64,
     ) -> Option<(usize, BladeGeom)> {
-        self.ensure_components(player, player_eid);
-        self.probe_implant(player, now);
-
-        if !cfg.hybrid_enabled.load(Ordering::Relaxed) || mantis_equipped || !self.has_mantis_installed {
+        // Offhand flicks with another weapon equipped belong to that weapon.
+        // Do not even create an arm mesh for the disabled hybrid feature.
+        let enabled = cfg.hybrid_enabled.load(Ordering::Relaxed);
+        if enabled && !mantis_equipped {
+            self.ensure_components(player, player_eid);
+            self.probe_implant(player, now);
+        }
+        if !enabled || mantis_equipped || !self.has_mantis_installed {
             if self.progress > 0.0 || self.open || self.comps.iter().any(|c| c.last_visible == Some(true)) {
                 self.open = false;
                 self.progress = 0.0;

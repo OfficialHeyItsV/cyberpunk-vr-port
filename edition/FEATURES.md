@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r166](RELEASE-166.md) for current changes and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -236,3 +236,13 @@ The first 176 entries come from the r123 native build checklist. Later entries i
 - The VR port initializes attachment reticles independently of trigger pressure and keeps strict body alignment during interruptions in locomotion tracking.
 
 See the [controls, technical changes and verification](RELEASE-160.md).
+
+## Changes in r161 through r166
+
+- Blade contact uses tracked hand motion and retains a single hit per stab. A flick clears katana blood. Trigger input drives sword blocking, knife grip changes and throw preparation.
+- Mantis traversal adds wall kicks, a 3.52-second run, hand-driven climbing depth, planted feet, two-arm launches and ledge clearance checks. A deliberate two-arm pose guards against attacks.
+- Flash and Thunderclap can target unaware enemies and use distance-aware arcs. The port guards against automatic landings taking control and restores heading after scripted scenes.
+- Injectors lock to the contact site and require a fresh press. The VR input layer reports a continuous left stick click to Enhanced Kerenzikov.
+- World UI projection and settings persistence work with 2.50. Overlay fence checks and GPU telemetry handle device loss. Optional integrations address job markers, charge extensions and melee gore.
+
+See the [release notes, downloads and known limitations](RELEASE-166.md).

@@ -34,6 +34,14 @@ pub fn set_active_melee(eligible: bool, weapon_key: u64, side: usize, can_captur
     ACTIVE.store(active, Ordering::Release);
 }
 
+/// Publish input and weapon identity in one transaction for the animation thread.
+pub fn set_knife(key: u64, side: usize, capture: bool, trigger: f32, throw: f32) {
+    let mut g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    g.set_active(true, key, side, capture);
+    g.knife_input(tick_ms(), trigger, throw);
+    ACTIVE.store(g.eligible, Ordering::Release);
+}
+
 /// True once `(weapon_key, side)` already has a cached neutral `MeleeIdle` pose for the current rig revision.
 pub fn has_cached(weapon_key: u64, side: usize) -> bool {
     let rig_rev = unsafe { s_rigRevision };
@@ -87,6 +95,9 @@ pub unsafe fn apply(bone_buf: *mut u8, pose_ladder: bool, carry_left_arm: bool, 
     if let Some((out_pos, out_rot)) = out {
         put3(bt(bone_buf, bone), &out_pos);
         put4(br(bone_buf, bone), &out_rot);
+        if let Some(openness) = g.knife_release() {
+            guide_handle(bone_buf, side, openness);
+        }
         if just_captured {
             cvr_host::log!(
                 "[melee-slot-lock] captured neutral side={} key=0x{:x} pos=({:.4},{:.4},{:.4}) rot=({:.4},{:.4},{:.4},{:.4})\n",
@@ -95,6 +106,28 @@ pub unsafe fn apply(bone_buf: *mut u8, pose_ladder: bool, carry_left_arm: bool, 
                 out_pos[0], out_pos[1], out_pos[2],
                 out_rot[0], out_rot[1], out_rot[2], out_rot[3]
             );
+        }
+    }
+}
+
+// Blend the current, rig-specific weapon grip toward each joint's local
+// rest rotation. The slot and the fingers sample one locked animation phase.
+unsafe fn guide_handle(buf: *mut u8, side: usize, openness: [f32;5]) {
+    use super::state::{s_referenceModelRot, s_referenceValid};
+    use crate::math::{quat_conj, quat_mul};
+    const CHAINS: [[i32;3];5] = [[6,11,15],[7,12,16],[8,13,17],[9,14,18],[0,5,10]];
+    for (slots,weight) in CHAINS.into_iter().zip(openness) {
+        if weight <= 0. { continue; }
+        for (slot,gain) in slots.into_iter().zip([1.,1.,0.87]) {
+            let bone = super::rig::VRIK_LadderFingerBone(side as i32,slot);
+            let valid = |i:i32| (0..g_VRBoneCount.min(MAXB)).contains(&i) && s_referenceValid[i as usize];
+            if !valid(bone) { continue; }
+            let parent = g_VRBoneParent[bone as usize] as i32;
+            if !valid(parent) { continue; }
+            let straight = quat_mul(&quat_conj(&s_referenceModelRot[parent as usize]), &s_referenceModelRot[bone as usize]);
+            let p = br(buf,bone);
+            let q = crate::melee_slot::nlerp_quat(a4(p),straight,weight*gain);
+            put4(p,&q);
         }
     }
 }

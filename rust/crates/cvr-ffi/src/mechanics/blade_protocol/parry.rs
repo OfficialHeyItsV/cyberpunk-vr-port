@@ -29,6 +29,11 @@ const SHOTGUN_MAX_REFLECTS: u32 = 2;
 const PARRY_SPEED_THRESH: f32 = 1.15;
 const GUARD_STALE_SECS: f64 = 0.35;
 
+static MANTIS_EQUIPPED: AtomicBool = AtomicBool::new(false);
+static IN_GUARD: AtomicBool = AtomicBool::new(false);
+pub(super) fn mantis_guard() -> bool {
+    IN_GUARD.load(Ordering::Acquire)
+}
 static OWNS_PARRY: AtomicBool = AtomicBool::new(false);
 
 #[inline]
@@ -100,6 +105,8 @@ static PARRY: Mutex<ParryShared> = Mutex::new(ParryShared {
 });
 
 pub fn reset() {
+    MANTIS_EQUIPPED.store(false, Ordering::Release);
+    IN_GUARD.store(false, Ordering::Release);
     OWNS_PARRY.store(false, Ordering::Release);
     if let Ok(mut p) = PARRY.lock() {
         *p = ParryShared::default();
@@ -125,11 +132,15 @@ pub fn update_guard_state(
     blades: &[Option<BladeGeom>; 2],
     head_pos: [f32; 3],
     head_fwd: [f32; 3],
+    hands: [[f32; 3]; 2],
+    native_mantis: bool,
     now: f64,
 ) {
     let enabled = cfg.enabled.load(Ordering::Relaxed) && cfg.parry_enabled.load(Ordering::Relaxed);
+    MANTIS_EQUIPPED.store(native_mantis && enabled, Ordering::Release);
     let any_open = blades[0].is_some() || blades[1].is_some();
     if !enabled || !any_open {
+        IN_GUARD.store(false, Ordering::Release);
         OWNS_PARRY.store(false, Ordering::Release);
         if let Ok(mut p) = PARRY.lock() {
             p.enabled = false;
@@ -161,17 +172,33 @@ pub fn update_guard_state(
         }
     }
 
-    // X-Cross-Guard: both blades open, in front of chest, crossing within 0.24 m of each other!
-    let cross_guard = if gb[0].guard && gb[1].guard {
+    // A horizontal katana may still physically intercept an attack.
+    // Mantis needs a deliberate guard, independent of generic weapon forward.
+    let free = !super::traversal::climbing(0) && !super::traversal::climbing(1);
+    let both = free && blades.iter().all(|b| b.is_some_and(|b| !b.is_katana));
+    let (crossed, face) = mantis_pose(hands.map(|p| sub3(p, head_pos)), fwd_h);
+    let blade_x = if gb[0].guard && gb[1].guard {
         let (d, _, _) = closest_segments(gb[0].base, gb[0].tip, gb[1].base, gb[1].tip);
         let axis_l = norm3(sub3(gb[0].tip, gb[0].base));
         let axis_r = norm3(sub3(gb[1].tip, gb[1].base));
-        d <= 0.24 && dot3(axis_l, axis_r).abs() <= 0.82
+        let right = [fwd_h[1], -fwd_h[0], 0.];
+        let separation = dot3(sub3(gb[1].base, gb[0].base), right);
+        let end = dot3(sub3(gb[1].tip, gb[0].tip), right);
+        d <= 0.135 && separation > 0.065 && end < -0.035 && dot3(axis_l, axis_r).abs() <= 0.85
     } else {
         false
     };
 
     let mut p = PARRY.lock().unwrap_or_else(|e| e.into_inner());
+    let cross_guard = both && (crossed || blade_x);
+    let guarded = both && (cross_guard || face);
+    for (i, blade) in gb.iter_mut().enumerate() {
+        if blades[i].is_some_and(|b| !b.is_katana) {
+            blade.guard = guarded;
+            blade.parry = guarded && blade.speed >= PARRY_SPEED_THRESH;
+        }
+    }
+    IN_GUARD.store(guarded, Ordering::Release);
     p.enabled = true;
     p.bullet_enabled = cfg.bullet_deflect_enabled.load(Ordering::Relaxed);
     p.bullet_require_perk = cfg.bullet_require_perk.load(Ordering::Relaxed);
@@ -180,6 +207,37 @@ pub fn update_guard_state(
     p.blades = gb;
     p.cross_guard = cross_guard;
     OWNS_PARRY.store(true, Ordering::Release);
+}
+
+// Positions relative to eyes, projected into the player's yaw frame.
+fn mantis_pose(hands: [[f32; 3]; 2], forward: [f32; 3]) -> (bool, bool) {
+    let right = [forward[1], -forward[0], 0.];
+    let front = hands.map(|v| dot3(v, forward));
+    let x = hands.map(|v| dot3(v, right));
+    let face = (0..2).all(|i| {
+        front[i] >= -0.045 && (-0.255..=0.18).contains(&hands[i][2]) && len3(hands[i]) <= 0.39
+    });
+    let crossed = x[0] > 0.012 && x[1] < -0.012 && x[0] - x[1] > 0.065
+        && (front[0] - front[1]).abs() < 0.32
+        && (hands[0][2] - hands[1][2]).abs() < 0.32
+        && (0..2).all(|i| (0.06..0.75).contains(&front[i]) && (-0.54..0.19).contains(&hands[i][2]));
+    (crossed, face)
+}
+
+#[test]
+fn mantis_guard_requires_intent() {
+    for (left, right, expected) in [
+        ([-0.25,0.4,-0.35], [0.25,0.4,-0.35], (false,false)),
+        ([0.13,0.3,-0.3], [-0.13,0.33,-0.35], (true,false)),
+        ([0.13,0.3,-0.8], [-0.13,0.33,-0.8], (false,false)),
+        ([-0.15,0.2,-0.14], [0.16,0.2,-0.12], (false,true)),
+        ([-0.15,0.2,-0.14], [0.16,0.2,-0.7], (false,false)),
+        ([-0.15,-0.2,-0.14], [0.16,-0.2,-0.12], (false,false)),
+    ] {
+        for (yaw, hands) in [([0.,1.,0.], [left,right]), ([1.,0.,0.], [left,right].map(|[x,y,z]|[y,-x,z]))] {
+            assert_eq!(mantis_pose(hands, yaw), expected);
+        }
+    }
 }
 
 #[inline]
@@ -331,7 +389,7 @@ pub fn resolve_bullet_geometry(
 /// `MeleeBlockDecisions.EnterCondition` & `MeleeDeflectDecisions.EnterCondition` (Override):
 /// Prevent flat-screen LT trigger block when 3D physical blade guard owns parry.
 pub fn on_flat_block_decision(call: &mut Call) {
-    if OWNS_PARRY.load(Ordering::Acquire) {
+    if MANTIS_EQUIPPED.load(Ordering::Acquire) {
         call.set_result_bool(false);
         return;
     }

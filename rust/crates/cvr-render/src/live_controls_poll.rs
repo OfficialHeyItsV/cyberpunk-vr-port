@@ -916,11 +916,12 @@ pub extern "C" fn cvr_poll_live_controls() {
     } {
         return;
     }
+    // Settings migration in apply can rewrite the INI. Read the atlas first.
+    crate::world_ui_atlas::reload();
     apply(&mut v, &subsystems);
     // a key of its own module (not in the values the C++ half shares)
     crate::dlss_presets::read_ini(r.live_control_path);
     crate::engine_vrs::read_ini(r.live_control_path);
-    crate::world_ui_atlas::reload();
 }
 
 fn apply(v: &mut LiveControlsValues, sub: &Subsystems) {

@@ -48,6 +48,7 @@ struct Pierce {
     wrist_offset: V3,
     wrist_rot: Q,
     controller_offset: V3,
+    pulling_since: Option<f64>,
     axis: V3,
     pose: (V3, Q),
     ready: bool,
@@ -82,6 +83,7 @@ impl Pierce {
             wrist_offset: qrot(inv, sub(seated, centre)),
             wrist_rot: con::qmul(inv, rot),
             controller_offset: qrot(inv, sub(raw, centre)),
+            pulling_since: None,
             axis: qrot(inv, site.axis),
             pose: (seated, rot),
             ready: trig < FREE,
@@ -92,7 +94,7 @@ impl Pierce {
 
     // Pulling away is measured with the unrestrained controller, never
     // the pinned hand. A lateral escape avoids trapping the wrist.
-    fn follow(&mut self, site: InjectionSite, raw: V3) -> bool {
+    fn follow(&mut self, site: InjectionSite, raw: V3, clock: f64) -> bool {
         if self.part != site.part || self.bone != site.bone {
             return false;
         }
@@ -109,13 +111,11 @@ impl Pierce {
         );
         let axial = sp::dot(delta, self.axis);
         let lateral = sub(delta, mul(self.axis, axial));
-        if !axial.is_finite()
-            || axial < -0.045
-            || axial > 0.155
-            || sp::dot(lateral, lateral) > 0.105 * 0.105
-        {
-            return false;
-        }
+        // Resisting the pull is independent of the animated wrist. Allow a
+        // deep approach and lateral drift during the press, then require
+        // a deliberate withdrawal. Always release a lost or runaway pose.
+        if !keep_injector_seated(axial, sp::dot(lateral,lateral), self.dosed,
+            clock, &mut self.pulling_since) { return false; }
         self.pose = (
             add(centre, qrot(frame, self.wrist_offset)),
             con::qmul(frame, self.wrist_rot),
@@ -133,6 +133,33 @@ impl Pierce {
         }
         false
     }
+}
+
+fn keep_injector_seated(axial: f64, side_sq: f64, dosed: bool, now: f64, pulling: &mut Option<f64>) -> bool {
+    if !axial.is_finite() || !side_sq.is_finite() || !now.is_finite()
+        || axial < -0.235 || axial > 0.32 || side_sq > 0.275*0.275 {
+        return false;
+    }
+    let withdrawal = if dosed { 0.105 } else { 0.145 };
+    if axial < -withdrawal || axial > 0.245 || side_sq > 0.195*0.195 {
+        return now - *pulling.get_or_insert(now) < 0.050;
+    }
+    *pulling = None;
+    true
+}
+
+#[test]
+fn injector_resists_wrist_drift_and_withdraws_after_dosing() {
+    let mut t = None;
+    for i in 0..80 {
+        assert!(keep_injector_seated(-0.11,0.14*0.14,false,i as f64*0.01,&mut t));
+    }
+    assert!(keep_injector_seated(-0.17,0.,false,1.,&mut t));
+    assert!(keep_injector_seated(-0.03,0.,false,1.03,&mut t));
+    assert!(keep_injector_seated(-0.12,0.,true,1.20,&mut t));
+    assert!(!keep_injector_seated(-0.12,0.,true,1.27,&mut t));
+    assert!(!keep_injector_seated(0.,0.1,false,1.28,&mut t));
+    assert!(!keep_injector_seated(f64::NAN,0.,false,1.30,&mut t));
 }
 
 // The four fingers keep their fitted barrel contact. Only the thumb moves
@@ -211,7 +238,7 @@ fn injection_input(
         return false;
     };
     if let Some(pin) = h.contact.pin.as_mut() {
-        if !pin.follow(site, raw) {
+        if !pin.follow(site, raw, clock) {
             clear_injector(h, side);
             // A brisk pull may already have cleared the 5 cm rearm distance.
             let _ = h.contact.step(Some(site.sense()));
@@ -238,8 +265,16 @@ fn injection_input(
         return activate;
     }
     let sample = Some(site.sense());
-    if h.contact.step(sample) {
+    if super::melee::melee_trace_on() && (clock - h.contact.last).abs() > 0.058 {
+        h.contact.last = clock;
+        cvr_host::log!("[injector] side={side} part={} gap={:.3} facing={:.2} clear={}\n",
+            site.part, site.gap, site.facing, h.contact.clear);
+    }
+    if h.contact.approach(sample, true) {
         if let Some(pin) = Pierce::new(site, raw, trig) {
+            if super::melee::melee_trace_on() {
+                cvr_host::log!("[injector] seated side={side} part={} gap={:.3}\n", site.part, site.gap);
+            }
             h.contact.pin = Some(pin);
             h.contact.last = clock;
             *cue = Cue(Some(h.glass.id));

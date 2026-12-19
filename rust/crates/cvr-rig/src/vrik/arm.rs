@@ -868,6 +868,9 @@ pub unsafe extern "C" fn VRIK_SolveArm(
         }
     }
 
+    if !ladderReach && rifle_pole_weight==0. && !grip {
+        super::body::wall::counterbalance(isLeft,x_dir,&mut y_dir);
+    }
     separate_elbow(&mut y_dir, 1.0 - rifle_pole_weight);
     if !combat_elbow {
         relaxed_elbow_policy(&mut y_dir);
@@ -1107,12 +1110,18 @@ static INJECTOR_POSES: std::sync::Mutex<[Option<InjectorPose>; 2]> =
     std::sync::Mutex::new([None; 2]);
 static INJECTOR_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub fn injector_pin(side: usize, pose: Option<([f64; 3], [f64; 4])>) {
+static INJECTOR_HAND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn injector_pin(side: usize, pose: Option<([f64; 3], [f64; 4])>, drawn: bool) {
     use std::sync::atomic::Ordering::{Acquire, Release};
     if side >= 2 {
         return;
     }
     let bit = 1 << side;
+    if (INJECTOR_HAND.load(Acquire) & bit != 0) != drawn {
+        if drawn { INJECTOR_HAND.fetch_or(bit, Release); }
+        else { INJECTOR_HAND.fetch_and(!bit, Release); }
+    }
     if pose.is_none() && INJECTOR_MASK.load(Acquire) & bit == 0 {
         return;
     }
@@ -1227,9 +1236,27 @@ pub unsafe extern "C" fn VRIK_ApplyHandStop(side: i32, target: *mut f32, handRot
             super::blade_pose::clear_hold(s, 0);
         }
     } else if !claimed {
+        // The blade on this wrist is folding away while the injector is
+        // drawn. A residual blade rail or the old collision body must not
+        // arrest the wrist before the injector reaches the skin. Keep the
+        // opposite hand live, including a planted climbing blade.
+        if INJECTOR_HAND.load(std::sync::atomic::Ordering::Acquire) & (1 << s) != 0 {
+            g_VRHandStopValid[s] = 0;
+            g_VRHandRotLockOn[s] = 0;
+            if !handRot.is_null() {
+                super::physhands::pose::note_target(s, &a3(target), &a4(handRot));
+            }
+            debug[0..3].copy_from_slice(&a3(target));
+            debug[4..7].copy_from_slice(&a3(target));
+            debug[3] = 0.;
+            debug[7] = 0.;
+            return;
+        }
         blade_hold_owns = super::blade_pose::apply_hold(side, target, handRot);
     }
-    if slow_physics && (scanner || !claimed) {
+    // A planted hand already has an exact wrist target. The legacy hand
+    // stop below otherwise displaces it again on every wall collision.
+    if blade_hold_owns || (slow_physics && (scanner || !claimed)) {
         g_VRHandStopValid[s] = 0;
         g_VRHandRotLockOn[s] = 0;
         if !handRot.is_null() {
