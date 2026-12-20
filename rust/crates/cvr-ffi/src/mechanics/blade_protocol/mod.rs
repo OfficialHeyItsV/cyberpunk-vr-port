@@ -73,7 +73,7 @@ impl Config {
     const fn defaults() -> Self {
         Self {
             enabled: AtomicBool::new(true),
-            hybrid_enabled: AtomicBool::new(true),
+            hybrid_enabled: AtomicBool::new(false),
             dynamic_blades: AtomicBool::new(true),
             blade_amplitude: AtomicI32::new(65),
             blade_response: AtomicI32::new(50),
@@ -112,14 +112,14 @@ pub(super) fn options() -> &'static BladeOptions {
         let data: serde_json::Value = std::fs::read(path).ok()
             .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let enabled = |k: &str| data[k].as_bool().unwrap_or(true);
-        CFG.hybrid_enabled.store(enabled("hybrid"), Ordering::Relaxed);
+        // Hybrid is retired. An existing settings file cannot enable an offhand blade.
         CFG.dynamic_blades.store(enabled("dynamic"), Ordering::Relaxed);
         for (key, setting) in [("travel",&CFG.blade_amplitude),("response",&CFG.blade_response)] {
             if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
         }
         BladeOptions {
             combo_speed: data["combo_speed"].as_f64().unwrap_or(0.15).clamp(0.15,1.),
-            combo_hits: data["combo_hits"].as_u64().unwrap_or(8).clamp(1,8) as u32,
+            combo_hits: data["combo_hits"].as_u64().unwrap_or(10).clamp(1,10) as u32,
             resistance: enabled("resistance"),
         }
     })
@@ -1447,6 +1447,7 @@ pub(in crate::mechanics) fn dev_cmd(args: &str) -> String {
                 format!("mantis {sub}({which}) -> deploy=({:.2},{:.2})", st.deploy.progress(0), st.deploy.progress(1))
             })
         }
+        "hybrid" if !CFG.hybrid_enabled.load(Ordering::Relaxed) => "Hybrid disabled".to_owned(),
         "hybrid" => {
             let open = parts.get(1).copied().unwrap_or("on") != "off";
             let side = parts.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
@@ -1559,7 +1560,7 @@ pub(in crate::mechanics) fn dev_cmd(args: &str) -> String {
             }
             format!("blade_protocol enabled={en}")
         }
-        _ => "usage: bp [status|perf|deploy [l|r|both]|retract [l|r|both]|hybrid [on|off]|heat <v>|blood <v>|chiburi|backflip|scratch|on|off]".to_string(),
+        _ => "usage: bp [status|perf|deploy [l|r|both]|retract [l|r|both]|heat <v>|blood <v>|chiburi|backflip|scratch|on|off]".to_string(),
     }
 }
 

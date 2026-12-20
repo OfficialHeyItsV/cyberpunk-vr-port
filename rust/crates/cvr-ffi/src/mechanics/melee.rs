@@ -2722,6 +2722,37 @@ fn melee_leap_exit(call: &mut Call) {
 }
 const LEAP_LAND_SHORT_M: f64 = 0.35;
 
+// A fast locked leap needs room for both character capsules. Ease back to
+// the native radius at range. Ordinary melee and close dashes retain reach.
+fn landing_radius(delta: V3, locked: bool) -> f64 {
+    if !locked { return LEAP_LAND_SHORT_M; }
+    let horizontal = delta[0].hypot(delta[1]);
+    let clearance = LEAP_LAND_SHORT_M + (0.90 - LEAP_LAND_SHORT_M) * ((horizontal - 3.) / 5.).clamp(0., 1.);
+    // At 21 m the last simulated step can cover 0.8 m. Reserve a fraction
+    // of that overrun while keeping the target in a follow-up swing's reach.
+    clearance + ((horizontal - 14.) * 0.04).clamp(0., 0.28)
+}
+
+#[test]
+fn locked_leap_leaves_space_for_both_capsules_at_range() {
+    let p = [0.;3];
+    for t in [[8.,0.,0.], [0.,21.,0.], [12.,9.,2.]] {
+        let radius = landing_radius(t,true);
+        assert!((0.9..=1.18_f64 + 1e-6).contains(&radius));
+        let (end,_) = leap_landing(t,p,[0.,0.,t[2]],radius).unwrap();
+        if t[1] == 21. {
+            let (reserved, _) = leap_landing(t, p, [0.,20.,0.], radius).unwrap();
+            assert!((reserved[1] - 19.82).abs() < 1e-6);
+            assert!(leap_landing(t, p, [0.,22.,0.], radius).is_none());
+        }
+        assert_eq!(t[2],end[2]);
+        assert!((t[0]-end[0]).hypot(t[1]-end[1])>0.85);
+        assert_eq!(landing_radius(t,false),LEAP_LAND_SHORT_M);
+    }
+    assert_eq!(landing_radius([2.,0.,1.],true),LEAP_LAND_SHORT_M);
+    assert!(leap_landing([0.,0.,9.],p,p,0.9).is_none());
+}
+
 // AdjustPlayerPosition already selects parabolic motion. The stock
 // CompensateTargetPos only supplies gravity beyond five metres, outside
 // short hops. Preserve its duration and
@@ -2799,13 +2830,16 @@ fn flash_hop_lands_on_a_slope_and_respects_low_ceiling() {
 static LEAPS_LANDED_ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// MEL-35: the leap's new end `short_m` from the target's centre `t` on the line from the player `p`, the height the game
 /// gave its end `l` kept; with how far short of the centre the game stopped (along that line on the ground). None when
-/// the game stops nearer than `short_m` already, adds the displacement (a steep leap), or the leap is too short or
+/// the game adds displacement, already stops closer (except long-leap braking), or the leap is too short or
 /// straight up or down.
 fn leap_landing(t: V3, p: V3, l: V3, short_m: f64) -> Option<(V3, f64)> {
     let along = norm(sub(t, p));
     let ground = (along[0] * along[0] + along[1] * along[1]).sqrt();
     let short = (t[0] - l[0]) * along[0] + (t[1] - l[1]) * along[1];
-    if ground < 0.1 || len(sub(t, p)) < 0.5 || short <= short_m {
+    // Only the longest locked lunges can extend a normal safety offset.
+    // Preserve steep targets, custom endpoints and additive displacements.
+    let reserve = short_m > 0.90 && (0.94..=1.01).contains(&short) && ground >= 0.97;
+    if ground < 0.1 || len(sub(t, p)) < 0.5 || (short <= short_m && !reserve) {
         return None;
     }
     Some(([t[0] - along[0] * short_m, t[1] - along[1] * short_m, l[2]], short))
@@ -2840,16 +2874,20 @@ fn leap_lands_on_target(call: &mut Call) {
             return;
         }
         let target = call.arg_handle(1);
-        if let Some(at) = world_pos(&target) {
-            let landing = sub(at, mul(norm(sub(at, p)), LEAP_LAND_SHORT_M));
+        let at = world_pos(&target);
+        let radius = at.map_or(LEAP_LAND_SHORT_M, |v| landing_radius(sub(v, p), flash::adjusting(&target)));
+        if let Some(at) = at {
+            let landing = sub(at, mul(norm(sub(at, p)), radius));
             flash_hop(&this, &request, &target, p, landing);
         }
-        rt::call(&request, "SetDistanceRadius", &[A::N(LEAP_LAND_SHORT_M)]);
-        cvr_host::vlog!("[melee] leap with no slot point: it stops 0.35 m from the target, not 0.9 m (MEL-35)\n");
+        rt::call(&request, "SetDistanceRadius", &[A::N(radius)]);
+        cvr_host::vlog!("[melee] leap with no slot point: radius {radius:.2} m (MEL-35)\n");
         return;
     }
-    let endpoint = leap_landing(t, p, l, LEAP_LAND_SHORT_M);
-    flash_hop(&this,&call.arg_handle(0),&call.arg_handle(1),p,endpoint.map_or(l,|v|v.0));
+    let target = call.arg_handle(1);
+    let radius = landing_radius(sub(t, p), flash::adjusting(&target));
+    let endpoint = leap_landing(t, p, l, radius);
+    flash_hop(&this,&call.arg_handle(0),&target,p,endpoint.map_or(l,|v|v.0));
     let Some((to, short)) = endpoint else { return };
     let leap = len(sub(t, p));
     // SAFETY: as above; the result's w is kept.
@@ -2857,10 +2895,10 @@ fn leap_lands_on_target(call: &mut Call) {
     let n = LEAPS_LANDED_ON.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if n == 1 {
         cvr_host::log!(
-            "[melee] the leap lands on its target: the game's stop {short:.2} m short of the enemy's centre is moved to 0.35 m, V crashes into the enemy (MEL-35)\n"
+            "[melee] leap endpoint changed from {short:.2} to {radius:.2} m clearance (MEL-35)\n"
         );
     }
-    cvr_host::vlog!("[melee] leap {leap:.1} m lands on the target: the game stopped {short:.2} m short, now 0.35 m ({n} this launch) (MEL-35)\n");
+    cvr_host::vlog!("[melee] leap {leap:.1} m lands on the target: the game stopped {short:.2} m short, now {radius:.2} m ({n} this launch) (MEL-35)\n");
 }
 /// MeleePublicSafeEvents.OnTick (before): no idle auto-unequip of a melee weapon.
 fn no_idle_unequip(call: &mut Call) {

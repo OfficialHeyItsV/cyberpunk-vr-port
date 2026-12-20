@@ -56,6 +56,7 @@ const POUNCE_STANDOFF: f64 = 0.25;
 const POUNCE_WALL_CLEARANCE: f64 = 0.26;
 const POUNCE_DASH_DUR: f64 = 0.14;
 const POUNCE_SLOWMO_DUR: f64 = 0.40;
+const GESTURE_WINDOW_SECS: f64 = 5.0;
 const EXEC_WINDOW_SECS: f64 = 4.0;      // 4.0 s free-slashing execution window before enemy collapses
 const EXEC_DECAP_TAIL_SECS: f64 = 0.28; // short collapse delay after decapitating mid-window
 const EXEC_SLOWMO_SCALE: f64 = 0.50;    // gentle 50% time dilation during execution window
@@ -297,7 +298,7 @@ struct PendingNativeFinisher {
     queued_at: f64,
 }
 
-/// Four seconds of real time. Strike finishers and gesture combos have separate time scales.
+/// Strike finishers and gesture combos have separate real-time deadlines and time scales.
 struct ActiveExecution {
     tid: u64,
     target: WeakHandle,
@@ -1264,6 +1265,7 @@ fn start_execution_window(
 
     // DamageSystem also checks IsInvulnerable independently of the player's
     // immortality mode. The non-saved modifier is owned by this window alone.
+    let duration = if gesture { GESTURE_WINDOW_SECS } else { EXEC_WINDOW_SECS };
     let player_guard = if gesture {
         let guard = super::super::frame_entity_id(player).and_then(|id| {
             super::add_temp_stat_modifier(id, "IsInvulnerable", "Additive", 1.0)
@@ -1334,7 +1336,7 @@ fn start_execution_window(
             target: WeakHandle::from_handle(target),
             weapon: WeakHandle::from_handle(weapon),
             kind,
-            ends_at: now + EXEC_WINDOW_SECS,
+            ends_at: now + duration,
             hand_mask,
             slashes: u32::from(!gesture),
             combo_limit: gesture.then_some(options.combo_hits),
@@ -1354,7 +1356,7 @@ fn start_execution_window(
 
     let target_speed = if gesture { super::super::blade_protocol::options().combo_speed } else { EXEC_SLOWMO_SCALE };
     cvr_host::log!(
-        "[vr_perks] native VR finisher window started: kind={kind:?} target={tid:#x} shape={:?} dirCode={dir_code} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1} slowmo={target_speed:.2} dur={EXEC_WINDOW_SECS:.1}s [{diag}]\n",
+        "[vr_perks] native VR finisher window started: kind={kind:?} target={tid:#x} shape={:?} dirCode={dir_code} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1} slowmo={target_speed:.2} dur={duration:.1}s [{diag}]\n",
         shape_name.as_deref().unwrap_or("none"),
         hit_pos[0],
         hit_pos[1],
@@ -1454,7 +1456,7 @@ fn apply_execution_followup_slash(
     true
 }
 
-/// End the 4.0 s execution window: restore time dilation, remove stun, apply final dismemberment if none
+/// End the execution window: restore time dilation, remove stun, apply final dismemberment if none
 /// happened yet, and kill cleanly on the spot (ZERO ragdoll launch!).
 fn finish_execution_window(player: &Handle, mut exec: ActiveExecution, now: f64) {
     with_fin(|s| {
@@ -3225,7 +3227,7 @@ pub(super) fn tick(ctx: &VrPerkContext) {
             }
         }
     }
-    // 1. Process fallback pending native finishers, 4.0 s execution window expiry, deferred impulses & slow-mo timers.
+    // 1. Process fallback pending native finishers, execution window expiry, deferred impulses & slow-mo timers.
     let (pending_native, expired_exec, ready_impulses) = if PENDING_ASYNC.load(Ordering::Relaxed) {
         with_fin(|s| {
             s.clock = ctx.now;
@@ -3372,7 +3374,7 @@ pub(super) fn tick(ctx: &VrPerkContext) {
         }
     }
 
-    // 3. Scan for nearest eligible VR finisher target (skip while actively slashing inside the 4.0 s execution window).
+    // 3. Scan for nearest eligible VR finisher target (skip while actively slashing inside the execution window).
     let (should_scan, dev_force, has_target, has_sling) = with_fin(|s| {
         s.clock = ctx.now;
         let skip_unarmed_idle = ctx.weapon_class == WeaponClass::None && !ctx.in_combat && !s.dev_force_eligible;

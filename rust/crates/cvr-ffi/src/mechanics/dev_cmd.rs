@@ -944,7 +944,7 @@ const COMMAND_DOCS: &[CmdDoc] = &[
     CmdDoc { template: "vrperks quake trigger", desc: "Simulate R3 tap for Quake (ground) / Superhero Landing (air)", run_immediately: true },
     CmdDoc { template: "vrperks quake clear_cd", desc: "Clear 10 s GroundSlamCooldown immediately", run_immediately: true },
     CmdDoc { template: "vrperks perf", desc: "Print per-subsystem VR Perks frame timings", run_immediately: true },
-    CmdDoc { template: "bp status", desc: "Blade Protocol 1.5.1 status (bp deploy|retract|hybrid|heat|blood|chiburi|backflip|scratch|perf)", run_immediately: true },
+    CmdDoc { template: "bp status", desc: "Blade Protocol 1.5.1 status (bp deploy|retract|heat|blood|chiburi|backflip|scratch|perf)", run_immediately: true },
     CmdDoc { template: "pierce status", desc: "VR Melee Piercing & Impaling (pierce status|perf|stab [zone]|push <m> [dmg|kill]|twist|slice|dual_stab|drop_mode on|off|drop|reclaim|throw_knife|stick_world|pull [rip]|on|off)", run_immediately: true },
     CmdDoc { template: "vrperks enable 1", desc: "Enable/disable VR Perks (1/0) for ABBA profiling", run_immediately: false },
     CmdDoc { template: "perk Reflexes_Right_Milestone_3 3", desc: "Force-buy a specific NewPerk to level", run_immediately: false },
@@ -1164,8 +1164,6 @@ pub(super) fn dev_window(frame: [f32; 2]) {
                         preset_button("Throw Into Wall", "pierce throw_world", true, &mut run_preset);
                         preset_button("Pull Out", "pierce pull", true, &mut run_preset);
 
-                        preset_button("Hybrid Mantis ON", "bp hybrid on 0", false, &mut run_preset);
-                        preset_button("Hybrid Mantis OFF", "bp hybrid off 0", true, &mut run_preset);
                         preset_button("Chiburi Flick", "bp chiburi", true, &mut run_preset);
                     }
 

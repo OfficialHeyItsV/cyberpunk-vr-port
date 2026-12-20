@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r169](RELEASE-169.md) for current changes and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r170](RELEASE-170.md) for current changes and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -252,3 +252,8 @@ See the [release notes, downloads and known limitations](RELEASE-166.md).
 - [r167](RELEASE-167.md) added a free-arm Mantis Blade alongside a gun or katana, wall kicks, persistent heat and blood, and gesture finishers.
 - [r168 and r169](RELEASE-169.md) restore one air jump after a wall kick and add a curved katana glow. Gesture finishers protect the player and hold the target in place for up to four seconds. They support repeated stabs, arm cuts, a one-hit head finish and up to eight strikes.
 - [Controls and settings](INSTALL.md#blade-controls-and-tuning) cover gesture speed, hit count, contact resistance and Hybrid mode.
+
+## Changes in r170
+
+- [Gesture finishers](RELEASE-170.md#gesture-finishers) allow up to ten strikes over five seconds. Hybrid is disabled even when an older settings file enables it.
+- Look toward your next landing as you press Jump. Wall runs follow shallow bends and use the body’s distance from the wall. Long locked leaps leave more space between you and the target.

@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r169. See [the r169 release notes](RELEASE-169.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r170. See [the r170 release notes](RELEASE-170.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r170](RELEASE-170.md) | Extend gesture executions to five seconds and ten hits. Disable Hybrid. Steer wall jumps with head direction, follow wall bends and land long lunges farther from the target. |
 | [r169](RELEASE-169.md) | Extend gesture reach to 3 meters. Add player protection, a new sound and up to eight hits at 15% world speed. One head hit ends the combo. |
 | [r168](RELEASE-169.md#what-changed-since-r167) | Restore the air jump after a wall kick, rebuild the katana glow, stabilize the finisher target, support repeated stabs and arm cuts, and add native Berserk visuals. Included in r169. |
 | [r167](RELEASE-167.md) | Introduce Hybrid mode, wall kicks, gesture finishers, persistent katana heat and blood, and portable builds. |
