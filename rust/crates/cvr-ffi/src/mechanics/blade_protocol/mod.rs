@@ -118,8 +118,8 @@ pub(super) fn options() -> &'static BladeOptions {
             if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
         }
         BladeOptions {
-            combo_speed: data["combo_speed"].as_f64().unwrap_or(0.5).clamp(0.15,1.),
-            combo_hits: data["combo_hits"].as_u64().unwrap_or(5).clamp(1,20) as u32,
+            combo_speed: data["combo_speed"].as_f64().unwrap_or(0.15).clamp(0.15,1.),
+            combo_hits: data["combo_hits"].as_u64().unwrap_or(8).clamp(1,8) as u32,
             resistance: enabled("resistance"),
         }
     })
@@ -627,6 +627,14 @@ pub fn register_finisher_execution(tid: u64, active: bool) {
     }
 }
 
+/// An interrupted gesture is not a completed police execution.
+pub(super) fn cancel_finisher_execution(tid: u64) {
+    if let Some(fg) = FIN_GUARDS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        fg.exec_guarded.remove(&tid);
+        fg.police_finish.remove(&tid);
+    }
+}
+
 fn is_combo_guarded(tid: u64, now: f64) -> bool {
     if tid == 0 {
         return false;
@@ -644,6 +652,9 @@ fn on_npc_resurrected(call: &mut Call) {
         return;
     }
     let tid = crate::mechanics::melee::entity_id(&npc);
+    if super::vr_perks::gesture_target(tid) {
+        return;
+    }
     let now = crate::mechanics::melee::real_time();
     let guarded = {
         let mut g = FIN_GUARDS.lock().unwrap_or_else(|e| e.into_inner());

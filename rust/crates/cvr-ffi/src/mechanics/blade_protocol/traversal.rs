@@ -139,19 +139,50 @@ const RELEASE_PAIR: f64 = 0.145;
 // exactly once, including a press just after the last contact with the wall.
 static KICK_OPEN: AtomicBool = AtomicBool::new(false);
 static KICK_PRESSED: AtomicBool = AtomicBool::new(false);
+// The wall impulse owns vertical velocity, so a normal jump would be
+// overwritten on the next tracking frame. Spend one fresh press on the
+// trajectory itself, after the kick button has come up.
+static AIR_CREDIT: AtomicBool = AtomicBool::new(false);
+static AIR_RELEASED: AtomicBool = AtomicBool::new(false);
+static AIR_PRESSED: AtomicBool = AtomicBool::new(false);
+static AIR_SPENT: AtomicBool = AtomicBool::new(false);
+
+fn wall_credit(on: bool) {
+    AIR_CREDIT.store(false, Ordering::Release);
+    AIR_RELEASED.store(false, Ordering::Release);
+    AIR_PRESSED.store(false, Ordering::Release);
+    if on {
+        AIR_SPENT.store(false, Ordering::Release);
+        AIR_CREDIT.store(true, Ordering::Release);
+    }
+}
+
+fn repeat_jump(flight: &mut Flight) {
+    // Preserve tangential motion and the outward kick. Only the vertical
+    // component restarts, including when the first arc was descending.
+    flight.time = 0.;
+    flight.launch[2] = 6.35;
+    flight.entry = flight.launch;
+}
 
 pub(super) fn jump_window_active() -> bool {
     KICK_OPEN.load(Ordering::Acquire)
 }
 
 fn jump_input(si: &Handle) {
-    if KICK_OPEN.load(Ordering::Acquire) && !si.is_null()
-        && r::b(si,"IsActionJustPressed",&[A::Name(CName::hashed("Jump").0)]) {
-        KICK_PRESSED.store(true,Ordering::Release);
+    let kick = KICK_OPEN.load(Ordering::Acquire);
+    if si.is_null() || !(kick || AIR_CREDIT.load(Ordering::Acquire)) { return; }
+    let pressed = r::b(si,"IsActionJustPressed",&[A::Name(CName::hashed("Jump").0)]);
+    if kick {
+        if pressed { KICK_PRESSED.store(true,Ordering::Release); }
+    } else if !pressed {
+        AIR_RELEASED.store(true, Ordering::Release);
+    } else if AIR_RELEASED.load(Ordering::Acquire) {
+        AIR_PRESSED.store(true, Ordering::Release);
     }
 }
 pub fn on_wall_jump_decision(call: &mut Call) {
-    if KICK_OPEN.load(Ordering::Acquire) {
+    if KICK_OPEN.load(Ordering::Acquire) || AIR_CREDIT.load(Ordering::Acquire) {
         jump_input(&call.arg_handle(1));
         call.set_result_bool(false);
     } else {
@@ -604,6 +635,8 @@ impl TraversalState {
     }
 
     pub fn reset(&mut self) {
+        wall_credit(false);
+        AIR_SPENT.store(false,Ordering::Release);
         close_kick();
         self.release_all_holds();
         cvr_rig::vrik::roomscale_move::clear_blade_traversal();
@@ -657,6 +690,8 @@ impl TraversalState {
     }
 
     pub(super) fn interrupt(&mut self) {
+        wall_credit(false);
+        AIR_SPENT.store(false,Ordering::Release);
         close_kick();
         self.kick=None;
         self.upward_release=[f64::NEG_INFINITY;2];
@@ -781,6 +816,7 @@ impl TraversalState {
 
         let climb_on = cfg.climb_enabled.load(Ordering::Relaxed);
         if !climb_on || !snap.valid {
+            wall_credit(false);
             close_kick();
             self.kick=None;
             self.lip=None;
@@ -829,6 +865,7 @@ impl TraversalState {
                     NO_FALL_FX.store(true,Ordering::Release);
                     TRAVERSAL_ACTIVE.store(true,Ordering::Release);
                     self.flight=Some(kick);
+                    wall_credit(true);
                 }
                 return heat_gain;
             } else if !valid {
@@ -1015,6 +1052,7 @@ impl TraversalState {
         if anchored_count > 0 {
             let n = norm3(avg_wall_n);
             let inv = 1.0 / (anchored_count as f32);
+            wall_credit(false);
             self.flight = None;
             let mut climb_v = v3_mul(v3_add(pull_vel, correction), inv);
             // At a seam let the newest plant choose the movement plane.
@@ -1230,6 +1268,7 @@ impl TraversalState {
                 }
             }
             self.upward_release=[f64::NEG_INFINITY;2];
+            wall_credit(flight.as_ref().is_some_and(|f| f.wall_jump));
             self.flight = flight;
             self.climb_velocity = [0.;3];
             if self.flight.is_some() {
@@ -1254,6 +1293,19 @@ impl TraversalState {
         if let Some(flight) = self.flight.as_mut() {
             let landed = flight.wall_jump && flight.time > 0.12
                 && (!airborne || (flight.time * flight.gravity >= flight.launch[2] && floor_under_feet(snap.body_origin)));
+            if !landed && airborne && flight.wall_jump && AIR_PRESSED.swap(false,Ordering::AcqRel)
+                && AIR_CREDIT.swap(false,Ordering::AcqRel) {
+                repeat_jump(flight);
+                WALL_AIR_RESET.store(false, Ordering::Release);
+                AIR_SPENT.store(true, Ordering::Release);
+                self.no_fall_until = now + 1.5;
+                self.jump_count += 1;
+                play_sound(player,"lcm_player_double_jump");
+                play_haptic(3,0.53,24.);
+                if crate::mechanics::melee::melee_trace_on() {
+                    cvr_host::log!("[traverse] air jump after wall kick v={:?}\n", flight.launch);
+                }
+            }
             if let Some(v) = flight.step(dt).filter(|_| !landed) {
                 cvr_rig::vrik::roomscale_move::set_blade_traversal(v,true,true,65);
                 NO_FALL_FX.store(true,Ordering::Release);
@@ -1261,6 +1313,7 @@ impl TraversalState {
                 return heat_gain;
             }
             self.flight = None;
+            wall_credit(false);
             cvr_rig::vrik::roomscale_move::clear_blade_traversal();
         }
 
@@ -1296,6 +1349,7 @@ impl TraversalState {
             cvr_host::log!("[traverse] mantle released={} delta={:?}\n", self.lip.is_some(), delta);
         }
         self.release_all_holds();
+        wall_credit(false);
         self.flight = None;
         self.kick = None;
         close_kick();
@@ -1527,8 +1581,13 @@ pub fn on_locomotion_air_update(call: &mut Call) {
     let sc = call.arg_handle(1);
     let si = call.arg_handle(2);
     jump_input(&si);
-    if WALL_AIR_RESET.swap(false, Ordering::AcqRel) && !sc.is_null() {
-        rt::call(&sc, "SetPermanentIntParameter", &[A::Name(CName::hashed("currentNumberOfJumps").0), A::N(1.0), A::B(true)]);
+    if !sc.is_null() {
+        let reset = WALL_AIR_RESET.swap(false, Ordering::AcqRel);
+        let spent = AIR_SPENT.swap(false, Ordering::AcqRel);
+        if spent || reset {
+            rt::call(&sc, "SetPermanentIntParameter", &[A::Name(CName::hashed("currentNumberOfJumps").0),
+                A::N(if reset {1.0} else {2.0}), A::B(true)]);
+        }
     }
     if NO_FALL_FX.load(Ordering::Acquire) && !sc.is_null() && !si.is_null() {
         let this = call.this();
@@ -1579,6 +1638,21 @@ mod tests {
         for sign in [-1., 1.] {
             let kick = wall_kick([sign,0.,0.],[0.,1.,0.],[0.,10.,-3.]);
             assert_eq!(kick.launch, [sign*7.8105,12.032,6.573]);
+        }
+    }
+
+    #[test]
+    fn second_press_renews_height_without_erasing_kick() {
+        for hz in [30, 45, 72, 90, 144] {
+            let dt = 1./hz as f32;
+            let mut f = wall_kick([1.,0.,0.],[0.,1.,0.],[0.,10.,-3.]);
+            for _ in 0..(hz*3/5) { f.step(dt).unwrap(); }
+            let v = f.step(dt).unwrap();
+            assert!(v[2] < 0.);
+            repeat_jump(&mut f);
+            let boost = f.step(dt).unwrap();
+            assert!(boost[2]>6.);
+            assert_eq!(&v[..2], &boost[..2]);
         }
     }
 

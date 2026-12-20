@@ -63,3 +63,7 @@ We used the low-resolution in-game inventory PNGs to refine the shapes, colors a
 ## Opening audio
 
 The project owner supplied and approved the six recordings used for the soda can, stopper, crown cap, screw cap, plastic tear and chip crunch. The runtime copies are processed WAV files. The chip sound uses only the first crunch.
+
+## Gesture finisher audio
+
+The activation cue uses the supplied “Sci-Fi Weapon Single Shot Warped 06” by David Dumais Audio (316417). The in-game file is a 48 kHz stereo PCM conversion with the leading silence trimmed.

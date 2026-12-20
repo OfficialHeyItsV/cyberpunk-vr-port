@@ -1610,7 +1610,7 @@ impl HandThermalBlood {
 
 fn katana_mask(stage: i32, tier: u8) -> u64 {
     let blood = if tier==0 {0} else {1u64 << (tier.min(3)-1)};
-    let heat = if stage<=0 {0} else {1u64 << (2+stage.min(8))};
+    let heat = if stage<=0 {0} else {0x3fu64 << (3+6*(stage.min(8)-1))};
     blood | heat
 }
 
@@ -1620,7 +1620,13 @@ fn overlay_keeps_stains_and_eight_heat_levels_separate() {
         for stain in 0..=3 {
             let mask = katana_mask(stage,stain);
             assert_eq!((mask&7).count_ones(),u32::from(stain!=0));
-            assert_eq!(mask>>3,if stage==0 {0} else {1<<(stage-1)});
+            let band=mask>>3;
+            assert_eq!(band.count_ones(),if stage==0 {0} else {6});
+            if stage>0 {
+                assert_eq!(band.trailing_zeros(),6*(stage as u32-1));
+                assert_eq!(band & (katana_mask(stage-1,0)>>3),0);
+                assert!(mask < (1u64 << 51));
+            }
         }
     }
 }

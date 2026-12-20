@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r166](RELEASE-166.md) for current changes and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r169](RELEASE-169.md) for current changes and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -246,3 +246,9 @@ See the [controls, technical changes and verification](RELEASE-160.md).
 - World UI projection and settings persistence work with 2.50. Overlay fence checks and GPU telemetry handle device loss. Optional integrations address job markers, charge extensions and melee gore.
 
 See the [release notes, downloads and known limitations](RELEASE-166.md).
+
+## Changes in r167 through r169
+
+- [r167](RELEASE-167.md) added a free-arm Mantis Blade alongside a gun or katana, wall kicks, persistent heat and blood, and gesture finishers.
+- [r168 and r169](RELEASE-169.md) restore one air jump after a wall kick and add a curved katana glow. Gesture finishers protect the player and hold the target in place for up to four seconds. They support repeated stabs, arm cuts, a one-hit head finish and up to eight strikes.
+- [Controls and settings](INSTALL.md#blade-controls-and-tuning) cover gesture speed, hit count, contact resistance and Hybrid mode.

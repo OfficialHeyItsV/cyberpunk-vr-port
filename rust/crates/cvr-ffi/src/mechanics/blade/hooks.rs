@@ -26,6 +26,22 @@ fn protection(shape: rpg::Shape) -> bool {
     r::is_a(&data, "HitData_Base") && rt::field(&data, "m_hitShapeType").and_then(|v| v.num()) == Some(ev("HitShape_Type", "ProtectionLayer"))
 }
 
+// A gesture execution owns the victim's health. Keep the existing
+// sweep, occlusion and per-stroke claims, then convert the one accepted
+// shape into a combo contact before normal damage, launch and proc rules.
+fn combo_contact(hit:&Handle, blade:&Handle, tid:u64, thrust:bool) {
+    let Some(k) = key_of(blade) else {return};
+    let Some(side) = store(|s|s.attacks.get(&k).map(|a|a.contact_hand)) else {return};
+    let (shape,pos) = rpg::hit_primary_shape(hit);
+    let Some(pos) = pos else {return};
+    let dir=rt::field(hit,"hitDirection").map(|f| {
+        // SAFETY: gameHitEvent.hitDirection is a Vector4, as in melee::extract_native_hit_impact.
+        let d=unsafe {*(f.ptr as *const [f32;4])};
+        [d[0] as f64,d[1] as f64,d[2] as f64]
+    }).filter(|d|d.iter().all(|f|f.is_finite())).unwrap_or([0.,0.,0.]);
+    super::super::vr_perks::gesture_contact(tid,pos,dir,shape,side,thrust);
+}
+
 /// DamageSystem.ProcessPipeline: a VR melee attack enters the damage pipeline only for the person it was made for,
 /// once; a blade impact only with the native hit shape at the blade (nearest the swept segment, the follow-through's
 /// own, the edge cut's proven chord), no protection layer in front of it -- that one shape is all the hit keeps.
@@ -33,6 +49,9 @@ fn process_pipeline(call: &mut Call) {
     let _g = lock();
     let hit = call.arg_handle(0);
     let data = hit_data(&hit);
+    let guarded = super::super::vr_perks::gesture_live() && !projection(&hit)
+        && super::super::vr_perks::gesture_target(eid(&hit_target(&hit)));
+    if guarded { call.skip(); }
     if data.is_null() || !is_melee(&data) {
         return;
     }
@@ -88,6 +107,10 @@ fn process_pipeline(call: &mut Call) {
                 // MEL-04 (r71): the shape the stroke crossed
                 if let Some(shapes) = shapes.as_ref() {
                     keep_crossed(shapes, &blade, contact);
+                    if guarded && eid(&target)==contact && rpg::shapes_of(shapes).first().is_some_and(|s|
+                        !protection(*s) && rpg::valid_zone(*s)) {
+                        combo_contact(&hit,&blade,contact,false);
+                    }
                 }
             }
             return;
@@ -254,6 +277,11 @@ fn process_pipeline(call: &mut Call) {
     i.claimed = true; // the shape reserved: not yet a hit, nor a combo step
     if let Some(e) = &i.entry {
         e.borrow_mut().claimed = true;
+    }
+    let thrust=i.thrust;
+    drop(i);
+    if guarded && parent==0 {
+        combo_contact(&hit,&blade,impact_target,thrust);
     }
 }
 fn keep_crossed(shapes: &Val, attack: &Handle, target: u64) {
@@ -454,7 +482,7 @@ fn reaction_type(call: &mut Call) {
         let _g = lock();
         severity_cap(&hit, &npc)
     };
-    if !npc.is_null() && pierce::is_npc_pierced(eid(&npc)) {
+    if !npc.is_null() && (super::super::vr_perks::gesture_target(eid(&npc)) || pierce::is_npc_pierced(eid(&npc))) {
         cap = 0;
     } else if !is_seated && !super::super::vr_perks::is_execution_target(eid(&npc))
         && super::super::melee_force::reaction(call, &hrc, &hit, &npc, &|| first_zone(&hit)) {

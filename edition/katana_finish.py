@@ -1,4 +1,4 @@
-"""Generate the r167 curved edge and stain masks with the port's vertex layout.
+"""Generate the r168 curved edge and stain masks with the port's vertex layout.
 
 Run WolvenKit.CLI convert serialize on a copy of hybrid.mesh. Pass that JSON
 and the requested finish.mesh.json here, then convert deserialize the result.
@@ -38,9 +38,15 @@ def glow(red, green, blue, strength):
     }
 
 
-# Digitally approximate the steel colour progression from dull red to yellow-white.
-HEAT = [(178, 19, 4, .08), (221, 26, 4, .11), (253, 43, 3, .15), (255, 67, 9, .20),
-        (255, 95, 12, .26), (255, 127, 19, .33), (255, 165, 42, .41), (255, 207, 110, .5)]
+# Six contiguous isotherms per stage. The last two go incandescent only
+# near the point, leaving a cooler red core towards the guard.
+PALETTE = [
+    (132, 8, 3, .15), (178, 10, 2, .26), (223, 14, 2, .44),
+    (233, 12, 1, .56), (240, 11, 1, .73), (245, 11, 2, .94),
+    (252, 12, 2, 1.20), (254, 14, 2, 1.60), (255, 33, 2, 2.10),
+    (255, 66, 3, 2.54), (255, 120, 15, 3.10), (255, 178, 45, 3.64),
+    (255, 232, 145, 3.86),
+]
 
 
 def build(doc):
@@ -52,7 +58,7 @@ def build(doc):
     vb, ib, chunks, names = bytearray(), bytearray(), [], []
     root["externalMaterials"] = [root["externalMaterials"][1]]
     assert root["externalMaterials"][0]["DepotPath"]["$value"].endswith("matte.mi")
-    root["localMaterialBuffer"]["materials"] = [glow(*h) for h in HEAT]
+    root["localMaterialBuffer"]["materials"] = [glow(*h) for h in PALETTE]
     root["materialEntries"] = []
     off, scale = (0, -.02, .46), (.011, .05, .45)
     for j, k in enumerate("XYZ"):
@@ -73,7 +79,8 @@ def build(doc):
     def emit(level):
         hot = level >= 3
         names.append(name(("heat" if hot else "stain") + str(level)))
-        root["materialEntries"].append({"$type": "CMeshMaterialEntry", "index": max(0, level-3),
+        stage, band = divmod(max(0, level-3), 6)
+        root["materialEntries"].append({"$type": "CMeshMaterialEntry", "index": stage + band,
                                         "isLocalInstance": int(hot), "name": names[-1]})
         positions, tex, normals = bytearray(), bytearray(), bytearray()
         rand = random.Random(3356)
@@ -92,15 +99,23 @@ def build(doc):
 
         for side in (-1,1):
             if hot:
-                # The hot band grows from the point down the cutting edge.
-                start = .62 - .083*(level-3)
+                # Each neighbouring strip shares both boundary curves and
+                # subdivision points. The glow wraps both faces of the bevel.
+                start = .53 - .073*stage
                 prev = None
-                for j in range(65):
-                    t = start + (1.-start)*j/64
-                    width = (.23 + .095*(level-3)) * (.58 + .42*math.sin(j*.027))
-                    rim = .97 - .14*max(0, 1.-j/4)
-                    row = (t,rim - width*min(1.,.10+j/4)+.05*math.sin(t*43),rim)
-                    if prev:
+                for j in range(97):
+                    p = j/96
+                    t = start + (1.-start)*p
+                    rim = 1.015
+                    width = (.75 + .177*stage)*(.39+.61*math.sqrt(p))
+                    width *= min(1.,.06+9*p)
+                    width *= 1.+.019*math.sin(39*t)+.012*math.sin(77*t)
+                    # More of the hot zones appear as the steel narrows at the tip.
+                    def boundary(k):
+                        radius = max(0.,min(1.,(k - 1.85*p)/(2.85+1.30*p)))
+                        return rim-width*(1.-radius)
+                    row = (t,boundary(band),boundary(band+1))
+                    if prev and (row[1]<row[2] or prev[1]<prev[2]):
                         patch(prev,row,side,1,0.)
                     prev = row
             else:
@@ -129,7 +144,7 @@ def build(doc):
         chunk["numVertices"] = chunk["numIndices"] = count
         chunks.append(chunk)
 
-    for i in range(11):
+    for i in range(3 + 8*6):
         emit(i)
     root["appearances"][0]["Data"]["chunkMaterials"] = names
     header["renderChunkInfos"] = chunks

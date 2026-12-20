@@ -794,7 +794,7 @@ fn deliver(pl: &Handle, side: i32, contact: V3, target: V3, target_id: u64, radi
     if let Some(h) = hybrid {
         super::blade_protocol::hybrid::register_hybrid_attack(att.instance as usize, target_id, real_time(), h);
     }
-    super::blade::note_attack(&att, target_id, impact.clone(), swing.chain);
+    super::blade::note_attack(&att, target_id, impact.clone(), swing.chain, side as usize);
     let geometry = vec![v4(contact, 1.0), v4(target, 1.0), v4(start, 1.0), v4(dir, range)];
     let wid = item_id(&swing.weapon);
     with(pl, |c| {
@@ -1219,6 +1219,13 @@ fn deal_damages(call: &mut Call) {
     }
     let tid = entity_id(&target);
     if tid == 0 {
+        return;
+    }
+    // Protect against scripted damage that bypasses ProcessPipeline as well.
+    if super::vr_perks::gesture_target(tid) {
+        if let Some(d) = rt::field(&hit, "attackComputed").map(|v|v.handle()).filter(|c|!c.is_null()) {
+            rt::call(&d, "MultAttackValue", &[A::N(0.)]);
+        }
         return;
     }
     let exec_target = super::vr_perks::is_execution_target(tid);

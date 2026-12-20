@@ -1,9 +1,12 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r166. See [the r166 release notes](RELEASE-166.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r169. See [the r169 release notes](RELEASE-169.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r169](RELEASE-169.md) | Extend gesture reach to 3 meters. Add player protection, a new sound and up to eight hits at 15% world speed. One head hit ends the combo. |
+| [r168](RELEASE-169.md#what-changed-since-r167) | Restore the air jump after a wall kick, rebuild the katana glow, stabilize the finisher target, support repeated stabs and arm cuts, and add native Berserk visuals. Included in r169. |
+| [r167](RELEASE-167.md) | Introduce Hybrid mode, wall kicks, gesture finishers, persistent katana heat and blood, and portable builds. |
 | [r166](RELEASE-166.md) | Double wall-run time, add a Jump kick and two-arm boosts, improve ceiling depth and ledge catches, refine the climbing stance and allow locks on unaware enemies. |
 | r165 | Protect charged leap landings, restore heading, validate katana follow-through, reverse knife spin direction and animate wall running and climbing. |
 | r164 | Increase blade retention, open the hand during knife turns, extend the leap search and arc, use the native charge sound and restrict hybrid blades. |

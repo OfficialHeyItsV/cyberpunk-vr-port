@@ -250,6 +250,7 @@ pub(super) struct Entry {
     pub ended_clear: bool,
     pub prior_serial: u32,
     turn: swipe::Turn,
+    restab: swipe::Restab,
 }
 /// VrBladeImpact (with vrport_blade_rpg's fields): one native effect's contact.
 #[derive(Default)]
@@ -451,6 +452,7 @@ struct AttackInfo {
     /// its record's id: the hit's attack is the effect's copy of it, found by its record
     record: u64,
     contact_target: u64,
+    contact_hand: usize,
     contact_claimed: bool,
     impact: Option<Sh<Impact>>,
     _light_chain: bool,
@@ -556,7 +558,7 @@ fn next_joint_serial() -> u32 {
 }
 /// The attack's fields set when it is made (VRCyberwareAttack): the person it is for, its blade impact, whether it is
 /// a light stroke of the combo chain. Kept while its ticket can be matched (and a while after).
-pub(super) fn note_attack(attack: &Handle, target: u64, impact: Option<Sh<Impact>>, light_chain: bool) {
+pub(super) fn note_attack(attack: &Handle, target: u64, impact: Option<Sh<Impact>>, light_chain: bool, contact_hand: usize) {
     let _g = lock();
     let now = super::gesture_time::now();
     let record = record_of(attack);
@@ -566,7 +568,7 @@ pub(super) fn note_attack(attack: &Handle, target: u64, impact: Option<Sh<Impact
         s.copies.retain(|_, (_, k)| live.contains(k));
         s.bound_copies.retain(|k| s.copies.contains_key(k));
         s.seated.retain(|_, t| (now - *t).abs() <= 5.0);
-        s.attacks.insert(attack.instance as usize, AttackInfo { _attack: attack.clone(), record, contact_target: target, contact_claimed: false, impact, _light_chain: light_chain, at: now });
+        s.attacks.insert(attack.instance as usize, AttackInfo { _attack: attack.clone(), record, contact_target: target, contact_hand, contact_claimed: false, impact, _light_chain: light_chain, at: now });
     });
 }
 /// MEL-33 (r94): the player leaves the world (a load): the blade lets go of everything it holds of it -- the lodged
@@ -1031,6 +1033,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     // A sword may reverse while the previous contact still overlaps.
     // Only the tracked hand can rearm it, never enemy or camera movement.
     let mut turning = false;
+    let mut restab = false;
     let mut exiting = 0;
     if sword && !last.is_null() {
         if let Some(e) = &prev_entry {
@@ -1039,8 +1042,22 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             } else {
                 e.borrow_mut().turn.returned(tracked, now)
             };
-            turning = reversed && !passive && super::melee_force::fast_enough(speed)
-                && previous.as_ref().is_some_and(|p| !p.borrow().thrust);
+            let prior_axis = if katana && super::vr_perks::gesture_live() && e.borrow().claimed
+                && super::vr_perks::gesture_target(eid(&last))
+            {
+                previous.as_ref().and_then(|p| {
+                    let prior = p.borrow();
+                    prior.thrust.then(|| norm(&sub(&prior.end_b, &prior.end_a)))
+                })
+            } else { None };
+            if let Some(axis) = prior_axis {
+                let drive = e.borrow_mut().restab.advance(&axis, &tracked, motion.seconds);
+                restab = drive && !passive && super::melee_force::fast_enough(speed)
+                    && dot(&axis, &norm(&sub(b_, a))) > 0.60;
+                if restab { why("combo thrust rearmed inside previous shape"); }
+            }
+            turning = restab || (reversed && !passive && super::melee_force::fast_enough(speed)
+                && previous.as_ref().is_some_and(|p| !p.borrow().thrust));
             let comp = hit_representation(&last);
             let present = bn::blade_contact(comp.instance.cast(), &[p3(&cur_start), p3(b_), p3(&cur_start), p3(b_)], None, skin);
             if present[3] < 0.5 {
@@ -1276,6 +1293,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                     // A forward-moving grip alone does not make a rotating sweep a puncture.
                     thrust = hand_forward && (!katana || forward >= 0.65 * len(&tip_motion));
                 }
+                thrust |= restab && super::vr_perks::gesture_target(npc_id);
                 let stealth_intent = thrust || super::belt::shared(if hand_side(pl) == 0 { 154 } else { 160 }) > 0.50;
                 let sweep_from = lerp(&prev_start, old_b, overlap[1]);
                 let sweep_to = lerp(&cur_start, b_, overlap[1]);

@@ -8,7 +8,7 @@
 //!    `base\gameplay\gui\widgets\mappins\stealth\stealth_default_mappin.inkwidget`, sitting directly above
 //!    the enemy's red overhead arrow `objectMarker` on the exact same stereo-lifted enemy mappin layer!).
 //!
-//! Strike VR finishers open a 4.0 s interactive execution window with gentle slow-mo (0.50x), directional
+//! Strike VR finishers open a 4.0 s interactive execution window with slow motion, directional
 //! native `ForcedHitReactionEvent` stagger animations matching each strike's travel vector, free follow-up
 //! slashing/dismemberment, and a clean on-spot collapse (no ragdoll launch into orbit).
 
@@ -44,6 +44,7 @@ const SCAN_INTERVAL_LOCKED: f64 = 0.20; // 5 Hz rescan when already locked on a 
 const SCAN_INTERVAL_COMBAT: f64 = 0.10; // 10 Hz search in combat / dev_force when no target locked yet
 const SCAN_INTERVAL_IDLE: f64 = 1.00;   // 1 Hz out of combat
 const STRIKE_RANGE: f64 = 3.6;
+const GESTURE_RANGE: f64 = 3.0;
 const SLING_GRAB_RANGE: f64 = 1.85;
 const SLING_RELEASE_THRESH: f32 = 0.35;
 const SLING_FAST_SWING_SINGLE_RELEASE: f64 = 1.8;
@@ -69,6 +70,128 @@ static PENDING_ASYNC: AtomicBool = AtomicBool::new(false);
 static HAS_ACTIVE_CUE: AtomicBool = AtomicBool::new(false);
 static HAS_PENDING_NATIVE: AtomicBool = AtomicBool::new(false);
 static ACTIVE_EXEC_TID: AtomicU64 = AtomicU64::new(0);
+static GESTURE_TARGET: AtomicU64 = AtomicU64::new(0);
+struct Contact {
+    tid: u64, pos: V3, dir: V3, shape: Option<String>, side: usize, thrust: bool,
+}
+// Damage hooks run under the blade lock. Transfer confirmed contacts to
+// the main tick without re-entering the game or taking the finisher lock.
+static CONTACTS: Mutex<Vec<Contact>> = Mutex::new(Vec::new());
+
+pub(in crate::mechanics) fn gesture_live() -> bool { GESTURE_TARGET.load(Ordering::Acquire) != 0 }
+pub(in crate::mechanics) fn gesture_target(tid: u64) -> bool {
+    tid != 0 && GESTURE_TARGET.load(Ordering::Acquire) == tid
+}
+pub(in crate::mechanics) fn gesture_contact(tid: u64, pos: V3, dir: V3, shape: Option<String>, side: usize, thrust: bool) {
+    let mut q = CONTACTS.lock().unwrap_or_else(|p| p.into_inner());
+    if gesture_target(tid) && q.len() < 16 && side < 2 {
+        q.push(Contact {tid, pos, dir, shape, side, thrust});
+    }
+}
+
+fn gesture_protection(tid: u64, on: bool) {
+    let god = super::super::game_system("GetGodModeSystem");
+    let ty = r::ev("gameGodModeType", "Immortal");
+    if god.is_null() || ty < 0. || tid == 0 { return; }
+    rt::call(&god, if on {"AddGodMode"} else {"RemoveGodMode"},
+        &[A::P((&tid as *const u64).cast()), A::N(ty), A::Name(cname("VRBladeCombo"))]);
+}
+// Only a player visual. Applying the underlying status would also grant
+// Berserk stats, block equipment and spend or reset cyberware charges.
+struct ExecutionVisual {
+    owner: WeakHandle,
+    name: u64,
+}
+
+fn already_playing(player: &Handle, name: u64) -> bool {
+    super::has_status_tag(player, "BerserkBuff")
+        || super::has_status_effect(player, "BaseStatusEffect.BerserkPlayerBuff")
+        || super::has_status_effect(player, "BaseStatusEffect.AdvancedBerserkPlayerBuff")
+        || (name == cname("perk_edgerunner")
+            && super::has_status_effect(player, "BaseStatusEffect.Tech_Master_Perk_3_Buff"))
+}
+
+impl ExecutionVisual {
+    fn start(player: &Handle) -> Option<Self> {
+        // Read the same VFX record as GameObject.StartStatusEffectVFX.
+        // In game 2.50 the equipped implant uses AdvancedBerserkPlayerBuff.
+        let name = ["BaseStatusEffect.AdvancedBerserkPlayerBuff", "BaseStatusEffect.BerserkPlayerBuff"]
+            .into_iter()
+            .find_map(|id| {
+                let record = rt::record(id);
+                let fx = rt::obj(&record, "GetVFXItemHandle", &[A::N(0.)]);
+                let v = rt::call(&fx, "Name", &[])?;
+                let hash = Val::of(&v).name_hash();
+                (hash != 0).then_some(hash)
+            })
+            .unwrap_or_else(|| cname("berserk"));
+        if already_playing(player, name) {
+            return None;
+        }
+        rt::static_call("GameObjectEffectHelper", "StartEffectEvent", &[A::H(player), A::Name(name)]);
+        if super::super::melee::melee_trace_on() {
+            cvr_host::log!("[gesture] native visual started {}\n", CName(name).text());
+        }
+        Some(Self { owner: WeakHandle::from_handle(player), name })
+    }
+
+    fn stop(&self) {
+        let player = self.owner.lock();
+        if player.is_null() || already_playing(&player, self.name) {
+            return;
+        }
+        // Remove only our own layer. Kerenzikov and Sandevistan keep their
+        // individual dilation keys, visual timelines and remaining charges.
+        // If either expired in the meantime, do not restart it.
+        rt::static_call("GameObjectEffectHelper", "StopEffectEvent", &[A::H(&player), A::Name(self.name)]);
+        if super::super::melee::melee_trace_on() {
+            let ts = super::super::game_system("GetTimeSystem");
+            let active = |reason: &str| r::b(&ts, "IsTimeDilationActive", &[A::Name(cname(reason))]);
+            cvr_host::log!("[gesture] native visual stopped {} sandy={} keren={} combo={}\n",
+                CName(self.name).text(), active("sandevistan"), active("kereznikov"), active("VRPerk_FinisherSlow"));
+        }
+    }
+}
+
+// The game multiplies dilation keys. Aim for 15% world speed, not 15%
+// of Sandevistan. Never accelerate an already slower implant.
+fn execution_multiplier(target: f64, external: f64) -> f64 {
+    if external.is_finite() && external > 0.0 {
+        (target / external).clamp(target, 1.)
+    } else {
+        target
+    }
+}
+
+fn execution_rate(target: f64) -> f64 {
+    let ts = super::super::game_system("GetTimeSystem");
+    let scale = |key: &str| {
+        let args = [A::Name(cname(key))];
+        if !ts.is_null() && r::b(&ts, "IsTimeDilationActive", &args) {
+            rt::num(&ts, "GetActiveTimeDilation", &args).unwrap_or(1.)
+        } else { 1. }
+    };
+    execution_multiplier(target, scale("sandevistan") * scale("kereznikov"))
+}
+
+fn stop_gesture(exec: &mut ActiveExecution) {
+    if exec.combo_limit.is_none() {return;}
+    if let Some((player, modifier)) = exec.player_guard.take() {
+        super::remove_temp_stat_modifier(player, modifier);
+    }
+    gesture_protection(exec.tid, false);
+    CONTACTS.lock().unwrap_or_else(|p|p.into_inner()).clear();
+    if let Some(visual) = &exec.visual {
+        visual.stop();
+    }
+    if exec.held_mask != 0 && !super::super::blade_protocol::traversal::is_active() {
+        for side in 0..2 {
+            if exec.held_mask & (1 << side) != 0 {
+                cvr_rig::vrik::blade_pose::clear_hold(side,45);
+            }
+        }
+    }
+}
 static SLING_NATIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SLING_RELEASE_THROW: AtomicBool = AtomicBool::new(false);
 static SLING_FORCE_DROP: AtomicBool = AtomicBool::new(false);
@@ -174,8 +297,7 @@ struct PendingNativeFinisher {
     queued_at: f64,
 }
 
-/// Active 4.0 s interactive VR finisher execution window: enemy stays upright & staggered under gentle
-/// slow-mo (0.50x) so the player can freely slash & dismember from any angle before natural collapse.
+/// Four seconds of real time. Strike finishers and gesture combos have separate time scales.
 struct ActiveExecution {
     tid: u64,
     target: WeakHandle,
@@ -185,6 +307,11 @@ struct ActiveExecution {
     hand_mask: i32,
     slashes: u32,
     combo_limit: Option<u32>,
+    player_guard: Option<(u64, Handle)>,
+    rate: f64,
+    next_rate_check: f64,
+    held_mask: u8,
+    visual: Option<ExecutionVisual>,
     anchor_pos: V3,
     dismembered_parts: Vec<&'static str>,
     last_hit_pos: V3,
@@ -330,6 +457,7 @@ fn sync_async_flags(s: &FinisherState, now: f64) {
         HAS_PENDING_NATIVE.store(has_pn, Ordering::Relaxed);
     }
     let exec_tid = s.active_exec.as_ref().map_or(0, |e| e.tid);
+    GESTURE_TARGET.store(s.active_exec.as_ref().filter(|e|e.combo_limit.is_some()).map_or(0,|e|e.tid),Ordering::Release);
     let prev_tid = ACTIVE_EXEC_TID.swap(exec_tid, Ordering::Relaxed);
     if prev_tid != exec_tid {
         if prev_tid != 0 {
@@ -879,7 +1007,10 @@ fn request_dismember_part(target: &Handle, part_name: &str, wound_name: &str, hi
             A::N(r::ev("gameDismBodyPart", part_name)),
             A::N(r::ev("gameDismWoundType", wound_name)),
             A::P(hp4.as_ptr().cast()),
-            A::B(true),
+            // A critical limb event can defeat a living NPC independently
+            // of damage. Sever arms immediately as non-critical wounds.
+            A::B(!matches!(part_name,"LEFT_ARM"|"RIGHT_ARM") ||
+                !gesture_target(super::super::frame_entity_id(target).unwrap_or(0))),
         ],
     );
 }
@@ -1131,6 +1262,34 @@ fn start_execution_window(
         return false;
     }
 
+    // DamageSystem also checks IsInvulnerable independently of the player's
+    // immortality mode. The non-saved modifier is owned by this window alone.
+    let player_guard = if gesture {
+        let guard = super::super::frame_entity_id(player).and_then(|id| {
+            super::add_temp_stat_modifier(id, "IsInvulnerable", "Additive", 1.0)
+                .map(|modifier| (id, modifier))
+        });
+        if guard.is_none() {
+            with_fin(|s| { s.completed.remove(&tid); });
+            return false;
+        }
+        guard
+    } else { None };
+    let visual = gesture.then(|| ExecutionVisual::start(player)).flatten();
+    if gesture {
+        gesture_protection(tid, true);
+        // Use a dedicated one-shot so the cue does not pitch down with
+        // Sandevistan or Kerenzikov. Honour the port's effects volume.
+        let volume = super::super::menu_data::effects_volume().clamp(0.,1.) as f32;
+        let file = super::super::lobby_spawn::Str::new("VRBlade/blade_engaged.wav");
+        let played = volume <= 0. || super::super::lobby_spawn::native::<bool>("VRMenuPlayWav",
+            &[file.v(), Value::Float(volume)]) == Some(true);
+        if !played { play_sound_on(player,"ui_hacking_access_granted"); }
+        if super::super::melee::melee_trace_on() {
+            cvr_host::log!("[gesture] execution cue custom={} volume={:.2}\n", played, volume);
+        }
+    }
+
     // 1. Award finisher XP on the authentic native hit event & apply finisher buffs once.
     if let Some(hit) = real_hit {
         if !hit.is_null() {
@@ -1153,7 +1312,7 @@ fn start_execution_window(
         FinisherKind::ActOfMercy => "w_melee_knife_hit_flesh_heavy",
         FinisherKind::SavageSling => "w_melee_blunt_hit_flesh_heavy",
     };
-    play_sound_on(target, snd);
+    if !gesture { play_sound_on(target, snd); }
     cvr_rig::vrik::haptics::play_envelope(hand_mask, 10, [(0.82, 30.0), (0.35, 36.0), (0.0, 0.0)]);
 
     with_fin(|s| {
@@ -1162,7 +1321,8 @@ fn start_execution_window(
             s.pounce_slowmo_on = false;
         }
         let options = super::super::blade_protocol::options();
-        set_time_dilation("VRPerk_FinisherSlow", if gesture { options.combo_speed } else { EXEC_SLOWMO_SCALE });
+        let rate = if gesture { execution_rate(options.combo_speed) } else { EXEC_SLOWMO_SCALE };
+        set_time_dilation("VRPerk_FinisherSlow", rate);
         s.exec_slowmo_on = true;
         s.executions += 1;
         if has_flash_of_steel && kind == FinisherKind::Bladerunner {
@@ -1178,6 +1338,11 @@ fn start_execution_window(
             hand_mask,
             slashes: u32::from(!gesture),
             combo_limit: gesture.then_some(options.combo_hits),
+            player_guard,
+            rate,
+            next_rate_check: now + 0.05,
+            held_mask: 0,
+            visual,
             anchor_pos,
             dismembered_parts: Vec::with_capacity(4),
             last_hit_pos: hit_pos,
@@ -1187,8 +1352,9 @@ fn start_execution_window(
         sync_async_flags(s, now);
     });
 
+    let target_speed = if gesture { super::super::blade_protocol::options().combo_speed } else { EXEC_SLOWMO_SCALE };
     cvr_host::log!(
-        "[vr_perks] native VR finisher window started: kind={kind:?} target={tid:#x} shape={:?} dirCode={dir_code} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1} slowmo={EXEC_SLOWMO_SCALE:.2} dur={EXEC_WINDOW_SECS:.1}s [{diag}]\n",
+        "[vr_perks] native VR finisher window started: kind={kind:?} target={tid:#x} shape={:?} dirCode={dir_code} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1} slowmo={target_speed:.2} dur={EXEC_WINDOW_SECS:.1}s [{diag}]\n",
         shape_name.as_deref().unwrap_or("none"),
         hit_pos[0],
         hit_pos[1],
@@ -1206,6 +1372,7 @@ fn apply_execution_followup_slash(
     hit_dir: V3,
     dealt_damage: f64,
     now: f64,
+    contact: Option<(usize,bool)>,
 ) -> bool {
     let tid = super::super::frame_entity_id(target).unwrap_or(0);
     if tid == 0 || target.is_null() {
@@ -1213,17 +1380,18 @@ fn apply_execution_followup_slash(
     }
     let meta = with_fin(|s| {
         let ex = s.active_exec.as_mut()?;
-        if ex.tid != tid {
+        if ex.tid != tid || now >= ex.ends_at || ex.combo_limit.is_some_and(|n| ex.slashes >= n) {
             return None;
         }
         ex.slashes += 1;
         if ex.combo_limit.is_some_and(|n| ex.slashes >= n) {
-            ex.ends_at = ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS);
+            ex.ends_at = now;
         }
         ex.last_hit_pos = hit_pos;
         ex.last_hit_dir = hit_dir;
         ex.last_shape = shape_name.clone();
-        Some((ex.kind, ex.hand_mask, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone(), ex.combo_limit.is_some()))
+        let hand = contact.map_or(ex.hand_mask, |(side,_)| 1 << side);
+        Some((ex.kind, hand, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone(), ex.combo_limit.is_some()))
     });
     let Some((kind, hand_mask, slashes, anchor_pos, already_dism, gesture)) = meta else {
         return false;
@@ -1233,13 +1401,24 @@ fn apply_execution_followup_slash(
         let pose = cvr_rig::vrik::cyberware_natives::read_hand_world_snapshot();
         let side = usize::from(hand_mask == 2);
         if pose.valid && pose.hand_valid[side] && !super::super::blade_protocol::traversal::is_active() {
-            // Brief drag only. Do not enter the normal impalement state while
-            // the finisher owns the NPC's stun and time dilation.
+            // The physical controller still drives the next hit. Keep the
+            // visible blade planted longer on thrusts, without towing the NPC.
             let pos = pose.hand_world_pos[side];
             let dir = norm(hit_dir);
-            let stop = std::array::from_fn(|i| pos[i] - 0.035 * dir[i] as f32);
-            cvr_rig::vrik::blade_pose::set_hold_world(side,stop,None,0.54,0.,true,62);
+            let (depth, weight, ttl) = if contact.is_some_and(|(_,thrust)|thrust) {
+                (0.064,0.94,158)
+            } else { (0.035,0.62,72) };
+            if super::super::melee::melee_trace_on() && contact.is_some() {
+                cvr_host::log!("[gesture] blade contact side={side} hold={ttl}ms weight={weight:.2}\n");
+            }
+            let stop = std::array::from_fn(|i| pos[i] - depth * dir[i] as f32);
+            cvr_rig::vrik::blade_pose::set_hold_world(side,stop,None,weight,0.,true,ttl);
+            with_fin(|s| if let Some(ex)=s.active_exec.as_mut().filter(|e|e.tid==tid) { ex.held_mask |= 1 << side; });
         }
+    }
+    if gesture && contact.is_some() {
+        play_sound_on(target,"w_melee_knife_hit_flesh_heavy");
+        super::super::blade_protocol::sync_pierce_blood(usize::from(hand_mask==2),0.52);
     }
     let dir_code = play_directional_hit_reaction(target, kind, shape_name.as_deref(), hit_pos, hit_dir, slashes);
 
@@ -1258,7 +1437,7 @@ fn apply_execution_followup_slash(
                 if let Some(ex) = s.active_exec.as_mut().filter(|e| e.tid == tid) {
                     ex.dismembered_parts.push(part);
                     if part == "HEAD" {
-                        ex.ends_at = ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS);
+                        ex.ends_at = if gesture { now } else { ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS) };
                     }
                 }
             });
@@ -1277,7 +1456,7 @@ fn apply_execution_followup_slash(
 
 /// End the 4.0 s execution window: restore time dilation, remove stun, apply final dismemberment if none
 /// happened yet, and kill cleanly on the spot (ZERO ragdoll launch!).
-fn finish_execution_window(player: &Handle, exec: ActiveExecution, now: f64) {
+fn finish_execution_window(player: &Handle, mut exec: ActiveExecution, now: f64) {
     with_fin(|s| {
         if s.exec_slowmo_on {
             unset_time_dilation("VRPerk_FinisherSlow");
@@ -1286,6 +1465,13 @@ fn finish_execution_window(player: &Handle, exec: ActiveExecution, now: f64) {
         sync_async_flags(s, now);
     });
 
+    stop_gesture(&mut exec);
+    // Pause, scanner and scene transitions can also close the window.
+    // Only the deadline, final strike or decapitation may execute a living target.
+    let interrupted = exec.combo_limit.is_some() && now < exec.ends_at;
+    if interrupted {
+        super::super::blade_protocol::cancel_finisher_execution(exec.tid);
+    }
     let npc = exec.target.lock();
     if npc.is_null() {
         return;
@@ -1295,7 +1481,10 @@ fn finish_execution_window(player: &Handle, exec: ActiveExecution, now: f64) {
     super::super::melee::set_npc_knockdown_immunity(&npc, false);
 
     let mut final_dism: Option<&'static str> = None;
-    if exec.dismembered_parts.is_empty() {
+    if interrupted || (exec.combo_limit.is_some() && super::super::belt::m::<bool>(&npc, "IsDead", &[]).unwrap_or(false)) {
+        return;
+    }
+    if exec.dismembered_parts.is_empty() && exec.combo_limit.is_none() {
         let npc_pos = npc_world_pos(&npc).unwrap_or(exec.last_hit_pos);
         let slot_comp = npc_slot_component(&npc);
         let (head_z, chest_z) = if !slot_comp.is_null() {
@@ -1531,7 +1720,7 @@ fn finish_pending_native(player: &Handle, pending: PendingNativeFinisher, real_h
         return false;
     }
     if pending.is_followup {
-        return apply_execution_followup_slash(&npc, pending.shape_name, pending.hit_pos, pending.hit_dir, dealt_damage, now);
+        return apply_execution_followup_slash(&npc, pending.shape_name, pending.hit_pos, pending.hit_dir, dealt_damage, now, None);
     }
     let wpn = pending.weapon.lock();
     if pending.thrown {
@@ -2929,11 +3118,27 @@ impl ComboThrust {
     }
 }
 
+fn gesture_in_range(player: V3, target: V3) -> bool {
+    // Entity origins match the finisher marker. Crouching and chest height
+    // must not shrink the reach of a standing player.
+    dist3(player, target) <= GESTURE_RANGE + 0.001
+}
+
+#[test]
+fn execution_range_and_stacked_time() {
+    assert!(gesture_in_range([0.; 3], [3., 0., 0.]));
+    assert!(!gesture_in_range([0.; 3], [3.01, 0., 0.]));
+    assert!(!gesture_in_range([0.; 3], [3., 0., 1.]));
+    for (other, expected) in [(1., 0.15), (0.4, 0.15), (0.15, 0.15), (0.1, 0.1)] {
+        assert!((execution_multiplier(0.15, other) * other - expected).abs() < 1e-6);
+    }
+}
+
 fn try_combo(ctx: &VrPerkContext) -> bool {
     use super::super::blade_protocol as bp;
     let marked = with_fin(|s| {
         let t = s.target.as_ref()?;
-        if s.active_exec.is_some() || t.pounce_only || t.dist > 2.15 || !matches!(t.kind,FinisherKind::Bladerunner) {
+        if s.active_exec.is_some() || t.pounce_only || !matches!(t.kind,FinisherKind::Bladerunner) {
             return None;
         }
         Some((t.eid,t.handle.clone(),t.chest_pos,s.dev_force_eligible))
@@ -2951,7 +3156,12 @@ fn try_combo(ctx: &VrPerkContext) -> bool {
     let reach = pose.hand_world_pos.map(|hand| dot(sub(hand.map(f64::from),eye),dir) as f32);
     if !with_fin(|s| s.thrust.update(tid,ctx.now,reach)) { return false; }
     let npc = wh.lock();
-    if !is_npc_vr_finisher_eligible(&ctx.player,&npc,forced) || dist3(eye,chest) > 2.35 { return false; }
+    if !is_npc_vr_finisher_eligible(&ctx.player, &npc, forced) { return false; }
+    let (Some(origin), Some(target)) = (npc_world_pos(&ctx.player), npc_world_pos(&npc)) else { return false };
+    if !gesture_in_range(origin, target) { return false; }
+    let (chest, _) = resolve_npc_bones(&npc, &npc_slot_component(&npc), target);
+    let dir = norm(sub(chest, eye));
+    if dot(dir, pose.head_fwd.map(f64::from)) < 0.76 { return false; }
     let sq = super::super::game_system("GetSpatialQueriesSystem");
     let mut hit = bp::TraceHit::default();
     if sq.is_null() || bp::raycast_method(&sq,pose.head_world,chest.map(|c|c as f32),
@@ -2992,6 +3202,29 @@ pub(super) fn tick(ctx: &VrPerkContext) {
         return;
     }
 
+    if active_play && GESTURE_TARGET.load(Ordering::Acquire) != 0 {
+        // Track an implant starting or ending without touching its duration.
+        let update_rate = with_fin(|s| {
+            let ex = s.active_exec.as_mut()?;
+            if ctx.now < ex.next_rate_check || ctx.now >= ex.ends_at { return None; }
+            ex.next_rate_check = ctx.now + 0.05;
+            let next = execution_rate(super::super::blade_protocol::options().combo_speed);
+            if (next - ex.rate).abs() < 0.0005 { return None; }
+            ex.rate = next;
+            Some(next)
+        });
+        if let Some(rate) = update_rate {
+            set_time_dilation("VRPerk_FinisherSlow", rate);
+        }
+        let contacts = std::mem::take(&mut *CONTACTS.lock().unwrap_or_else(|p|p.into_inner()));
+        for c in contacts {
+            let npc=with_fin(|s|s.active_exec.as_ref().filter(|e|e.tid==c.tid && e.combo_limit.is_some()
+                && ctx.now<e.ends_at).map(|e|e.target.lock()));
+            if let Some(npc)=npc.filter(|p|!p.is_null() && !super::super::belt::m::<bool>(p,"IsDead",&[]).unwrap_or(true)) {
+                apply_execution_followup_slash(&npc,c.shape,c.pos,c.dir,0.,ctx.now,Some((c.side,c.thrust)));
+            }
+        }
+    }
     // 1. Process fallback pending native finishers, 4.0 s execution window expiry, deferred impulses & slow-mo timers.
     let (pending_native, expired_exec, ready_impulses) = if PENDING_ASYNC.load(Ordering::Relaxed) {
         with_fin(|s| {
@@ -3405,6 +3638,17 @@ pub(super) fn detach() {
     PENDING_ASYNC.store(false, Ordering::Relaxed);
     HAS_ACTIVE_CUE.store(false, Ordering::Relaxed);
     HAS_PENDING_NATIVE.store(false, Ordering::Relaxed);
+    GESTURE_TARGET.store(0,Ordering::Release);
+    let stopped = with_fin(|s|s.active_exec.take());
+    if let Some(mut ex)=stopped {
+        stop_gesture(&mut ex);
+        super::super::blade_protocol::cancel_finisher_execution(ex.tid);
+        let target=ex.target.lock();
+        if !target.is_null() {
+            remove_status_effect(&target,"BaseStatusEffect.NewPerkFinisherStun");
+            super::super::melee::set_npc_knockdown_immunity(&target,false);
+        }
+    }
     ACTIVE_EXEC_TID.store(0, Ordering::Relaxed);
     clear_sling_atomics();
     cvr_rig::vrik::sling_carry::end();
@@ -3531,7 +3775,7 @@ pub(super) fn dev(arg: &str) -> String {
                 _ => ("Chest", [0.0, 1.0, 0.0]),
             };
             let hit_pos = add(npc_world_pos(&npc).unwrap_or(anchor), [0.0, 0.0, 1.25]);
-            let ok = apply_execution_followup_slash(&npc, Some(shape.into()), hit_pos, dir, 14.0, now);
+            let ok = apply_execution_followup_slash(&npc, Some(shape.into()), hit_pos, dir, 14.0, now, None);
             format!("slash ok={ok} shape={shape} [{}]", exec_target_diag(&npc, Some(anchor)))
         }
         "sling" | "sling grab" => {

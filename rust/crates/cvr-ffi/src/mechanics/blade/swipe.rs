@@ -56,6 +56,64 @@ pub(in crate::mechanics) fn short_motion(along: f64, across: f64, distance: f64,
     along.max(across.abs()) >= 0.65 * distance || (sword && across >= f64::from(EDGE) * distance)
 }
 
+/// During a gesture combo the visual grip can stay seated in the target
+/// across two thrusts. Measure withdrawal and renewed advance from the
+/// tracked hand, along the original thrust axis. Never count the extraction.
+#[derive(Default)]
+pub(super) struct Restab {
+    back: f32,
+    forward: f32,
+    withdrawn: bool,
+}
+impl Restab {
+    pub(super) fn advance(&mut self, axis: &V4, hand: &V4, seconds: f64) -> bool {
+        let delta = dot(axis, hand);
+        let length2 = dot(hand, hand);
+        if !delta.is_finite() || !length2.is_finite() || !(0.0..=0.100).contains(&seconds)
+            || length2 > (tracked_limit(seconds) as f32).max(0.45).powi(2)
+        {
+            *self = Self::default();
+            return false;
+        }
+        if !self.withdrawn {
+            self.back = (self.back - delta).max(0.0);
+            self.withdrawn = self.back >= 0.085;
+            return false;
+        }
+        self.forward = (self.forward + delta).max(0.0);
+        self.forward >= 0.045 && delta > 0.001 && delta * delta >= 0.36 * length2
+    }
+}
+
+#[test]
+fn restab_requires_a_pullback_then_a_second_drive() {
+    let axis = [0., 1., 0., 0.];
+    for hz in [30., 45., 60., 72., 90., 120., 144.] {
+        let mut rearm = Restab::default();
+        let mut sample = |dy| rearm.advance(&axis, &[0., dy, 0., 0.], 1. / hz);
+        for _ in 0..6 {
+            for d in [0.055, -0.01, 0., -0.01, 0.01] { assert!(!sample(d)); }
+        }
+        for _ in 0..5 { assert!(!sample(-0.021)); }
+        for _ in 0..20 {
+            assert!(!sample(0.002));
+            assert!(!sample(-0.002));
+        }
+        assert!(!sample(0.035));
+        assert!(sample(0.016));
+    }
+}
+
+#[test]
+fn restab_rejects_tracking_jumps_and_lateral_motion() {
+    let axis = [0., 1., 0., 0.];
+    let mut r = Restab::default();
+    for d in [[0., -0.2, 0., 0.], [0.1, 0., 0., 0.], [0., 1.5, 0., 0.], [0., 0.12, 0., 0.],
+              [0., -0.15, 0., 0.], [0., f32::NAN, 0., 0.], [0., 0.12, 0., 0.]] {
+        assert!(!r.advance(&axis, &d, 0.011));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Turn {
     direction: [f32; 3],
