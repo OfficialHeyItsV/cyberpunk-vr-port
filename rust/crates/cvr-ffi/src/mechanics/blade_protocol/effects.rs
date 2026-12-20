@@ -367,6 +367,10 @@ struct HandThermalBlood {
     pub heat: f32,
     pub blood: f32,
     water_poll_at: f64,
+    steam_after: f64,
+    wet_until: f64,
+    smoke_retry: f64,
+    smoke: Option<(Handle, u8)>,
     drip_at: f64,
     chiburi: ChiburiTrack,
     chiburi_at: f64,
@@ -447,12 +451,12 @@ pub struct EffectsState {
     tb: [HandThermalBlood; 2],
     scratch_marks: VecDeque<Handle>,
     blood_decals: VecDeque<TimedFx>,
-    holster_store: HashMap<u64, (f32, f32, f64)>, // tdbid -> (heat, blood, saved_at)
-    active_weapon_tdbid: u64,
+    holster_store: HashMap<([u64;2],u8), (f32, f32, f64)>,
+    active_items: [Option<([u64;2],u8)>;2],
     katana_emitter: Option<(WeakHandle, f64)>,
     clash_at: f64,
     corpse_contact: BodyContact,
-    cached_katana_overlay: WeakHandle,
+    katana_finish: crate::mechanics::consume::KatanaFinish,
     cached_katana_eid: u64,
     cached_mantis_edges: [WeakHandle; 2],
     cached_mantis_eid: u64,
@@ -473,11 +477,11 @@ impl Default for EffectsState {
             scratch_marks: VecDeque::with_capacity(MAX_SCRATCH_MARKS + 4),
             blood_decals: VecDeque::with_capacity(MAX_BLOOD_DECALS + 4),
             holster_store: HashMap::new(),
-            active_weapon_tdbid: 0,
+            active_items: [None;2],
             katana_emitter: None,
             clash_at: -10.0,
             corpse_contact: BodyContact::default(),
-            cached_katana_overlay: WeakHandle::null(),
+            katana_finish: Default::default(),
             cached_katana_eid: 0,
             cached_mantis_edges: [WeakHandle::null(), WeakHandle::null()],
             cached_mantis_eid: 0,
@@ -504,7 +508,13 @@ impl EffectsState {
             }
         }
     }
+    pub fn stop_plumes(&mut self) {
+        self.katana_finish.clear();
+        for tb in &mut self.tb { tb.stop_plume(); }
+    }
+
     pub fn reset(&mut self) {
+        self.stop_plumes();
         self.end_katana_drop();
         for fx in self.scratch_marks.drain(..) {
             if !fx.is_null() {
@@ -579,41 +589,38 @@ impl EffectsState {
     }
 
     /// Save/restore heat & blood across weapon holstering with real-time cooling decay.
-    pub fn sync_weapon_persistence(&mut self, weapon: &Handle, now: f64) {
-        let cur_tdb = if weapon.is_null() {
-            0
-        } else {
-            r::id16(weapon, "GetItemID", &[]).tdbid()
-        };
-        if cur_tdb == self.active_weapon_tdbid {
-            return;
-        }
-        // Save outgoing weapon's primary-hand heat & blood.
-        if self.active_weapon_tdbid != 0 {
-            let h = self.tb[0].heat.max(self.tb[1].heat);
-            let b = self.tb[0].blood.max(self.tb[1].blood);
-            self.holster_store.remove(&self.active_weapon_tdbid);
-            if h > 0.005 || b > 0.005 {
-                self.holster_store.insert(self.active_weapon_tdbid, (h, b, now));
+    pub fn sync_weapon_persistence(&mut self, items: [Option<([u64;2],u8)>;2], now: f64) {
+        if items == self.active_items { return; }
+        // Save both outgoing hands before restoring either. Include the item
+        // seed/counter so two copies of a katana do not share a finish.
+        for (side, next) in items.iter().enumerate() {
+            if self.active_items[side] == *next { continue; }
+            if let Some(key) = self.active_items[side] {
+                if key.1 == 0 {
+                    self.end_katana_drop();
+                    self.katana_finish.clear();
+                    self.cached_katana_eid = 0;
+                }
+                let old = &self.tb[side];
+                if old.heat > 0.005 || old.blood > 0.005 {
+                    self.holster_store.insert(key, (old.heat,old.blood,now));
+                }
             }
         }
-        self.end_katana_drop();
-        self.active_weapon_tdbid = cur_tdb;
-        for tb in &mut self.tb {
+        self.holster_store.retain(|_,v| now >= v.2 && now-v.2 < 300.);
+        for (side, next) in items.iter().enumerate() {
+            if self.active_items[side] == *next { continue; }
+            let tb = &mut self.tb[side];
+            tb.stop_plume();
+            *tb = HandThermalBlood { last_stage_applied: -1, ..Default::default() };
             tb.wrist_flick.reset(now);
-            tb.drops_left = 0;
-            tb.chiburi.armed = false;
-            tb.blood = 0.;
-            tb.last_stage_applied = -1;
+            if let Some((h,b,t)) = next.and_then(|key| self.holster_store.remove(&key)) {
+                let elapsed = (now-t).max(0.) as f32;
+                tb.heat = (h - elapsed / COOL_DURATION).max(0.);
+                tb.blood = (b - elapsed * BLOOD_DRY_RATE * 0.35).max(0.);
+            }
         }
-        // Restore incoming weapon's decayed heat & blood.
-        if let Some(&(saved_h, saved_b, saved_at)) = self.holster_store.get(&cur_tdb) {
-            let elapsed = (now - saved_at).max(0.0) as f32;
-            let cooled = (saved_h - elapsed / COOL_DURATION).max(0.0);
-            let dried = (saved_b - elapsed * BLOOD_DRY_RATE * 0.35).max(0.0);
-            self.tb[1].heat = cooled;
-            self.tb[usize::from(!crate::mechanics::weapon_in_left_hand())].blood = dried;
-        }
+        self.active_items = items;
     }
 
     pub fn tick(
@@ -629,7 +636,6 @@ impl EffectsState {
         now: f64,
         snap: &cvr_rig::vrik::cyberware_natives::HandWorldSnapshot,
     ) {
-        self.sync_weapon_persistence(weapon, now);
         if self
             .katana_emitter
             .as_ref()
@@ -638,6 +644,7 @@ impl EffectsState {
             self.end_katana_drop();
         }
 
+        if !blades.iter().flatten().any(|b| b.is_katana) { self.katana_finish.clear(); }
         self.tick_blood_decal_ttl(dt);
 
         let scratch_on = cfg.surface_scratch_enabled.load(Ordering::Relaxed);
@@ -703,6 +710,7 @@ impl EffectsState {
                     self.tb[side].heat = 0.0;
                 }
 
+                self.tb[side].update_plume(&blade,now);
                 // Arterial blood drying, passive dripping & Samurai Chiburi flick-cleaning.
                 if blood_on {
                     let dirty = self.tb[side].blood >= CHIBURI_MIN_LEVEL;
@@ -721,6 +729,7 @@ impl EffectsState {
                 // Sync visual appearance / katana chunkMask overlays if mounted archives exist.
                 self.sync_visual_overlays(player, weapon, side, &blade);
             } else {
+                self.tb[side].stop_plume();
                 // Blade stowed: passively cool and slowly dry.
                 self.tb[side].heat = (self.tb[side].heat - dt / COOL_DURATION).max(0.0);
                 self.tb[side].blood = (self.tb[side].blood - dt * BLOOD_DRY_RATE * 0.5).max(0.0);
@@ -945,22 +954,26 @@ impl EffectsState {
             return;
         }
         // High heat evaporates blood off the blade!
-        if tb.heat >= HEAT_BURN_MIN && tb.blood > 0.0 {
+        if tb.heat >= HEAT_BURN_MIN && tb.blood > 0.0 && now >= tb.wet_until {
+            if now >= tb.steam_after && tb.blood > 0.04 {
+                play_sound(player, "w_gun_warden_mag_in_steam");
+                tb.steam_after = now + 1.3;
+            }
             tb.blood = (tb.blood - dt * 0.28 * tb.heat).max(0.0);
         }
         // Water quenching poll every 70 ms.
         if now >= tb.water_poll_at {
             tb.water_poll_at = now + 0.07;
-            if is_point_underwater(blade.tip) {
+            let mid = v3_mul(v3_add(blade.base, blade.tip), 0.5);
+            if is_point_underwater(blade.tip) || is_point_underwater(mid) {
+                tb.wet_until = now + 0.11;
                 let prev = tb.heat;
                 tb.heat = (tb.heat - WATER_COOL_RATE * 0.07).max(0.0);
-                if prev >= 0.25 && (prev - tb.heat) > 0.05 {
+                if prev >= 0.25 && (prev - tb.heat) > 0.05 && now >= tb.steam_after {
+                    tb.steam_after = now + 0.65;
                     self.quench_count += 1;
                     play_sound(player, "w_gun_warden_mag_in_steam");
                     play_haptic(if side == 0 { 1 } else { 2 }, 0.48, 28.0);
-                    if super::depot_has("pco_vr\\mantis\\pco_mantis_wall_smoke.effect") {
-                        spawn_fx_simple("pco_vr\\mantis\\pco_mantis_wall_smoke.effect", blade.tip, [0.0, 0.0, 1.0]);
-                    }
                 }
             }
         }
@@ -1195,9 +1208,10 @@ impl EffectsState {
         } else {
             u8::from(stained)
         };
-        if self.tb[side].last_stage_applied == stage
+        let now = crate::mechanics::melee::real_time();
+
+        if !blade.is_katana && self.tb[side].last_stage_applied == stage
             && self.tb[side].last_blood_applied == tier
-            && (!blade.is_katana || self.cached_katana_eid == wid)
         {
             return;
         }
@@ -1206,32 +1220,16 @@ impl EffectsState {
 
         if blade.is_katana {
             if self.cached_katana_eid != wid {
+                self.katana_finish.clear();
                 self.cached_katana_eid = wid;
                 stop_katana_drip(weapon);
-                let overlay = rt::obj(weapon, "FindComponentByName", &[A::Name(CName::hashed("pco_katana_finish").0)]);
-                if std::env::var_os("CVR_MELEE_TRACE").is_some() {
-                    cvr_host::vlog!("[blade_protocol] katana finish overlay available={}\n", !overlay.is_null());
-                }
-                self.cached_katana_overlay = if overlay.is_null() {
-                    WeakHandle::null()
-                } else {
-                    WeakHandle::from_handle(&overlay)
-                };
             }
-            let ov = self.cached_katana_overlay.lock();
-            if !ov.is_null() {
-                let blood_tier = tier;
-                let mut mask: u64 = 0;
-                if blood_tier > 0 {
-                    mask |= 1u64 << (blood_tier - 1);
-                }
-                if stage > 0 {
-                    mask |= 1u64 << (2 + stage as u32);
-                }
-                if let Some(f) = rt::field(&ov, "chunkMask") {
-                    unsafe { *(f.ptr as *mut u64) = mask };
-                }
-                rt::call(&ov, "Toggle", &[A::B(mask != 0)]);
+            let mask = katana_mask(stage, tier);
+            if mask == 0 {
+                self.katana_finish.clear();
+            } else {
+                // The blade is in motion even when its temperature is constant.
+                self.katana_finish.place(player, weapon, side, now, mask);
             }
         } else {
             // Native Mantis Blades edge appearances (`pco_heat_default_{1..30}[_blood]` if Hybrid.archive mounted).
@@ -1451,6 +1449,30 @@ mod tests {
     }
 
     #[test]
+    fn holster_tracks_instances_and_swapped_hands() {
+        let mut state = EffectsState::default();
+        let a = Some(([1234, 1],0));
+        let b = Some(([1234, 2],0));
+        let hybrid = Some(([999, 2],1));
+        state.sync_weapon_persistence([hybrid,a],1.);
+        state.set_heat(1,0.7);
+        state.set_blood(1,0.4);
+        state.set_heat(0,1.);
+        state.sync_weapon_persistence([hybrid,b],2.);
+        assert_eq!(state.heat(1),0.);
+        assert_eq!(state.blood(1),0.);
+        assert_eq!(state.heat(0),1.);
+        state.sync_weapon_persistence([a,None],12.);
+        assert!((state.heat(0)-(0.7-10./COOL_DURATION)).abs() < 0.0001);
+        assert!((state.blood(0)-(0.4-10.*BLOOD_DRY_RATE*0.35)).abs() < 0.0001);
+        state.sync_weapon_persistence([None,a],15.);
+        assert!(state.heat(1)>0.5 && state.heat(0)==0.);
+        state.sync_weapon_persistence([None,None],16.);
+        state.sync_weapon_persistence([None,a],400.);
+        assert_eq!((state.heat(1),state.blood(1)),(0.,0.));
+    }
+
+    #[test]
     fn thermal_damage_and_ignition_match_bp151_curve() {
         assert_eq!(thermal_bonus_damage(100.0, 0.30), 0.0);
         assert!((thermal_bonus_damage(100.0, 1.0) - 10.0).abs() < 1e-4);
@@ -1543,5 +1565,62 @@ mod katana_blood_tests {
     #[test]
     fn blood_tiers_follow_overlay_thresholds() {
         assert_eq!([0., 0.11, 0.12, 0.35, 0.65, 1.].map(blood_tier), [0, 0, 1, 2, 3, 3]);
+    }
+}
+
+impl HandThermalBlood {
+    fn stop_plume(&mut self) {
+        if let Some((handle,_)) = self.smoke.take() {
+            rt::call(&handle,"Kill",&[]);
+        }
+    }
+
+    fn update_plume(&mut self, blade: &BladeGeom, now: f64) {
+        if blade.heat_exempt || now < self.wet_until || self.heat < if self.smoke.is_some() {0.16} else {0.25} {
+            self.stop_plume();
+            return;
+        }
+        let (stage,resource) = if !blade.is_katana {
+            (0,r"pco_vr\mantis\pco_mantis_wall_smoke.effect")
+        } else if self.heat >= 0.81 {
+            (3,r"pco_vr\katana\edge_smoke.effect")
+        } else if self.heat >= 0.56 {
+            (2,r"pco_vr\katana\mid_smoke.effect")
+        } else {
+            (1,r"pco_vr\katana\tip_smoke.effect")
+        };
+        let pos = v3_add(blade.base,v3_mul(sub3(blade.tip,blade.base),0.78));
+        let dir = norm3(sub3(blade.tip,blade.base));
+        let up = if dir[2].abs() > 0.93 { [0.,1.,0.] } else { [0.,0.,1.] };
+        if let Some((fx,old)) = &self.smoke {
+            if stage == *old {
+                let q = super::quat_from_dir_up(dir,up);
+                let pose = crate::mechanics::reload_core::world_bytes(pos.map(f64::from),q.map(f64::from));
+                rt::call(fx,"UpdateTransform",&[A::P(pose.as_ptr().cast())]);
+                return;
+            }
+            self.stop_plume();
+        }
+        if now >= self.smoke_retry {
+            self.smoke = spawn_fx_oriented(resource,pos,dir,up).map(|handle| (handle,stage));
+            self.smoke_retry = now + if self.smoke.is_some() {0.08} else {2.0};
+        }
+    }
+}
+
+fn katana_mask(stage: i32, tier: u8) -> u64 {
+    let blood = if tier==0 {0} else {1u64 << (tier.min(3)-1)};
+    let heat = if stage<=0 {0} else {1u64 << (2+stage.min(8))};
+    blood | heat
+}
+
+#[test]
+fn overlay_keeps_stains_and_eight_heat_levels_separate() {
+    for stage in 0..=8 {
+        for stain in 0..=3 {
+            let mask = katana_mask(stage,stain);
+            assert_eq!((mask&7).count_ones(),u32::from(stain!=0));
+            assert_eq!(mask>>3,if stage==0 {0} else {1<<(stage-1)});
+        }
     }
 }

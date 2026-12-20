@@ -328,7 +328,8 @@ impl DeployState {
                 // Independent per-hand Trigger + directional wrist gesture.
                 let trig_held = triggers[side] >= TRIGGER_PRESS_THRESH;
                 let can_toggle = (now - h.last_toggle_at) >= FLICK_COOLDOWN;
-                if trig_held && can_toggle && valid && !crate::mechanics::melee::flash::locked(side) {
+                if trig_held && can_toggle && valid && grips[side] < 0.32
+                && !super::traversal::climbing(side) && !crate::mechanics::melee::flash::locked(side) {
                     let sens = if h.open { close_sens } else { open_sens };
                     let fold_blocked = h.open && now < h.recent_swing_until;
                     if !fold_blocked && h.flick.gesture(vel, dt, sens, side, h.open, snap) {
@@ -359,21 +360,21 @@ impl DeployState {
                 }
 
                 // Dynamic wrist-inertia articulated blade flex (spring-damper driven by hand acceleration).
-                if dyn_on && h.progress > 0.75 && valid && dt > 1e-4 && dt <= 0.10 {
-                    let acc = v3_mul(sub3(vel, h.prev_vel), 1.0 / dt);
+                if dyn_on && h.progress > 0.75 && valid && dt > 1e-4 && dt <= 0.10
+                    && !super::traversal::climbing(side) {
+                    let [x,y,z] = v3_mul(sub3(vel, h.prev_vel), 1.0 / dt);
+                    // OpenXR tracks Y-up, -Z-forward. Hand axes are world Z-up.
+                    let (sin,cos) = snap.tracking_yaw.sin_cos();
+                    let acc = [cos*x + sin*z,sin*x - cos*z,y];
                     // Project acceleration onto world hand up/right to drive organic pitch & yaw flex.
                     let up_acc = dot3(acc, snap.hand_up[side]).clamp(-28.0, 28.0);
                     let side_acc = dot3(acc, snap.hand_right[side]).clamp(-28.0, 28.0);
                     let max_rad = 0.26 * amp;
                     let target_pitch = (-up_acc * 0.0085 * amp).clamp(-max_rad, max_rad);
                     let target_yaw = (-side_acc * 0.0070 * amp).clamp(-max_rad, max_rad);
-                    let stiffness = 95.0 + resp * 165.0; // 95..260 rad/s^2
-                    let damping = 13.0 + resp * 11.0;    // critically damped feel
-                    h.dyn_pitch_vel += ((target_pitch - h.dyn_pitch) * stiffness - h.dyn_pitch_vel * damping) * dt;
-                    h.dyn_yaw_vel += ((target_yaw - h.dyn_yaw) * stiffness - h.dyn_yaw_vel * damping) * dt;
-                    h.dyn_pitch = (h.dyn_pitch + h.dyn_pitch_vel * dt).clamp(-0.32, 0.32);
-                    h.dyn_yaw = (h.dyn_yaw + h.dyn_yaw_vel * dt).clamp(-0.32, 0.32);
-                } else {
+                    flex_step(&mut h.dyn_pitch,&mut h.dyn_pitch_vel,target_pitch,resp,dt);
+                flex_step(&mut h.dyn_yaw,&mut h.dyn_yaw_vel,target_yaw,resp,dt);
+            } else {
                     let decay = (-dt * 14.0).exp();
                     h.dyn_pitch *= decay;
                     h.dyn_yaw *= decay;
@@ -519,5 +520,34 @@ mod tests {
             }
         }
         assert!(hi_step < lo_step, "higher sensitivity must fire earlier ({hi_step} < {lo_step})");
+    }
+}
+
+// Exact critically damped spring for a constant target over one tracking
+// interval. A 100 ms hitch cannot flip the damping sign or inject energy.
+fn flex_step(x: &mut f32, velocity: &mut f32, target: f32, response: f32, dt: f32) {
+    let w = (95. + 165. * response).sqrt();
+    let delta = *x - target;
+    let c = *velocity + w * delta;
+    let e = (-w * dt).exp();
+    *x = (target + (delta + c*dt)*e).clamp(-0.32,0.32);
+    *velocity = (*velocity - w*c*dt)*e;
+}
+
+#[test]
+fn flex_settles_at_the_same_position_at_different_rates() {
+    for response in [0.,0.5,1.] {
+        let mut reference = 0.;
+        for hz in [10,30,60,90,120,240] {
+            let (mut x,mut v) = (0.,0.);
+            for _ in 0..hz/5 {
+                flex_step(&mut x,&mut v,0.26,response,1./hz as f32);
+                assert!((0.0..=0.26).contains(&x));
+            }
+            if hz == 10 { reference = x; }
+            assert!((x-reference).abs() < 0.00001);
+            for _ in 0..hz { flex_step(&mut x,&mut v,0.,response,1./hz as f32); }
+            assert!(x.abs() < 0.001);
+        }
     }
 }

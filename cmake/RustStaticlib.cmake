@@ -9,6 +9,11 @@ if(TARGET cvr_rust)
 endif()
 
 get_filename_component(CVR_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# The native test projects include this file without the top-level project.
+if(NOT DEFINED CVR_PRIVACY)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(CVR_PRIVACY "${CVR_REPO_ROOT}/edition/build_privacy.py")
+endif()
 find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
 set(CVR_RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
 set(CVR_RUST_PROFILE "release" CACHE STRING "Cargo profile for cvr-ffi (release or release-fast)")
@@ -35,7 +40,7 @@ else()
 endif()
 add_custom_target(cvr_rust_build ALL
     COMMAND ${CMAKE_COMMAND} -E env CVR_REDSCRIPT_VERSION=${CVR_RUST_REDSCRIPT_VERSION} ${CVR_RUST_DXC_ENV}
-            ${CVR_CARGO} build --profile ${CVR_RUST_PROFILE} --locked -p cvr-ffi ${CVR_RUST_FEATURE_ARGS}
+            "${Python3_EXECUTABLE}" -B "${CVR_PRIVACY}" cargo ${CVR_CARGO} build --profile ${CVR_RUST_PROFILE} --locked -p cvr-ffi ${CVR_RUST_FEATURE_ARGS}
             --manifest-path "${CVR_REPO_ROOT}/rust/Cargo.toml" --target-dir "${CVR_RUST_TARGET_DIR}"
     BYPRODUCTS ${CVR_RUST_LIB}
     WORKING_DIRECTORY "${CVR_REPO_ROOT}/rust"

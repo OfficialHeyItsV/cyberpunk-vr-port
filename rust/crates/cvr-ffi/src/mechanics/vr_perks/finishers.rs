@@ -184,6 +184,7 @@ struct ActiveExecution {
     ends_at: f64,
     hand_mask: i32,
     slashes: u32,
+    combo_limit: Option<u32>,
     anchor_pos: V3,
     dismembered_parts: Vec<&'static str>,
     last_hit_pos: V3,
@@ -231,6 +232,7 @@ struct CueVisual {
 struct FinisherState {
     clock: f64,
     scan_timer: f64,
+    thrust: ComboThrust,
     target: Option<EligibleTarget>,
     stealth_mappins: HashMap<u64, WeakHandle>,
     last_announced_eid: u64,
@@ -265,6 +267,7 @@ impl Default for FinisherState {
         Self {
             clock: 0.0,
             scan_timer: 0.0,
+            thrust: ComboThrust::default(),
             target: None,
             stealth_mappins: HashMap::new(),
             last_announced_eid: 0,
@@ -1109,6 +1112,7 @@ fn start_execution_window(
     has_flash_of_steel: bool,
     now: f64,
     native_damage: f64,
+    gesture: bool,
 ) -> bool {
     let tid = super::super::frame_entity_id(target).unwrap_or(0);
     if tid == 0 || player.is_null() || target.is_null() {
@@ -1157,7 +1161,8 @@ fn start_execution_window(
             unset_time_dilation("VRPerk_Pounce");
             s.pounce_slowmo_on = false;
         }
-        set_time_dilation("VRPerk_FinisherSlow", EXEC_SLOWMO_SCALE);
+        let options = super::super::blade_protocol::options();
+        set_time_dilation("VRPerk_FinisherSlow", if gesture { options.combo_speed } else { EXEC_SLOWMO_SCALE });
         s.exec_slowmo_on = true;
         s.executions += 1;
         if has_flash_of_steel && kind == FinisherKind::Bladerunner {
@@ -1171,7 +1176,8 @@ fn start_execution_window(
             kind,
             ends_at: now + EXEC_WINDOW_SECS,
             hand_mask,
-            slashes: 1,
+            slashes: u32::from(!gesture),
+            combo_limit: gesture.then_some(options.combo_hits),
             anchor_pos,
             dismembered_parts: Vec::with_capacity(4),
             last_hit_pos: hit_pos,
@@ -1211,15 +1217,30 @@ fn apply_execution_followup_slash(
             return None;
         }
         ex.slashes += 1;
+        if ex.combo_limit.is_some_and(|n| ex.slashes >= n) {
+            ex.ends_at = ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS);
+        }
         ex.last_hit_pos = hit_pos;
         ex.last_hit_dir = hit_dir;
         ex.last_shape = shape_name.clone();
-        Some((ex.kind, ex.hand_mask, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone()))
+        Some((ex.kind, ex.hand_mask, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone(), ex.combo_limit.is_some()))
     });
-    let Some((kind, hand_mask, slashes, anchor_pos, already_dism)) = meta else {
+    let Some((kind, hand_mask, slashes, anchor_pos, already_dism, gesture)) = meta else {
         return false;
     };
 
+    if gesture && super::super::blade_protocol::options().resistance {
+        let pose = cvr_rig::vrik::cyberware_natives::read_hand_world_snapshot();
+        let side = usize::from(hand_mask == 2);
+        if pose.valid && pose.hand_valid[side] && !super::super::blade_protocol::traversal::is_active() {
+            // Brief drag only. Do not enter the normal impalement state while
+            // the finisher owns the NPC's stun and time dilation.
+            let pos = pose.hand_world_pos[side];
+            let dir = norm(hit_dir);
+            let stop = std::array::from_fn(|i| pos[i] - 0.035 * dir[i] as f32);
+            cvr_rig::vrik::blade_pose::set_hold_world(side,stop,None,0.54,0.,true,62);
+        }
+    }
     let dir_code = play_directional_hit_reaction(target, kind, shape_name.as_deref(), hit_pos, hit_dir, slashes);
 
     let wound = match kind {
@@ -1546,6 +1567,7 @@ fn finish_pending_native(player: &Handle, pending: PendingNativeFinisher, real_h
         pending.has_flash,
         now,
         dealt_damage,
+        false,
     )
 }
 
@@ -2875,6 +2897,86 @@ fn compute_pounce_dest(player: &Handle, target_pos: V3) -> Option<(V3, V3, f32)>
     Some((p_pos, dest, yaw))
 }
 
+// Only count a coordinated forward stroke. Relative positions cancel
+// sprinting and artificial movement. A stale sample cannot arm a new target.
+#[derive(Default)]
+struct ComboThrust {
+    target: u64,
+    samples: VecDeque<(f64,[f32;2])>,
+}
+
+impl ComboThrust {
+    fn update(&mut self, target: u64, now: f64, reach: [f32;2]) -> bool {
+        if self.target != target || self.samples.back().is_some_and(|(t,_)| now < *t || now-*t > 0.095) {
+            self.samples.clear();
+            self.target = target;
+        }
+        if target == 0 || !reach.iter().all(|d| d.is_finite() && (-0.4..1.25).contains(d)) {
+            self.samples.clear();
+            return false;
+        }
+        self.samples.retain(|(t,_)| now-*t <= 0.235);
+        let fired = self.samples.iter().any(|(t,old)| {
+            let dt = (now-*t) as f32;
+            dt >= 0.055 && (0..2).all(|i| {
+                let travel = reach[i]-old[i];
+                reach[i] >= 0.25 && (0.145..0.66).contains(&travel) && travel >= dt * 0.92
+            })
+        });
+        if fired { self.samples.clear(); }
+        else if self.samples.back().is_none_or(|(t,_)| now > *t) { self.samples.push_back((now,reach)); }
+        fired
+    }
+}
+
+fn try_combo(ctx: &VrPerkContext) -> bool {
+    use super::super::blade_protocol as bp;
+    let marked = with_fin(|s| {
+        let t = s.target.as_ref()?;
+        if s.active_exec.is_some() || t.pounce_only || t.dist > 2.15 || !matches!(t.kind,FinisherKind::Bladerunner) {
+            return None;
+        }
+        Some((t.eid,t.handle.clone(),t.chest_pos,s.dev_force_eligible))
+    });
+    let cancel = || { with_fin(|s| {s.thrust.samples.clear();}); false };
+    let Some((tid,wh,chest,forced)) = marked else { return cancel() };
+    if [ctx.weapon_trigger,ctx.support_trigger,ctx.weapon_grip,ctx.support_grip].iter().any(|a| *a > 0.25)
+        || ctx.equip_changed_this_frame || bp::traversal::is_active() || bp::hand_occupied(0) || bp::hand_occupied(1)
+        || !(ctx.cyber_kind == 2 || super::super::blade::katana(&ctx.weapon)) { return cancel(); }
+    let pose = cvr_rig::vrik::cyberware_natives::read_hand_world_snapshot();
+    if !pose.valid || pose.hand_valid != [true,true] { return cancel(); }
+    let eye = pose.head_world.map(f64::from);
+    let dir = norm(sub(chest,eye));
+    if dot(dir,pose.head_fwd.map(f64::from)) < 0.76 { return cancel(); }
+    let reach = pose.hand_world_pos.map(|hand| dot(sub(hand.map(f64::from),eye),dir) as f32);
+    if !with_fin(|s| s.thrust.update(tid,ctx.now,reach)) { return false; }
+    let npc = wh.lock();
+    if !is_npc_vr_finisher_eligible(&ctx.player,&npc,forced) || dist3(eye,chest) > 2.35 { return false; }
+    let sq = super::super::game_system("GetSpatialQueriesSystem");
+    let mut hit = bp::TraceHit::default();
+    if sq.is_null() || bp::raycast_method(&sq,pose.head_world,chest.map(|c|c as f32),
+        "Static",false,false,&mut hit,"SyncRaycastByCollisionGroup") { return false; }
+    start_execution_window(&ctx.player,&ctx.weapon,&npc,None,Some("Chest".into()),
+        FinisherKind::Bladerunner,chest,dir,ctx.weapon_hand_mask,ctx.has(PerkId::FlashOfSteel,1),ctx.now,0.,true)
+}
+
+#[test]
+fn paired_thrust_needs_two_hands_one_target_and_continuous_tracking() {
+    for hz in [30,45,60,90,120,144] {
+        for mode in 0..4 {
+            let mut track = ComboThrust::default();
+            let mut fired = false;
+            for i in 0..=(hz/5) {
+                let t = i as f64 / hz as f64;
+                let z = 0.12 + t as f32 * 1.3;
+                fired |= track.update(if mode == 2 && t >= 0.1 {2} else {1},
+                    if mode == 3 && t >= 0.1 { t+0.15 } else { t },[z,if mode==1 {0.12} else {z}]);
+            }
+            assert_eq!(fired, mode == 0);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Main Per-Frame Tick
 pub(super) fn tick(ctx: &VrPerkContext) {
     let active_play = ctx.is_gameplay_active() && !ctx.in_vehicle && !ctx.in_scanner;
@@ -3125,6 +3227,9 @@ pub(super) fn tick(ctx: &VrPerkContext) {
         }
     }
 
+    if matches!(kind_opt, Some(FinisherKind::Bladerunner)) && try_combo(ctx) {
+        return;
+    }
     // 4. Check #49 Pounce activation (Trigger + Grip chord).
     let pounce_chord = ctx.weapon_trigger_held() && ctx.weapon_grip_held();
     let trigger_pounce_target = if can_pounce && (has_target || pounce_chord) {
@@ -3406,7 +3511,7 @@ pub(super) fn dev(arg: &str) -> String {
             let fwd = super::super::belt::m::<[f32; 4]>(&pl, "GetWorldForward", &[])
                 .map(|f| norm([f64::from(f[0]), f64::from(f[1]), 0.15]))
                 .unwrap_or([0.0, 1.0, 0.15]);
-            let ok = start_execution_window(&pl, &wpn, &npc, None, Some("Chest".into()), kind, add(chest, [0.0, 0.0, 0.12]), fwd, 2, true, now, 14.0);
+            let ok = start_execution_window(&pl, &wpn, &npc, None, Some("Chest".into()), kind, add(chest, [0.0, 0.0, 0.12]), fwd, 2, true, now, 14.0, false);
             format!("exec window started={ok} kind={kind:?} ({EXEC_WINDOW_SECS:.1}s)")
         }
         "slash" => {

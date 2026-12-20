@@ -489,6 +489,76 @@ impl WristBlade {
         ok
     }
 }
+/// Optional finish for weapons without a built-in edge component. Only
+/// share spawning and slot binding with props. This is never an inventory item.
+#[derive(Default)]
+pub(super) struct KatanaFinish {
+    surface: Option<Prop>,
+    retry: f64,
+    expires: f64,
+    hand: usize,
+}
+impl KatanaFinish {
+    pub(super) fn clear(&mut self) {
+        if let Some(p) = self.surface.take() { prop_drop(p); }
+        self.retry = 0.;
+    }
+    pub(super) fn place(&mut self, player: &Handle, weapon: &Handle, side: usize, now: f64, mask: u64) {
+        const FINISH: &str = r"betapatch\vr_blade\finish.mesh";
+        if self.hand != side { self.clear(); self.hand = side; }
+        if self.surface.is_none() {
+            if now < self.retry { return; }
+            self.retry = now + 5.;
+            if !super::blade_protocol::depot_has(FINISH) { return; }
+            self.surface = prop_with_tag(player, FINISH, "default", "CVRBladeFinish");
+            self.expires = now + 2.;
+        }
+        let Some(p) = self.surface.as_mut() else { return };
+        // Set the mask before first reveal. Subsequent levels only update
+        // visibility, never loading a second resource onto the live proxy.
+        let changed = p.mask != mask;
+        if changed { p.mask = mask; p.dirty = true; }
+        if !prop_frame(p) || crate::engine_objects::component_resource(&p.comp)
+            != Some(red4ext_abi::resource::resource_path(FINISH)) {
+            if now >= self.expires { self.clear(); self.retry = now + 5.; }
+            return;
+        }
+        if changed && super::melee::melee_trace_on() {
+            cvr_host::log!("[blade_protocol] katana finish mask={mask}\n");
+        }
+        self.expires = now + 2.;
+        // Match the actual weapon root in the same attachment space, including
+        // left-handed and reversed grips. Never leave a detached mark in space.
+        let pose = (|| {
+            let (wp, wq) = slot_pose(player, side)?;
+            let pos = f3(m::<[f32;4]>(weapon, "GetWorldPosition", &[]).ok()?);
+            let rot = f4(m::<[f32;4]>(weapon, "GetWorldOrientation", &[]).ok()?);
+            let inv = super::belt::conj(wq);
+            let lp = qrot(inv, sub(pos, wp));
+            let lq = qmul(inv, rot);
+            let valid = lp.iter().all(|n| n.is_finite() && n.abs() < 0.85)
+                && (0.95..1.05).contains(&lq.iter().map(|n| n*n).sum::<f64>());
+            Some(valid && prop_attach(p, player, side, lp, lq))
+        })();
+        if pose != Some(true) {
+            self.clear();
+            self.retry = now + 0.25;
+            return;
+        }
+        if !p.shown {
+            // Match the sword's first-person pass after resource loading and
+            // slot binding, immediately before revealing the new chunks.
+            if let Some(plane) = crate::script_call::enum_value("ERenderingPlane", "RPl_Weapon") {
+                // SAFETY: As in reload_glow, renderingPlane is an enum with
+                // small positive values. Only its low byte changes on x64.
+                if let Some(ptr) = unsafe { crate::script_call::property(p.comp.instance, "renderingPlane") } {
+                    unsafe { ptr.cast::<u8>().write(plane as u8) };
+                }
+            }
+        }
+        prop_show(p, true);
+    }
+}
 fn prop_drop(mut p: Prop) {
     prop_detach(&mut p);
     sp::delete(Some(p.id));

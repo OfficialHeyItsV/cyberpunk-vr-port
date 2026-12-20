@@ -2015,9 +2015,10 @@ pub(super) mod flash {
 
     pub(in crate::mechanics) fn tick(player: &Handle, weapon: u64, side: usize, held: bool, allowed: bool, now: f64) {
         PRESS.with_borrow_mut(|p| {
-            // The state-machine selection expires independently. Keep the
-            // physical press through a long frame to avoid a second chime.
-            if p.weapon != 0 && (weapon != p.weapon || side != p.side || now < p.last || now - p.last > 0.85 || now > p.until) {
+            // The state-machine selection expires in 220 ms. Revalidate the
+            // same press after a render stall, without chiming a second time.
+            // Menus, loss of tracking and world changes still interrupt it.
+            if p.weapon != 0 && (weapon != p.weapon || side != p.side || now < p.last || now - p.last > 1.50 || now > p.until) {
                 p.cue.clear();
                 *p = Press::default();
             }

@@ -196,6 +196,7 @@ pub struct HybridState {
     cached_player_eid: u64,
     last_implant_check: f64,
     pub has_mantis_installed: bool,
+    pub implant_id: [u64;2],
     dev_forced: bool,
     pub element: MantisElement,
     pub max_tac: bool,
@@ -222,6 +223,7 @@ impl Default for HybridState {
             cached_player_eid: 0,
             last_implant_check: -10.0,
             has_mantis_installed: false,
+            implant_id: [0;2],
             dev_forced: false,
             element: MantisElement::Physical,
             max_tac: false,
@@ -307,6 +309,7 @@ impl HybridState {
             return;
         }
         self.has_mantis_installed = true;
+        self.implant_id = id.0;
         let rec_name = crate::mechanics::belt::record_name(id.tdbid()).unwrap_or_default();
         if rec_name.contains("MaxTac") {
             self.max_tac = true;
@@ -399,6 +402,7 @@ impl HybridState {
         weapon_in_left: bool,
         snap: &HandWorldSnapshot,
         triggers: [f32; 2],
+        grips: [f32; 2],
         shared_162: f32,
         heat_stage: u32,
         bloody: bool,
@@ -460,7 +464,9 @@ impl HybridState {
             [0.0; 3]
         };
 
-        let trig_held = triggers[free_side] >= 0.52;
+        // A running/climbing chord must never retract the planted blade.
+        let trig_held = triggers[free_side] >= 0.52 && grips[free_side] < 0.32
+            && !super::traversal::climbing(free_side);
         if !yielded && trig_held && valid && (now - self.last_toggle_at) >= HYBRID_FLICK_COOLDOWN {
             let sens = if self.open {
                 cfg.close_sensitivity.load(Ordering::Relaxed)

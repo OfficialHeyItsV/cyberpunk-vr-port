@@ -73,7 +73,7 @@ impl Config {
     const fn defaults() -> Self {
         Self {
             enabled: AtomicBool::new(true),
-            hybrid_enabled: AtomicBool::new(false),
+            hybrid_enabled: AtomicBool::new(true),
             dynamic_blades: AtomicBool::new(true),
             blade_amplitude: AtomicI32::new(65),
             blade_response: AtomicI32::new(50),
@@ -97,6 +97,45 @@ impl Config {
 }
 
 pub static CFG: Config = Config::defaults();
+
+// Optional overrides live beside the plugin and survive mod updates.
+pub(super) struct BladeOptions {
+    pub combo_speed: f64,
+    pub combo_hits: u32,
+    pub resistance: bool,
+}
+
+pub(super) fn options() -> &'static BladeOptions {
+    static SETTINGS: std::sync::OnceLock<BladeOptions> = std::sync::OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let path = cvr_host::paths::file(cvr_host::paths::Folder::Root, "blade-settings.json");
+        let data: serde_json::Value = std::fs::read(path).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let enabled = |k: &str| data[k].as_bool().unwrap_or(true);
+        CFG.hybrid_enabled.store(enabled("hybrid"), Ordering::Relaxed);
+        CFG.dynamic_blades.store(enabled("dynamic"), Ordering::Relaxed);
+        for (key, setting) in [("travel",&CFG.blade_amplitude),("response",&CFG.blade_response)] {
+            if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
+        }
+        BladeOptions {
+            combo_speed: data["combo_speed"].as_f64().unwrap_or(0.5).clamp(0.15,1.),
+            combo_hits: data["combo_hits"].as_u64().unwrap_or(5).clamp(1,20) as u32,
+            resistance: enabled("resistance"),
+        }
+    })
+}
+
+#[test]
+fn native_thermal_records_exclude_errata_but_not_all_katanas() {
+    for rec in ["Items.Preset_Katana_E3","Items.Errata","Mod.thermal_Katana"] { assert!(native_heat(rec)); }
+    assert!(!native_heat("Items.Preset_Katana_Default"));
+    assert!(!native_heat("Items.Preset_Katana_Saburo"));
+}
+
+fn native_heat(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("thermal") || name.contains("errata") || name.contains("katana_e3")
+}
 
 // ------------------------------------------------------------------ Shared Geometry & Math
 
@@ -922,6 +961,7 @@ fn suspend_traversal() {
     crate::mechanics::melee::flash::reset();
     if let Ok(mut guard) = STATE.lock() {
         if let Some(st) = guard.as_mut() {
+            st.effects.stop_plumes();
             st.effects.end_katana_drop();
             st.prev_blade_tips = [None, None];
             st.last_blades = [None, None];
@@ -937,6 +977,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         suspend_traversal();
         return;
     }
+    let _ = options();
     let t_start = Instant::now();
     let player = crate::mechanics::belt::player();
     if player.is_null() || shared(31) > 0.5 || crate::mechanics::is_lobby_active() {
@@ -966,7 +1007,8 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     // rendering hitch as a new grip, swing or release gesture. Revalidate
     // existing contacts without borrowing stale blade geometry for attacks.
     if dt > 0.2 || (dt >= 0.14 && (traversal::climbing(0) || traversal::climbing(1))) {
-        st.effects.end_katana_drop();
+        st.effects.stop_plumes();
+            st.effects.end_katana_drop();
         st.prev_blade_tips = [None, None];
         st.last_blades = [None, None];
         st.last_contacts = [None, None];
@@ -1114,6 +1156,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         weapon_in_left,
         &snap,
         triggers,
+        grips,
         shared_162,
         hybrid_heat_stage,
         hybrid_bloody,
@@ -1122,6 +1165,19 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     ) {
         blades[h_side] = Some(h_geom);
     }
+    let mut items = [None;2];
+    if is_mantis || is_katana {
+        let id = r::id16(&weapon,"GetItemID",&[]).0;
+        if is_katana {
+            items[hand] = Some((id,0));
+        } else {
+            items = [Some((id,1)),Some((id,2))];
+        }
+    }
+    if !is_mantis && st.hybrid.has_mantis_installed && CFG.hybrid_enabled.load(Ordering::Relaxed) {
+        items[free_side] = Some((st.hybrid.implant_id,1 + free_side as u8));
+    }
+    st.effects.sync_weapon_persistence(items, now);
     let swing = st.hybrid.take_pending_hit();
     let pending_hybrid_hit = hybrid::received();
     if let Some(ref hit) = pending_hybrid_hit {
@@ -1211,7 +1267,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     let deployed = std::array::from_fn(|side| is_mantis && !busy[side] && st.deploy.is_open(side));
     let slide_heat = st
         .traversal
-        .tick(&CFG, &player, &snap, &blades, &contacts, grips, deployed, airborne, dt, now);
+        .tick(&CFG, &player, &snap, &blades, &contacts, grips, triggers, deployed, airborne, dt, now);
     st.traversal.update_feet(&snap);
     let ns_trav = t3.elapsed().as_nanos().min(u32::MAX as u128) as u32;
 
@@ -1266,7 +1322,9 @@ fn classify_active_weapon(weapon: &Handle) -> (bool, bool, bool) {
         && rt::static_call("WeaponObject", "IsOfType", &[id.a(), A::N(katana_ty)])
             .is_some_and(|o| Val::of(&o).bool());
     let rec = crate::mechanics::belt::record_name(id.tdbid()).unwrap_or_default();
-    let heat_exempt = rec.contains("Thermal") || rec.contains("Errata");
+    let heat_exempt = native_heat(&rec) || (is_katana && (
+        id.tdbid() == red4ext_abi::tweakdbid::from_name("Items.Preset_Katana_E3")
+    ));
     (is_mantis, is_katana, heat_exempt)
 }
 
@@ -1521,6 +1579,6 @@ mod tests {
     }
 }
 
-fn hand_occupied(side: usize) -> bool {
+pub(super) fn hand_occupied(side: usize) -> bool {
     super::consume::occupied_hand(side, false) || super::vr_healing::holding_hand(side)
 }

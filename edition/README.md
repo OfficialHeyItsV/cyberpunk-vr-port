@@ -1,10 +1,10 @@
 # Cyberpunk VR for game 2.50
 
-**[r166 traversal, combat and rendering](RELEASE-166.md)** · **[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[r167 Hybrid mode, wall jumps and finishers](RELEASE-167.md)** · **[r166 traversal, combat and rendering](RELEASE-166.md)** · **[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
-**[Download the r166 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/CyberpunkVR-2.50-r166-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-160.md)
+**[Download the r167 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r167/CyberpunkVR-2.50-r167-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-166.md)
 
-**[r166](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r167](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -19,13 +19,13 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r166"
+py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r167"
 ```
 
-4. Install **CyberpunkVR-2.50-r166-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-2.50-r167-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
-The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the Flash lock archive and companion WAV, the r166 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
+The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the Flash lock archive and companion WAV, the r167 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
 
 ## World items and inventory
 
@@ -67,7 +67,9 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Draw or stow a Mantis Blade | Hold trigger on that hand. Flick outward to extend or inward to fold. Use a quick flick before a leap locks. |
 | Flash and Thunderclap | Face a visible enemy, including an unaware combatant, within the 2–40 m targeting window. With the perk and a katana or Mantis Blades, hold the weapon trigger for the orange lock, charge sound and pulse. Release to jump, then swing. Turn away to cancel. |
 | Climb and mantle | Touch the wall with an extended Mantis Blade, hold grip and pull down. Push or pull to change distance. Pull up toward a clear ledge or launch into reach to mantle. |
-| [Wall run](RELEASE-166.md#mantis-blades-and-traversal) | Plant one blade while airborne and hold grip. Pull sideways opposite your intended direction or catch the wall in a parallel jump. Maximum duration is 3.52 seconds. |
+| Hybrid blade | Install Mantis cyberware and equip a gun or katana. Keep the support hand free, hold its trigger and flick outward. Flick inward while holding trigger to retract. |
+| [Wall run](RELEASE-167.md#wall-running) | Plant one blade while airborne and hold grip and trigger on that hand. Look along the wall, pull sideways opposite your direction of travel or carry speed in from a parallel jump. |
+| Gesture finisher | With Bladerunner rank 3 and a katana or Mantis Blades drawn, face a marked enemy at close range. Release both grips and triggers and push both hands forward together. Slash during slow motion. |
 | Wall jump | Press Jump during the run or up to 0.20 seconds after leaving the wall. Release grip to rearm the next catch. |
 | Wall slide | Push one planted hand up deliberately, or hold both blades still on the wall and look down. |
 | Ceiling | Plant overhead, then transfer grips. Pull your hands down to move closer, push up to lower yourself and release both grips to drop. |
@@ -145,7 +147,7 @@ r108 ported selected fixes from [0.2.9](https://github.com/dariulone/cyberpunk-v
 
 ## Optional integrations
 
-[Ready-to-install downloads](RELEASE-166.md#optional-mo2-downloads) · [Build the Aftermath 1.0.1 override](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md)
+[Ready-to-install downloads](RELEASE-167.md#optional-mo2-downloads) · [Build the Aftermath 1.0.1 override](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md)
 
 Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.json](addons.json). Repeat the option for multiple entries. Use `--addon all` only with all matching inputs. Install each resulting ZIP separately above its prerequisite. The five integrations with file patches require Git and the exact original versions in the MO2 mods directory. When an input differs the tool stops before creating an incompatible overlay.
 

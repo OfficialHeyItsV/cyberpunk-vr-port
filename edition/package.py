@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from build_privacy import check, check_bytes
 from world_items import make_world
 from held_surfaces import make_hands
 
@@ -56,7 +57,10 @@ def write_zip(folder, target):
     with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
         for p in sorted(folder.rglob("*")):
             if p.is_file():
-                z.write(p, p.relative_to(folder).as_posix())
+                entry = p.relative_to(folder).as_posix()
+                check_bytes(entry.encode(), "archive entry")
+                check(p)
+                z.write(p, entry)
     with zipfile.ZipFile(target) as z:
         bad = z.testzip()
         if bad:
@@ -96,7 +100,8 @@ def add_r158(core, tmp, tool, game, upstream, neural):
     name = "betapatch_blade_protocol"
     dest = tmp / name / mesh
     dest.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / "models" / name / mesh, dest)
+    for file in ("hybrid.mesh", "finish.mesh"):
+        shutil.copyfile(ROOT / "models" / name / mesh.parent / file, dest.parent / file)
     wk(tool, "pack", tmp / name, "-o", (core / CELLAR).parent)
     if not ((core / CELLAR).parent / (name + ".archive")).is_file():
         raise SystemExit("Missing Blade Protocol mesh archive")
@@ -152,6 +157,7 @@ def main():
         shutil.copytree(ROOT / "core", core)
         if args.dll:
             shutil.copyfile(args.dll, core / DLL)
+        check(core / DLL)
         wk(tool, "pack", model, "-o", (core / CELLAR).parent)
         if not (core / CELLAR).is_file():
             raise SystemExit("WolvenKit did not produce the item archive")
@@ -160,7 +166,7 @@ def main():
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)
         add_r158(core, tmp, tool, game, args.upstream, args.with_neural)
-        name = "CyberpunkVR-2.50-r166-MO2.zip"
+        name = "CyberpunkVR-2.50-r167-MO2.zip"
         write_zip(core, out / name)
         for name in chosen:
             folder = tmp / name

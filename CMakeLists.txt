@@ -5,7 +5,12 @@ project(CyberpunkVRPort VERSION 0.2.8.5 LANGUAGES CXX C ASM_MASM)
 # One compiler process per core inside every target, the fetched and bundled libraries included: `cmake --build
 # --parallel` only spreads whole projects, and a full rebuild otherwise compiles each target one file at a time.
 # /FS serialises the shared /Zi PDB writes.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(CVR_PRIVACY "${CMAKE_CURRENT_SOURCE_DIR}/edition/build_privacy.py")
 if(MSVC)
+    file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" CVR_LOCAL_ROOT)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/experimental:deterministic>
+                        "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${CVR_LOCAL_ROOT}=src>")
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/MP> $<$<COMPILE_LANGUAGE:C,CXX>:/FS>)
 endif()
 
@@ -77,9 +82,11 @@ find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
 set(CVR_SCC_LIB "${CMAKE_BINARY_DIR}/redscript/${CVR_REDSCRIPT_TAG}/release/scc_lib.dll")
 add_custom_command(
   OUTPUT ${CVR_SCC_LIB}
-  COMMAND ${CVR_CARGO} build --release --locked -p scc-lib
+  DEPENDS "${CVR_PRIVACY}"
+  COMMAND "${Python3_EXECUTABLE}" -B "${CVR_PRIVACY}" cargo ${CVR_CARGO} build --release --locked -p scc-lib
           --manifest-path "${redscript_SOURCE_DIR}/Cargo.toml"
           --target-dir "${CMAKE_BINARY_DIR}/redscript/${CVR_REDSCRIPT_TAG}"
+  COMMAND "${Python3_EXECUTABLE}" -B "${CVR_PRIVACY}" check "${CVR_SCC_LIB}"
   WORKING_DIRECTORY ${redscript_SOURCE_DIR}
   COMMENT "Building redscript's scc_lib ${CVR_REDSCRIPT_TAG}"
   VERBATIM
@@ -251,7 +258,7 @@ if(CVR_RUST_VRIK)
 endif()
 include(cmake/RustStaticlib.cmake)
 cvr_link_rust(cyberpunkvrport_stereo)
-target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:Main /EXPORT:Query /EXPORT:Supports)
+target_link_options(cyberpunkvrport_stereo PRIVATE /PDBALTPATH:cyberpunkvrport.pdb /EXPORT:Main /EXPORT:Query /EXPORT:Supports)
 if(CVR_RUST_VRIK)
     # The exported variables Rust defines: the tools read them by name, as they read the C++ ones (rust/exported-data.txt).
     file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/rust/exported-data.txt CVR_RUST_EXPORTED_DATA REGEX "^[A-Za-z_][A-Za-z0-9_]*$")
@@ -352,6 +359,7 @@ set_target_properties(cyberpunkvrport_stereo PROPERTIES
 # The compiler and its licence beside the plugin, in its redscript\ folder; the TweakDB's names in config\tweakdb.
 add_dependencies(cyberpunkvrport_stereo cvr_scc_lib)
 add_custom_command(TARGET cyberpunkvrport_stereo POST_BUILD
+    COMMAND "${Python3_EXECUTABLE}" -B "${CVR_PRIVACY}" check "$<TARGET_FILE:cyberpunkvrport_stereo>"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:cyberpunkvrport_stereo>/redscript"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CVR_SCC_LIB} "$<TARGET_FILE_DIR:cyberpunkvrport_stereo>/redscript/scc_lib.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${redscript_SOURCE_DIR}/LICENSE"

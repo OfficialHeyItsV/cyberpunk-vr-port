@@ -1,6 +1,6 @@
-# Install the r166 Beta Patch
+# Install the r167 Beta Patch
 
-See [changes since r160](RELEASE-166.md) and [the r160 release](RELEASE-160.md). Install the complete overlay to get the matching plugin, lock marker and audio files.
+See [changes since r166](RELEASE-167.md) and [the r166 release](RELEASE-166.md). Install the complete overlay to get the matching plugin, lock marker and audio files.
 
 This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires [Cyberpunk VR Port 0.2.8.5](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5). Keep the matching loader. Game 2.51 and newer port binaries use a different build.
 
@@ -9,17 +9,62 @@ This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires
 1. Back up your active profile. Confirm the game starts in VR with the 0.2.8.5 port and an active OpenXR runtime.
 2. Use 2.50-compatible versions of RED4ext, redscript, Cyber Engine Tweaks, Codeware, ArchiveXL and TweakXL. Follow each mod’s own prerequisites.
 3. Close the game. Use a clean overlay so the previous drink archive cannot remain active after an upgrade.
-4. Download **[CyberpunkVR-2.50-r166-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/CyberpunkVR-2.50-r166-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
-5. In MO2, choose **Install a new mod from an archive**, choose the ZIP, and enable it at higher priority than the base port. If upgrading, use a fresh mod entry and disable the prior Beta Patch and overlapping standalone Eating and Drinking scripts. Keep one active copy of each VRConsume script. The r166 plugin and `VRWorldConsume.reds` must come from the same installation.
+4. Download **[CyberpunkVR-2.50-r167-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r167/CyberpunkVR-2.50-r167-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
+5. In MO2, choose **Install a new mod from an archive**, choose the ZIP, and enable it at higher priority than the base port. If upgrading, use a fresh mod entry and disable the prior Beta Patch and overlapping standalone Eating and Drinking scripts. Keep one active copy of each VRConsume script. The r167 plugin and `VRWorldConsume.reds` must come from the same installation.
 6. Launch through your manager. Check a can, a bottle and a lidded coffee. Open one, take a sip, set it down and recover it. The remaining drink should stay with that object. Pull another unused item and release grip over either shoulder to stow it. Open the scanner and hold right trigger while looking away to check target lock.
 
-**Optional for Clear Screens 1.1.1 users.** Install [VR Sights Compatibility](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r166/Clear-Screens-VR-Sights-Compatibility-r166.zip) as a separate MO2 mod in the VR profile. Let it win the conflict with Clear Screens. It disables the exposure correction and preserves the other screen assets. Some screens may appear brighter. Disable it to restore the original pass. See [source and build instructions](compatibility/clear-screens/README.md).
+**Optional for Clear Screens 1.1.1 users.** Install [VR Sights Compatibility](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r167/Clear-Screens-VR-Sights-Compatibility-r167.zip) as a separate MO2 mod in the VR profile. Let it win the conflict with Clear Screens. It disables the exposure correction and preserves the other screen assets. Some screens may appear brighter. Disable it to restore the original pass. See [source and build instructions](compatibility/clear-screens/README.md).
 
 Other managers must deploy all four folders at the game root and let the patch win file conflicts. Check for `archive`, `bin`, `cyberpunkvrport` and `r6` alongside the existing folders. The patch does not replace the base loader. Manager-specific deployment rules vary. The optional integrations are available [separately](README.md#optional-integrations).
 
-[Optional downloads](RELEASE-166.md#optional-mo2-downloads) include separate Drug Dealer, Neuralware duration and Enhanced Kerenzikov patches. Keep one copy of each integration and give it priority over its prerequisite. The Neuralware duration patch can coexist with the separate Neuralware smoking integration. See [Aftermath instructions](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md) to build the version-specific override locally.
+[Optional downloads](RELEASE-167.md#optional-mo2-downloads) include separate Drug Dealer, Neuralware duration and Enhanced Kerenzikov patches. Keep one copy of each integration and give it priority over its prerequisite. The Neuralware duration patch can coexist with the separate Neuralware smoking integration. See [Aftermath instructions](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md) to build the version-specific override locally.
 
 To roll back, disable the overlay and restore the previous profile and mod order.
+
+## Optional blade visuals
+
+The main patch includes the free-arm blade, the eight-stage katana finish, motion and combat logic. The original [Blade Protocol VR 1.5.1](https://www.nexusmods.com/cyberpunk2077/mods/41025) download supplies extra heat, smoke and blood graphics. Obtain it separately if you want those effects. Leave the 2.51 plugin, scripts and camera hooks disabled.
+
+From a checkout of this release, use Python 3.11 or newer. Adjust the paths to the downloaded ZIP and a new output file.
+
+~~~powershell
+py -3 -B edition/blade_visuals.py "D:\Downloads\BladeProtocol-1.5.1.zip" "D:\Builds\Blade-Visuals-MO2.zip"
+~~~
+
+Install the generated ZIP separately in MO2 with ArchiveXL enabled. It contains three resource archives and the katana component declaration. Disable this companion to return to the core visuals.
+
+## Building the katana mesh
+
+The packed edge uses generated curved strips for heat and separate streaks for blood. To regenerate it, copy `models/betapatch_blade_protocol/betapatch/vr_blade/hybrid.mesh` to a working directory. Use WolvenKit CLI `convert serialize` on that copy. Run `py -3 -B katana_finish.py hybrid.mesh.json finish.mesh.json` from a folder containing the script and serialized copy. Use WolvenKit CLI `convert deserialize` on the result, then place `finish.mesh` alongside `hybrid.mesh` in the model directory. The packager includes just the two cooked meshes. The original generator uses Python 3.11 or newer.
+
+## Blade controls and tuning
+
+See the [controls](README.md#controls) and [release guide](RELEASE-167.md). To override the defaults, put the following optional file at `cyberpunkvrport/blade-settings.json` in a separate MO2 mod and restart the game.
+
+~~~json
+{
+  "hybrid": true,
+  "dynamic": true,
+  "travel": 65,
+  "response": 50,
+  "combo_speed": 0.5,
+  "combo_hits": 5,
+  "resistance": true
+}
+~~~
+
+Travel and response accept 0–100. Speed is a time multiplier from 0.15 to 1. The hit limit accepts 1–20. The gesture starts the window and the subsequent strikes count toward the limit. The four-second timeout and head finish still apply. The resistance switch controls brief drag during gesture finishers.
+
+## What moves with the wrist
+
+The paired Mantis Blades use the character’s arm rig. Inertia bends them in pitch and yaw as you accelerate your hands. The spring uses elapsed time, and flex fades while climbing to keep the contact steady. Turning off `dynamic` keeps the deployment animation and wall planting.
+
+The single blade in Hybrid mode can use compatible arm components when present. The standalone fallback attaches one blade to the wrist, animates the hinge and uses the same axis for its attack. It has less articulation than the full multi-part Hybrid arm in Blade Protocol. Avoid installing two movement or blade controllers together.
+
+## Testing the finish
+
+Hold the blade against a hard surface and move it to build heat. Strike an enemy, put the sword away and draw the same one again. A hot blade can evaporate blood before it finishes cooling. A second copy of that sword starts with its own state. Flick the blade clean away from a target. Immersing the tip or middle in water cools it faster. The edge uses a standard katana profile. Unusual custom blade dimensions may need a fitted finish.
+
 
 ## Build the public ZIP from source
 
@@ -28,16 +73,16 @@ Download the [upstream 0.3.1.5 release ZIP](https://github.com/dariulone/cyberpu
 Use Windows x64, Git, Python 3.11 or later and WolvenKit CLI. The packaging pipeline uses the included native plugin. Supply a new output directory and replace the example paths below.
 
 ```powershell
-git clone --branch cp2077-2.50-r166 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
+git clone --branch cp2077-2.50-r167 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 -B edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r166-public"
+py -3 -B edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r167-public"
 ```
 
 Use `--mods "D:\MO2\mods"` to verify the original port’s files. That check looks for the folder `CyberpunkVRPort-0.2.8.5`. The packaged assets include the mod’s own models, game-derived resources for this patch, the scripts and the native plugin. Install the game and the 0.2.8.5 loader separately.
 
 ## Rebuild the native plugin
 
-For a native build use the pinned submodules, Windows x64 MSVC tooling, CMake, Rust and the [project build instructions](../CONTRIBUTING.md). The workspace pins Rust 1.93.0. The production DLL was built with Rust 1.100.0. The component tests also build with the pinned toolchain. The r166 DLL adds the melee, locomotion, healing and rendering changes described in the [release notes](RELEASE-166.md). The public installer uses the r160 asset set plus the Flash lock archive and companion audio. See the [native build notes](BACKPORT-030.md).
+For a native build use the pinned submodules, Windows x64 MSVC tooling, CMake, Rust and the [project build instructions](../CONTRIBUTING.md). The workspace pins Rust 1.93.0. The production DLL was built with Rust 1.100.0. The component tests also build with the pinned toolchain. The build uses Python 3.11 or newer for source path remapping and post-link checks. Keep debugging symbols outside the distributable folder. See the [native build notes](BACKPORT-030.md).
 
 ```powershell
 git submodule update --init --recursive
