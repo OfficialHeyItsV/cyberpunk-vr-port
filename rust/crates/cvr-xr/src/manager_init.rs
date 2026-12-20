@@ -162,20 +162,24 @@ pub unsafe extern "C" fn cvr_xr_manager_init_graphics(device: *mut c_void, queue
         return false;
     }
     log::write("OpenXRManager: Initializing D3D12 Graphics Binding...\n");
-    // XrGraphicsBindingD3D12KHR: the type (its high half the padding), `next` left as it was, the device, the queue.
-    c.graphics_binding[0] = (c.graphics_binding[0] & !0xFFFF_FFFF) | GRAPHICS_BINDING_D3D12;
-    c.graphics_binding[2] = device as u64;
-    c.graphics_binding[3] = queue as u64;
-    // SAFETY: the instance and system made by Init; the caller's device and queue.
-    c.session = unsafe { cvr_xr_create_session(c.instance, c.system_id, device, queue) };
-    if c.session == 0 {
+    // Publish the session only after both required spaces exist. A failed
+    // attempt must leave the instance and its action set available for retry.
+    // SAFETY: live queue and device, under the manager's initialization lock.
+    if !unsafe { crate::submit_state::cvr_xr_submit_take(device, queue) } {
         return false;
     }
-    // SAFETY: the loader's lookup for the finger tracking's extension functions.
-    unsafe { cvr_fingergrip_session_created(c.instance, c.system_id, c.session, xrGetInstanceProcAddr as *const c_void) };
-    crate::views::cvr_xr_reset_fov_log();
-    // SAFETY: as documented.
-    if !unsafe { crate::submit_state::cvr_xr_submit_take(device, queue) } {
+    let rollback = |session, local| {
+        // SAFETY: these handles belong to this unpublished attempt.
+        unsafe {
+            crate::teardown::discard_incomplete_session(session, local);
+            crate::submit_state::SUBMIT.close_events();
+            crate::submit_state::SUBMIT.release_device();
+        }
+    };
+    // SAFETY: live instance, system and graphics binding.
+    let session = unsafe { cvr_xr_create_session(c.instance, c.system_id, device, queue) };
+    if session == 0 {
+        rollback(0, 0);
         return false;
     }
     log::write("OpenXRManager: Pose-only mode active until xr_mono_submit is enabled.\n");
@@ -187,11 +191,19 @@ pub unsafe extern "C" fn cvr_xr_manager_init_graphics(device: *mut c_void, queue
     let mut spaces: SessionSpaces = unsafe { core::mem::zeroed() };
     // SAFETY: the session and actions made above; our result.
     let made = unsafe {
-        cvr_xr_create_spaces(c.session, stage_tracking, c.action_set, c.hand_pose_action, c.hand_aim_pose_action, c.hand_paths.as_ptr(), &mut spaces)
+        cvr_xr_create_spaces(session, stage_tracking, c.action_set, c.hand_pose_action, c.hand_aim_pose_action, c.hand_paths.as_ptr(), &mut spaces)
     };
     if !made {
+        rollback(session, spaces.local);
         return false;
     }
+    c.session = session;
+    c.graphics_binding[0] = (c.graphics_binding[0] & !0xFFFF_FFFF) | GRAPHICS_BINDING_D3D12;
+    c.graphics_binding[2] = device as u64;
+    c.graphics_binding[3] = queue as u64;
+    // SAFETY: the loader's lookup for the finger tracking extension.
+    unsafe { cvr_fingergrip_session_created(c.instance, c.system_id, c.session, xrGetInstanceProcAddr as *const c_void) };
+    crate::views::cvr_xr_reset_fov_log();
     c.local_space = spaces.local;
     c.view_space = spaces.view;
     c.hand_spaces = spaces.hands;
@@ -237,7 +249,6 @@ extern "system" {
 #[no_mangle]
 #[cfg(not(test))]
 pub extern "C" fn cvr_xr_manager_stop() {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     // SAFETY: under the manager's init lock.
     let c = unsafe { core() };
@@ -251,15 +262,55 @@ pub extern "C" fn cvr_xr_manager_stop() {
     if !c.frame_thread.is_null() {
         // SAFETY: the thread this manager made.
         let wait = unsafe { WaitForSingleObject(c.frame_thread, 5000) };
-        if wait != WAIT_OBJECT_0 {
-            log::write(&format!("OpenXRManager: WARNING submit thread did not stop during shutdown (wait={wait}).
-"));
+        // SAFETY: this manager owns the thread handle. Do not discard the
+        // only way of detecting a late worker exit after a failed wait.
+        if !unsafe { close_signaled_thread(&mut c.frame_thread, wait) } {
+            log::write(&format!("OpenXRManager: submit thread still owned (wait={wait}), deferring teardown\n"));
         }
-        // SAFETY: as above, closed once.
-        unsafe { CloseHandle(c.frame_thread) };
-        c.frame_thread = core::ptr::null_mut();
     }
 }
+
+/// # Safety
+/// The manager owns this handle and the wait result belongs to this handle.
+unsafe fn close_signaled_thread(thread: &mut windows_sys::Win32::Foundation::HANDLE, wait: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    if wait != WAIT_OBJECT_0 {
+        return false;
+    }
+    // SAFETY: the handle is live and signaled.
+    unsafe { CloseHandle(*thread) };
+    *thread = core::ptr::null_mut();
+    true
+}
+
+/// # Safety
+/// Only while holding the manager lock, after requesting a stop.
+#[cfg(not(test))]
+pub unsafe fn worker_stopped() -> bool {
+    // SAFETY: the caller serializes access to the manager.
+    unsafe { core().frame_thread.is_null() }
+}
+
+#[test]
+fn failed_join_retains_handle_for_retry() {
+    use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{CreateEventA, SetEvent, WaitForSingleObject};
+    // SAFETY: use our own waitable event instead of a runtime thread.
+    unsafe {
+        let mut h = CreateEventA(core::ptr::null(), 0, 0, core::ptr::null());
+        assert!(!h.is_null());
+        let first = WaitForSingleObject(h, 0);
+        assert_eq!(first, WAIT_TIMEOUT);
+        assert!(!close_signaled_thread(&mut h, first));
+        assert!(!close_signaled_thread(&mut h, WAIT_FAILED));
+        assert_ne!(SetEvent(h), 0);
+        let second = WaitForSingleObject(h, 20);
+        assert_eq!(second, WAIT_OBJECT_0);
+        assert!(close_signaled_thread(&mut h, second));
+        assert!(h.is_null());
+    }
+}
+
 /// Shutdown's end (the manager's init lock held, its objects shut down): the session ended, the swapchains destroyed,
 /// the spaces, session and action set torn down, the handles cleared, the view configurations, submit ring, capture
 /// ring, presented frame, capture state, submit device and depth format released, the instance destroyed, the head's
@@ -269,6 +320,9 @@ pub extern "C" fn cvr_xr_manager_stop() {
 pub extern "C" fn cvr_xr_manager_teardown() {
     // SAFETY: under the manager's init lock.
     let c = unsafe { core() };
+    if !c.frame_thread.is_null() {
+        return;
+    }
     // SAFETY: the session (or none).
     unsafe { crate::events::cvr_xr_end_session(c.session) };
     // SAFETY: plain releases of the Rust halves' own state.

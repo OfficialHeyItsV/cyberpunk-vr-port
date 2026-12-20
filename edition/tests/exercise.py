@@ -14,7 +14,7 @@ assert 'injection_input(h,pl,side,trig' in g
 assert 'fn needle_contact(' in src
 assert 'kind == HEAL' in part('    if h.kind == HEAL {\n        heal_frame','    // A trigger can activate')
 raw=part('const NO_STAGE:', '/// One drawn entity')+part('struct Held {','/// The fingers on a held thing')+part('// CON-20. Keep ownership','/// A bite or a sip:')+func('held_frame')+'\n'+func('bite')+'\n'+func('bite_at')+'\n'+func('dress')+'\n'+func('record')+part('// The exporter measures','// ---------------------------------------------------------------- the neck,')
-raw+='\n'.join(re.findall(r'^const (?:NECK|NEAR_UP|LOAD_WAIT|NEAR_BOX|ARM|FREE|USE_NEAR|USE_GAP|LEVELS|PULSE_TAKE|PULSE_GO|SIDE):.*$',src,re.M))
+raw+='\n'.join(re.findall(r'^const (?:WEAPON_SLOT|NECK|NEAR_UP|LOAD_WAIT|NEAR_BOX|ARM|FREE|USE_NEAR|USE_GAP|LEVELS|PULSE_TAKE|PULSE_GO|SIDE):.*$',src,re.M))
 for f in ['consume_holds.rs','consume_poses.rs','consume_pours.rs','consume_injector.rs']:
  raw=raw.replace('include!("'+f+'");',(kit/'cvr-ffi/src/mechanics'/f).read_text())
 raw+='\n'+func('liquid_for')+'\n'+func('begin')+'\n'+func('begin_in')+'\n'+func('received')+'\n'+func('catch_free')+'\n'+func('catch_in_hand')+'\n'+func('hand_free')+'\n'+func('available')+'\n'+func('neck_frame')+'\n'+func('purchased_model')+'\n'+func('put_away')

@@ -16,6 +16,7 @@ foreach(variant cpp rust)
     cvr_link_rust(${target})
     add_test(NAME framegen_capture_${variant} COMMAND ${target})
 endforeach()
+target_sources(framegen_capture_tests_rust PRIVATE rust_fixture.cpp)
 target_compile_definitions(framegen_capture_tests_rust PRIVATE CVR_RUST_VRIK=1 CVR_RUST_TEST_FACADES=1)
 add_test(NAME framegen_capture_parity
          COMMAND ${CMAKE_COMMAND} -DCPP=$<TARGET_FILE:framegen_capture_tests_cpp> -DRUST=$<TARGET_FILE:framegen_capture_tests_rust>

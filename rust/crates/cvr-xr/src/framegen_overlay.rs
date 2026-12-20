@@ -8,8 +8,8 @@
 use core::ffi::c_void;
 use cvr_body::hud::{cvr_hud_head_yaw, DisplayClock, Follow};
 use cvr_gpu::framegen_core::{
-    cvr_framegen_active_backend, cvr_framegen_get_settings, cvr_framegen_metrics_enabled,
-    cvr_framegen_now_ms, cvr_framegen_statistics, Settings, Statistics,
+    cvr_framegen_active_backend, cvr_framegen_metrics_enabled, cvr_framegen_now_ms,
+    cvr_framegen_statistics, settings_snapshot, Settings, Statistics,
 };
 use cvr_gpu::framegen_overlay::{draw, panel_size, Canvas};
 use openxr_sys as xr;
@@ -446,8 +446,7 @@ impl Overlay {
         origin: u64,
         display_time: i64,
     ) -> *const xr::CompositionLayerBaseHeader {
-        let mut settings = Settings::default();
-        cvr_framegen_get_settings(&mut settings);
+        let settings = settings_snapshot();
         if !settings.overlay {
             if self.fence.is_none() || self.completed() >= self.fence_value {
                 unsafe { self.shutdown(false) };

@@ -26,6 +26,8 @@ pub mod wheel;
 pub mod wire;
 #[cfg(any(feature = "engine", test))]
 mod haptic_timing;
+#[cfg(any(feature = "engine", test))]
+mod test_pad;
 #[cfg(feature = "engine")]
 pub mod vrik;
 

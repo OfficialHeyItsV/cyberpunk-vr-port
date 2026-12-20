@@ -14,7 +14,7 @@ local confirm=node("buttonConfirm",nil,"button")
 local cancel=node("buttonCancel",nil,"button")
 local popup=node("popup",{title,confirm,cancel})
 local root=node("window",{popup})
-Game={GetInkSystem=function() return {GetLayer=function() return {GetVirtualWindow=function() return root end} end} end}
+Game={VRInkLayer=function() return {GetVirtualWindow=function() return root end} end}
 assert(probe().ready,"native mod warning should be recognized independently of localization")
 title.name="DeleteSaveTitle";assert(not probe().ready,"unrelated confirmation must stay untouched");title.name="ModLoadingTitle"
 confirm.visible=false;assert(not probe().ready,"hidden confirm button is not input-ready");confirm.visible=true

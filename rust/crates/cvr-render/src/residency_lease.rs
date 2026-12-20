@@ -367,6 +367,7 @@ mod tests {
     }
     #[test]
     fn lease() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         assert_eq!(admit(Some(&device), 0, false, state::EMPTY).err(), Some(E_INVALIDARG), "no sources");
         assert_eq!(admit(Some(&device), 1, true, state::EMPTY).err(), Some(E_INVALIDARG), "a held storage");

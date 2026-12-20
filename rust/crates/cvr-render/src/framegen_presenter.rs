@@ -599,8 +599,7 @@ impl Presenter {
         display_period_ms: f64,
         catch_up_real: bool,
     ) -> Selection {
-        let mut settings = Settings::default();
-        core_fg::cvr_framegen_get_settings(&mut settings);
+        let settings = core_fg::settings_snapshot();
         let idle = self.idle && !settings.enabled && settings.backend == self.active_backend && !self.retire_generator;
         if !idle {
             // SAFETY (whole body): the presenter's generator and the caller's live objects.
@@ -1004,8 +1003,7 @@ impl Presenter {
         // kept for the next cycle; a recenter, a menu transition or an explicit reset still invalidates it (main's 0.2.4).
         if !accepted {
             if !retain_endpoint || result.kind != Next::PendingReal {
-                let mut settings = Settings::default();
-                core_fg::cvr_framegen_get_settings(&mut settings);
+                let settings = core_fg::settings_snapshot();
                 self.pause(if retain_endpoint { "a frame not accepted (not a pending real one)" } else { "a frame not accepted" }, &settings, true);
             }
             return;
@@ -1109,8 +1107,7 @@ pub(crate) unsafe fn select_cycle(
         if !cvr_xr::runtime_info::RUNTIME.steamvr.load(Relaxed) || !i.gameplay {
             let mut p = presenter();
             p.last = None;
-            let mut settings = Settings::default();
-            core_fg::cvr_framegen_get_settings(&mut settings);
+            let settings = core_fg::settings_snapshot();
             p.pause(if i.gameplay { "a cycle without a stereo pair" } else { "a cycle without a pair outside gameplay" }, &settings, i.gameplay);
         }
         drop(inputs);

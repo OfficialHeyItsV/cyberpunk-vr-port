@@ -300,6 +300,8 @@ struct PendingNativeFinisher {
 
 /// Strike finishers and gesture combos have separate real-time deadlines and time scales.
 struct ActiveExecution {
+    // Match exactly the reservation created by this execution.
+    opened_at: f64,
     tid: u64,
     target: WeakHandle,
     weapon: WeakHandle,
@@ -1332,6 +1334,7 @@ fn start_execution_window(
         }
         s.target = None;
         s.active_exec = Some(ActiveExecution {
+            opened_at: now,
             tid,
             target: WeakHandle::from_handle(target),
             weapon: WeakHandle::from_handle(weapon),
@@ -1342,7 +1345,7 @@ fn start_execution_window(
             combo_limit: gesture.then_some(options.combo_hits),
             player_guard,
             rate,
-            next_rate_check: now + 0.05,
+            next_rate_check: now + RATE_CHECK_SECONDS,
             held_mask: 0,
             visual,
             anchor_pos,
@@ -1365,7 +1368,7 @@ fn start_execution_window(
     true
 }
 
-/// Follow-up native slash during the 4.0 s execution window: plays fresh directional hit reaction,
+/// Follow-up native slash during the active execution window: plays fresh directional hit reaction,
 /// dismembers struck limbs immediately, and triggers prompt collapse upon decapitation.
 fn apply_execution_followup_slash(
     target: &Handle,
@@ -1456,16 +1459,32 @@ fn apply_execution_followup_slash(
     true
 }
 
+fn release_cancelled(completed: &mut HashMap<u64, f64>, tid: u64, opened_at: f64) {
+    if completed.get(&tid) == Some(&opened_at) {
+        completed.remove(&tid);
+    }
+}
+
+#[test]
+fn cancellation_only_releases_its_own_target_reservation() {
+    let mut completed = HashMap::from([(11, 14.5), (12, 14.0)]);
+    release_cancelled(&mut completed, 11, 12.0);
+    assert_eq!(completed.len(), 2);
+    release_cancelled(&mut completed, 11, 14.5);
+    assert_eq!(completed, HashMap::from([(12, 14.0)]));
+}
+
 /// End the execution window: restore time dilation, remove stun, apply final dismemberment if none
 /// happened yet, and kill cleanly on the spot (ZERO ragdoll launch!).
 fn finish_execution_window(player: &Handle, mut exec: ActiveExecution, now: f64) {
-    with_fin(|s| {
-        if s.exec_slowmo_on {
-            unset_time_dilation("VRPerk_FinisherSlow");
-            s.exec_slowmo_on = false;
-        }
+    let clear_slow = with_fin(|s| {
+        let clear = core::mem::take(&mut s.exec_slowmo_on);
         sync_async_flags(s, now);
+        clear
     });
+    if clear_slow {
+        unset_time_dilation("VRPerk_FinisherSlow");
+    }
 
     stop_gesture(&mut exec);
     // Pause, scanner and scene transitions can also close the window.
@@ -1483,7 +1502,15 @@ fn finish_execution_window(player: &Handle, mut exec: ActiveExecution, now: f64)
     super::super::melee::set_npc_knockdown_immunity(&npc, false);
 
     let mut final_dism: Option<&'static str> = None;
-    if interrupted || (exec.combo_limit.is_some() && super::super::belt::m::<bool>(&npc, "IsDead", &[]).unwrap_or(false)) {
+    if interrupted {
+        // A scanner/menu cancel is retryable on the same living target.
+        // Preserve the duplicate protection if the target died or changed.
+        if super::super::belt::m::<bool>(&npc, "IsDead", &[]) == Ok(false) {
+            with_fin(|s| release_cancelled(&mut s.completed, exec.tid, exec.opened_at));
+        }
+        return;
+    }
+    if exec.combo_limit.is_some() && super::super::belt::m::<bool>(&npc, "IsDead", &[]).unwrap_or(false) {
         return;
     }
     if exec.dismembered_parts.is_empty() && exec.combo_limit.is_none() {
@@ -1540,7 +1567,7 @@ pub(super) fn is_execution_target(tid: u64) -> bool {
     tid != 0 && ACTIVE_EXEC_TID.load(Ordering::Relaxed) == tid
 }
 
-/// Queue a confirmed follow-up native melee hit against the enemy currently inside the 4.0 s execution window.
+/// Queue a confirmed follow-up native melee hit against the enemy inside the active execution window.
 pub(super) fn queue_execution_followup_hit(
     player: &Handle,
     weapon: &Handle,
@@ -3189,6 +3216,39 @@ fn paired_thrust_needs_two_hands_one_target_and_continuous_tracking() {
     }
 }
 
+// Poll at 20 Hz, independently of the render rate. Implant ownership can
+// change during an execution and engine time queries may re-enter the port.
+const RATE_CHECK_SECONDS: f64 = 0.05;
+
+fn accept_rate(reservation: (u64, f64), current: (u64, f64), rate: f64, next: f64) -> bool {
+    reservation == current && (next - rate).abs() >= 0.0005
+}
+
+fn refresh_execution_rate(now: f64) {
+    // Track an implant starting or ending without touching its duration.
+    let due = with_fin(|s| {
+        let ex = s.active_exec.as_mut()?;
+        if now < ex.next_rate_check || now >= ex.ends_at { return None; }
+        ex.next_rate_check = now + RATE_CHECK_SECONDS;
+        Some((ex.tid, ex.opened_at))
+    });
+    if let Some(key) = due {
+        // Time system queries cross into the game. Hold no FIN guard there.
+        let next = execution_rate(super::super::blade_protocol::options().combo_speed);
+        let apply = with_fin(|s| {
+            let Some(ex) = s.active_exec.as_mut() else { return false };
+            if !accept_rate(key, (ex.tid, ex.opened_at), ex.rate, next) {
+                return false;
+            }
+            ex.rate = next;
+            true
+        });
+        if apply {
+            set_time_dilation("VRPerk_FinisherSlow", next);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Main Per-Frame Tick
 pub(super) fn tick(ctx: &VrPerkContext) {
     let active_play = ctx.is_gameplay_active() && !ctx.in_vehicle && !ctx.in_scanner;
@@ -3205,19 +3265,7 @@ pub(super) fn tick(ctx: &VrPerkContext) {
     }
 
     if active_play && GESTURE_TARGET.load(Ordering::Acquire) != 0 {
-        // Track an implant starting or ending without touching its duration.
-        let update_rate = with_fin(|s| {
-            let ex = s.active_exec.as_mut()?;
-            if ctx.now < ex.next_rate_check || ctx.now >= ex.ends_at { return None; }
-            ex.next_rate_check = ctx.now + 0.05;
-            let next = execution_rate(super::super::blade_protocol::options().combo_speed);
-            if (next - ex.rate).abs() < 0.0005 { return None; }
-            ex.rate = next;
-            Some(next)
-        });
-        if let Some(rate) = update_rate {
-            set_time_dilation("VRPerk_FinisherSlow", rate);
-        }
+        refresh_execution_rate(ctx.now);
         let contacts = std::mem::take(&mut *CONTACTS.lock().unwrap_or_else(|p|p.into_inner()));
         for c in contacts {
             let npc=with_fin(|s|s.active_exec.as_ref().filter(|e|e.tid==c.tid && e.combo_limit.is_some()
@@ -3846,6 +3894,16 @@ pub(super) fn dev(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implant_rate_result_is_scoped_to_one_execution() {
+        let key = (7, 1.0);
+        assert!(accept_rate(key, key, 0.15, 0.5));
+        assert!(!accept_rate(key, key, 0.15, 0.1501));
+        assert!(!accept_rate(key, (8, 1.0), 0.15, 0.5));
+        assert!(!accept_rate(key, (7, 2.0), 0.15, 0.5));
+        assert!(!accept_rate(key, key, 0.15, f64::NAN));
+    }
 
     #[test]
     fn shape_name_maps_to_exact_dismemberment_body_part() {

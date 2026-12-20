@@ -217,8 +217,7 @@ unsafe fn cycle_end(c: &CycleEndIn, fence: *mut c_void, depth: &crate::depth_lay
         end_info.display_time = xr::Time::from_nanos(c.display_time);
         end_info.environment_blend_mode = xr::EnvironmentBlendMode::OPAQUE;
         end_info.layer_count = 1;
-        let mut settings: cvr_gpu::framegen_core::Settings = core::mem::zeroed();
-        cvr_gpu::framegen_core::cvr_framegen_get_settings(&mut settings);
+        let settings = cvr_gpu::framegen_core::settings_snapshot();
         // The head at the display time, for the statistics panel.
         let panel_head = if c.head_located && settings.overlay { cvr_xr::head::head_at(c.display_time) } else { None };
         let metrics = cvr_xr::framegen_overlay::cvr_xr_framegen_overlay_prepare(

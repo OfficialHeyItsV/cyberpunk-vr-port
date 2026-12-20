@@ -9,7 +9,7 @@ use crate::cmath::{atan2, clamp, exp, max, min, remainder, sqrt};
 use crate::vec2::{dot, finite, rotate, v2, Vec2};
 
 pub fn tracking_yaw(entity_yaw: f32, body_realign: f32) -> f32 {
-    remainder(entity_yaw - body_realign, 6.28318530718)
+    remainder(entity_yaw - body_realign, std::f32::consts::TAU)
 }
 
 /// Same field order as the C++ class.

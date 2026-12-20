@@ -64,7 +64,7 @@ pub struct Follow {
 }
 const _: () = assert!(core::mem::size_of::<Follow>() == 24 && core::mem::offset_of!(Follow, still_seconds) == 16);
 fn wrap(a: f32) -> f32 {
-    remainder(a, 6.28318530718)
+    remainder(a, std::f32::consts::TAU)
 }
 impl Follow {
     pub fn reset_delay(&mut self) {

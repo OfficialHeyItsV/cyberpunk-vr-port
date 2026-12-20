@@ -7,7 +7,9 @@
 //! it, a pistol's is turned 16.7 degrees from that, a revolver's 10.7, a double barrel's 11, the Osprey's 13.7. So the hand
 //! and the gun are turned together, about the gun's grip, by what the slot is turned from its rest:
 //!
+//! ```text
 //!     C = rest * conj(now)        in the hand's own frame; wrist' = wrist * C
+//! ```
 //!
 //! so that the gun's frame, hand * now, is hand * rest for every gun: the rifles'. The grip stays where it was (the wrist
 //! is moved by what the turn would have moved the grip), and a rifle is not touched at all -- a turn under a quarter of a
@@ -21,7 +23,7 @@
 //! Float throughout, like the rig's own arithmetic; operation for operation as the header.
 use cvr_body::cmath;
 
-pub const PI: f32 = 3.14159265358979;
+pub const PI: f32 = std::f32::consts::PI;
 /// The slot counts in full up to the first, not at all from the second: deg from its rest.
 pub const FULL_DEG: f32 = 21.0;
 pub const NONE_DEG: f32 = 27.0;

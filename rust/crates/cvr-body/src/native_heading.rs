@@ -15,7 +15,7 @@ pub struct NativeBodyHeading {
 }
 
 pub fn wrap(yaw: f32) -> f32 {
-    remainder(yaw, 6.28318530718)
+    remainder(yaw, std::f32::consts::TAU)
 }
 
 impl NativeBodyHeading {

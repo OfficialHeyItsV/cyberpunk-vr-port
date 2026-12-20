@@ -5,6 +5,7 @@ pub mod anchor;
 pub mod eye_centre;
 pub mod external_view;
 pub mod frames;
+pub mod gaze;
 pub mod history;
 pub mod image_ledger;
 pub mod pose_ledger;

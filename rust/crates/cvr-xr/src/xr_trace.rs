@@ -5,6 +5,7 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 use std::collections::VecDeque;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Condvar, Mutex};
 
 use windows::core::Interface;
@@ -84,6 +85,7 @@ pub static mut CyberpunkVR_CaptureDoneTrace: [[f64; 4]; 4096] = [[0.0; 4]; 4096]
 pub static CyberpunkVR_CaptureDoneCount: AtomicU64 = AtomicU64::new(0);
 
 struct Item {
+    value: u64,
     fence: ID3D12Fence,
     row: [f64; 4],
 }
@@ -110,18 +112,61 @@ pub unsafe fn watch_capture(fence: *mut c_void, serial: u64, capture_ms: f64, va
     let Some(fence) = (unsafe { ID3D12Fence::from_raw_borrowed(&fence) }).cloned() else { return };
     let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     if !w.started {
+        use windows::Win32::System::Threading::CreateEventW;
+        // SAFETY: ownership transfers to the worker closure. Dropping the
+        // closure closes the event if thread startup fails.
+        let Ok(raw) = (unsafe { CreateEventW(None, false, false, None) }) else { return };
+        let event = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+        let start = std::thread::Builder::new()
+            .name("CVR capture completion".into())
+            .spawn(move || watcher(event));
+        if start.is_err() {
+            return;
+        }
         w.started = true;
-        let _ = std::thread::Builder::new().name("CVR capture completion".into()).spawn(watcher);
     }
     if w.pending.len() < 64 {
-        w.pending.push_back(Item { fence, row: [serial as f64, capture_ms, 0.0, value as f64] });
+        w.pending.push_back(Item { fence, value, row: [serial as f64, capture_ms, 0.0, value as f64] });
     }
     WAKE.notify_one();
 }
-fn watcher() {
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    // SAFETY: an auto-reset event of the thread's own.
-    let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else { return };
+// One event registration per capture. A late signal from a timed-out
+// capture is only a wakeup. Check again after the last bounded wait too.
+fn capture_done(value: u64, mut read: impl FnMut() -> u64, arm: impl FnOnce() -> bool, mut wait: impl FnMut()) -> bool {
+    use cvr_gpu::fence_progress::{progress, Progress};
+    let mut state = progress(read(), value);
+    if state != Progress::Pending {
+        return state == Progress::Ready;
+    }
+    if !arm() {
+        return progress(read(), value) == Progress::Ready;
+    }
+    for _ in 0..10 {
+        wait();
+        state = progress(read(), value);
+        if state != Progress::Pending {
+            return state == Progress::Ready;
+        }
+    }
+    false
+}
+
+#[test]
+fn capture_rechecks_after_stale_wakes_and_final_wait() {
+    use std::cell::Cell;
+    let steps = Cell::new(0);
+    assert!(capture_done(10, || steps.get(), || true, || steps.set(steps.get() + 1)));
+    assert_eq!(steps.get(), 10);
+    assert!(!capture_done(11, || 10, || true, || {}));
+    assert!(!capture_done(1, || u64::MAX, || unreachable!(), || unreachable!()));
+    assert!(!capture_done(1, || 0, || false, || unreachable!()));
+    assert!(capture_done(1, || 1, || unreachable!(), || unreachable!()));
+}
+
+fn watcher(owner: OwnedHandle) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    let event = HANDLE(owner.as_raw_handle());
     loop {
         let mut item = {
             let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,24 +175,15 @@ fn watcher() {
             }
             w.pending.pop_front().expect("not empty")
         };
-        let value = item.row[3] as u64;
-        let mut done = false;
-        for _ in 0..10 {
-            // SAFETY: the held fence; our event.
-            let completed = unsafe { item.fence.GetCompletedValue() };
-            if completed == u64::MAX {
-                break; // device removed
-            }
-            done = completed >= value;
-            if done {
-                break;
-            }
-            // SAFETY: as above.
-            if unsafe { item.fence.SetEventOnCompletion(value, event) }.is_ok() {
-                // SAFETY: our event.
-                unsafe { WaitForSingleObject(event, 100) };
-            }
-        }
+        // SAFETY: the queued item retains the fence. This thread owns the event.
+        let done = unsafe {
+            capture_done(
+                item.value,
+                || item.fence.GetCompletedValue(),
+                || item.fence.SetEventOnCompletion(item.value, event).is_ok(),
+                || { WaitForSingleObject(event, 100); },
+            )
+        };
         if !done {
             continue;
         }

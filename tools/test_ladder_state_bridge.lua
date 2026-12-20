@@ -11,7 +11,8 @@ return function(source)
         GetComponents=function() return {{GetName=function() return {value='generic_ladder_f_finisher_rail'} end,
             GetLocalToWorld=function() return matrix end}} end}
     local lookups=0
-    local game={GetPlayer=function() return present and player or nil end,
+    local game={VREntityComponents=function(entity) return entity:GetComponents() end,
+        GetPlayer=function() return present and player or nil end,
         GetTargetingSystem=function() return {GetLookAtObject=function() lookups=lookups+1;return target end} end,
         SetVRLadderTopRails=function(p,at,w,x,y,z) tops[#tops+1]={player=p,at=at,w=w,x=x,y=y,z=z};return 1 end,
         GetSystemRequestsHandler=function() return {IsGamePaused=function() return paused end} end,

@@ -361,7 +361,6 @@ pub(super) struct MagS {
     /// the loose magazine just taken: its pose in the wrist's frame at the take, the time since
     pub take_from: Option<(V3, Q, f64)>,
     pub cases_out: bool,
-    pub dbg2: String,
     pub depth: Option<f64>,
     pub diag: String,
     pub dist: f64,
@@ -398,10 +397,8 @@ pub(super) struct MagS {
     pub lt_near: bool,
     pub mag_side: Option<usize>,
     pub magnet: i32,
-    pub palm_dot: Option<f64>,
     pub pending: Option<i32>,
     pub perp: Option<f64>,
-    pub pose_ok: Option<bool>,
     pub roll: Option<Q>,
     pub route: Option<String>,
     pub seat_wt: Option<[f64; 7]>,

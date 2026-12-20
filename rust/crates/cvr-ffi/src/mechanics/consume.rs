@@ -2310,14 +2310,22 @@ fn over_shoulder(delta: V3, forward: V3, inside: bool) -> bool {
 }
 fn backpack_frame(s:&mut State, side:usize, pose:Option<(V3,V3)>, released:bool) -> bool {
     let previous=s.input.backpack[side].take();
-    let Some((delta,forward))=pose else {return false};
     let Some(h)=s.held[side].as_ref() else {return false};
     let id=h.glass.id;
     // The inventory already owns this unit. No refunds for spent portions,
     // detached finger food, neck devices, or empties.
     if !stocked(h) || (h.portion && !keg(h.model)) || h.extracted || h.tdbid==0
         || s.second.as_ref().is_some_and(|a|a.source==id && a.spec.kind.portion())
-        || !over_shoulder(delta,forward,previous==Some(id)) { return false; }
+    { return false; }
+    // A missing pose is not a measured exit. Retain only the cue latch for
+    // this same held item. Never stow from a stale pose on grip release.
+    let Some((delta, forward)) = pose else {
+        if !released && previous == Some(id) {
+            s.input.backpack[side] = previous;
+        }
+        return false;
+    };
+    if !over_shoulder(delta, forward, previous == Some(id)) { return false; }
     if previous!=Some(id) {pulse(side,1.0,82);}
     if released {
         s.input.armed_drop[side]=None;
@@ -3085,6 +3093,7 @@ pub(super) fn tick(pl: &Handle, trig: [f64; 2], grip: [bool; 2], dt: f64) -> [bo
         used[nozzle]|=tap_frame(s,pl,trig[nozzle],block);
         for side in 0..2 {
             let released=previous[side] && !grip[side];
+            if block { s.input.backpack[side] = None; }
             let pack = if block || s.held[side].is_none() { None } else {
                 sp::view_world().zip(hand_world(side)).map(|((eye,q),hand)| {
                     // Anchor the zones to body yaw when the player turns

@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,19 +55,53 @@ def make_audio(tool, game, tmp, core):
         shutil.copyfile(wav, dst / name)
 
 
+def source_files(folder):
+    """Reject redirects before descending. Path.is_junction needs Python 3.12."""
+    pending = [folder]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise SystemExit(f"Unexpected link in package input {path.name}")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+        elif stat.S_ISREG(info.st_mode):
+            yield path
+        else:
+            raise SystemExit(f"Unexpected file type in package input {path.name}")
+
+
+def core_manifest(root, runtime):
+    folder = root / "core"
+    entries = {name[5:]: value for name, value in runtime.items() if name.startswith("core/")}
+    actual = {p.relative_to(folder).as_posix() for p in source_files(folder)}
+    if actual != set(entries) or len({key.casefold() for key in actual}) != len(actual):
+        raise SystemExit("The core tree differs from runtime.json")
+    return entries
+
+
 def write_zip(folder, target):
-    with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
-        for p in sorted(folder.rglob("*")):
-            if p.is_file():
+    if target.exists():
+        raise FileExistsError(target)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".cvr-stage-") as tmp:
+        partial = Path(tmp) / "package.tmp"
+        with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
+            for p in sorted(source_files(folder)):
                 entry = p.relative_to(folder).as_posix()
                 check_bytes(entry.encode(), "archive entry")
                 check(p)
                 z.write(p, entry)
-    with zipfile.ZipFile(target) as z:
-        bad = z.testzip()
-        if bad:
-            raise SystemExit(f"ZIP verification failed at {bad}")
-    print(sha(target), target.name, flush=True)
+        with zipfile.ZipFile(partial) as z:
+            bad = z.testzip()
+            if bad:
+                raise SystemExit(f"ZIP verification failed at {bad}")
+        digest = sha(partial)
+        # Publish without replacing another packager's result.
+        if os.name == "nt":
+            partial.rename(target)
+        else:
+            os.link(partial, target)
+    print(digest, target.name, flush=True)
 
 
 def add_r158(core, tmp, tool, game, upstream, neural):
@@ -131,7 +167,9 @@ def main():
         base = args.mods.resolve() / "CyberpunkVRPort-0.2.8.5"
         for rel, digest in read("stock.json").items():
             require(base / rel, digest)
-    for rel, digest in read("runtime.json").items():
+    runtime = read("runtime.json")
+    originals = core_manifest(ROOT, runtime)
+    for rel, digest in runtime.items():
         require(ROOT / rel, digest)
     model = ROOT / "models/vr_cellar_r123"
     files = model / "betapatch/vr_cellar"
@@ -154,7 +192,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cvr-") as d:
         tmp = Path(d)
         core = tmp / "core"
-        shutil.copytree(ROOT / "core", core)
+        for rel, digest in originals.items():
+            dest = core / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "core" / rel, dest)
+            require(dest, digest)
         if args.dll:
             shutil.copyfile(args.dll, core / DLL)
         check(core / DLL)
@@ -166,7 +208,7 @@ def main():
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)
         add_r158(core, tmp, tool, game, args.upstream, args.with_neural)
-        name = "CyberpunkVR-2.50-r170-MO2.zip"
+        name = "CyberpunkVR-2.50-r171-MO2.zip"
         write_zip(core, out / name)
         for name in chosen:
             folder = tmp / name

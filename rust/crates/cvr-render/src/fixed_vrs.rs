@@ -20,7 +20,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use crate::vrs::{build_rates, eligible_pipeline, normalize, rate_count, Settings};
 // FOV-02: the follow mode's pattern and the gaze it follows.
 use crate::vrs::{build_circles, make_circles, Circles, Extras, ZONES};
-use cvr_xr::eye_gaze_fov::{Follower, FOLLOW, NO_POINT};
+use cvr_camera::gaze::{Follower, FOLLOW, NO_POINT};
 
 const PIPELINE_KEY: GUID = GUID::from_values(0x5a4ac73c, 0x80da, 0x4983, [0xb5, 0x12, 0x1f, 0x54, 0xa9, 0xa0, 0xbe, 0x47]);
 /// RenderElements (game 2.5): the only node whose draws are scene draws.
@@ -837,6 +837,10 @@ fn view_eye(slot: u32) -> usize {
 /// Where eye `eye`'s circles go: its gaze through VRS's own follower (the foveated centre's kind: it eases, holds
 /// through blinks and falls back to the fixed placement), and whether a tracked gaze places it.
 fn follow_focus(g: &mut Global, eye: usize, fixed: (f32, f32), now: u64) -> (f32, f32, bool) {
+    // Host tests have no XR session. Exercise the same loss/return policy without linking the game.
+    #[cfg(test)]
+    let sample = NO_POINT;
+    #[cfg(not(test))]
     let sample = cvr_xr::eye_gaze_fov::read(100).map_or(NO_POINT, |both| both[eye]);
     let dt = if g.follow_ms[eye] == 0 { 0.0 } else { now.wrapping_sub(g.follow_ms[eye]).min(1000) as f32 };
     g.follow_ms[eye] = now;
@@ -1299,6 +1303,27 @@ pub unsafe extern "C" fn cvr_vrs_restore(list: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaze_loss_holds_only_the_tracked_eye_then_returns_to_fixed() {
+        use cvr_camera::gaze::Point;
+        with_global(|g| {
+            let fixed = (0.5, 0.5);
+            let sample = Point { u: 0.75, v: 0.25, valid: true };
+            let mut eye = Follower::NEW;
+            eye.update(sample, fixed.0, fixed.1, 10, 0.0, &FOLLOW);
+            let saved = (g.followers, g.follow_ms);
+            g.followers = [eye, Follower::NEW];
+            let held = 10 + FOLLOW.hold_ms;
+            let left = follow_focus(g, 0, fixed, held);
+            let right = follow_focus(g, 1, fixed, held);
+            let returned = follow_focus(g, 0, fixed, held + FOLLOW.return_ms);
+            (g.followers, g.follow_ms) = saved;
+            assert_eq!(left, (sample.u, sample.v, true));
+            assert_eq!(right, (fixed.0, fixed.1, false));
+            assert_eq!(returned, right);
+        });
+    }
 
     #[test]
     fn tick_syncs_mode_and_region_with_foveated_delay() {

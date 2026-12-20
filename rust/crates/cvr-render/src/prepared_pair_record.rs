@@ -1450,6 +1450,7 @@ mod tests {
     }
     #[test]
     fn mesh_and_input_ranges() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let (left, right) = (record(1 | 128), record(1 | 128));
         let mut sources = [MeshSource { draw: &left, leases: [lease(0, 0, 0); 17] }, MeshSource { draw: &right, leases: [lease(0, 0, 0); 17] }];
         for (i, s) in sources.iter_mut().enumerate() {
@@ -1489,6 +1490,7 @@ mod tests {
     }
     #[test]
     fn native_exit_validation() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let target = |format: DXGI_FORMAT, depth: bool| {
             let desc = D3D12_RESOURCE_DESC {
@@ -1539,6 +1541,7 @@ mod tests {
     }
     #[test]
     fn image_copies_on_warp() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let colors = [[1.0f32, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
         // The reference, paired and native-rate arrays (color slot 0 and depth), the baselines per eye.

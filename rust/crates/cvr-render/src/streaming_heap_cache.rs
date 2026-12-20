@@ -1671,8 +1671,8 @@ mod tests {
     use windows::Win32::Foundation::E_OUTOFMEMORY;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12CreateDevice, D3D12GetDebugInterface, ID3D12CommandAllocator, ID3D12CommandList,
-        ID3D12CommandQueue, ID3D12Debug, ID3D12Device1, ID3D12Device3, ID3D12Fence,
+        D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandList,
+        ID3D12CommandQueue, ID3D12Device1, ID3D12Device3, ID3D12Fence,
         ID3D12GraphicsCommandList, ID3D12InfoQueue, ID3D12Pageable,
         D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_FENCE_FLAG_NONE,
         D3D12_HEAP_FLAG_NONE, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_TYPE_READBACK,
@@ -1707,16 +1707,8 @@ mod tests {
     }
 
     impl WarpEnv {
-        fn new(enable_debug: bool) -> Self {
+        fn new() -> Self {
             unsafe {
-                if enable_debug {
-                    let mut dbg: Option<ID3D12Debug> = None;
-                    if D3D12GetDebugInterface(&mut dbg).is_ok() {
-                        if let Some(d) = dbg {
-                            d.EnableDebugLayer();
-                        }
-                    }
-                }
                 let factory: IDXGIFactory4 = CreateDXGIFactory1().expect("DXGI factory");
                 let adapter: IDXGIAdapter = factory.EnumWarpAdapter().expect("WARP adapter");
                 let mut device: Option<ID3D12Device> = None;
@@ -2058,7 +2050,8 @@ mod tests {
 
     #[test]
     fn warp_debug_layer_reuse_data_integrity_and_get_heap_properties() {
-        let mut env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let mut env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig::default());
 
         let bdesc = WarpEnv::buf_desc(1024 * 1024);
@@ -2125,7 +2118,8 @@ mod tests {
 
     #[test]
     fn warp_quarantine_blocks_premature_reuse() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 3,
             ..Default::default()
@@ -2158,7 +2152,8 @@ mod tests {
 
     #[test]
     fn warp_best_fit_slack_and_separate_allocation_vs_heap_bytes() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 0,
             ..Default::default()
@@ -2211,7 +2206,8 @@ mod tests {
     /// Regression test for quarantine cap, wall-clock TTL, and pressure bypass.
     #[test]
     fn warp_quarantine_respects_cap_ttl_and_vram_pressure() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             max_idle_bytes: 128 * 1024 * 1024,
             ttl_seconds: 6.0,
@@ -2280,7 +2276,8 @@ mod tests {
     /// or manual `trim()` calls, plus guaranteeing `try_create` NEVER reuses an expired-TTL heap.
     #[test]
     fn warp_real_wallclock_ttl_and_overcap_auto_drain_without_present() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             max_idle_bytes: 128 * 1024 * 1024,
             ttl_seconds: 0.25,
@@ -2353,7 +2350,8 @@ mod tests {
     /// NEVER refill `idle` or `quarantine` even after 30+ frames.
     #[test]
     fn warp_disabled_mode_never_refills_idle_after_30_frames() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 3,
             ..Default::default()
@@ -2392,7 +2390,8 @@ mod tests {
     /// `RetiredPool`, `HeapToken`, or `ID3D12Heap`.
     #[test]
     fn warp_early_cache_drop_releases_pool_token_and_heap_without_leak() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig::default());
         let weak_pool = cache.retired_weak();
 
@@ -2451,6 +2450,7 @@ mod tests {
     /// and retry once.
     #[test]
     fn warp_create_placed_oom_trims_and_retries() {
+        let _warp = cvr_gpu::bench::warp_guard();
         static REAL_PLACED: core::sync::atomic::AtomicUsize =
             core::sync::atomic::AtomicUsize::new(0);
         static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
@@ -2475,7 +2475,7 @@ mod tests {
             }
         }
 
-        let env = WarpEnv::new(true);
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 0,
             ..Default::default()
@@ -2521,7 +2521,8 @@ mod tests {
     /// checks and `EnqueueMakeResident` fence completion wait.
     #[test]
     fn warp_residency_translation_and_tainted_heap_not_recycled() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 0,
             ..Default::default()
@@ -2608,7 +2609,8 @@ mod tests {
 
     #[test]
     fn warp_long_session_zero_fragmentation_and_ttl_pressure_eviction() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cap_mb = 32u64;
         let cache = StreamingHeapCache::new(CacheConfig {
             max_idle_bytes: cap_mb * 1024 * 1024,
@@ -2691,7 +2693,8 @@ mod tests {
 
     #[test]
     fn warp_eligibility_filter_rejects_all_unsafe_resources() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig::default());
         let hp_def = WarpEnv::default_hp();
         let hp_up = D3D12_HEAP_PROPERTIES {
@@ -2756,7 +2759,8 @@ mod tests {
 
     #[test]
     fn warp_multithreaded_stress_and_timing_comparison() {
-        let env = WarpEnv::new(false);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = Arc::new(StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 0,
             max_idle_bytes: 128 * 1024 * 1024,
@@ -2848,6 +2852,7 @@ mod tests {
 
     #[test]
     fn warp_vtable_hook_end_to_end_transparent_interception() {
+        let _warp = cvr_gpu::bench::warp_guard();
         use core::sync::atomic::AtomicUsize;
         use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
 
@@ -2900,7 +2905,7 @@ mod tests {
             }
         }
 
-        let mut env = WarpEnv::new(true);
+        let mut env = WarpEnv::new();
         let cache = Box::new(StreamingHeapCache::new(CacheConfig {
             quarantine_frames: 2,
             ..Default::default()
@@ -2996,7 +3001,8 @@ mod tests {
 
     #[test]
     fn warp_async_reaper_and_adaptive_vram_cap() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             max_idle_bytes: 256 * 1024 * 1024,
             quarantine_frames: 0,
@@ -3047,7 +3053,8 @@ mod tests {
 
     #[test]
     fn warp_cost_aware_cap_eviction_preserves_small_heaps() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         let cache = StreamingHeapCache::new(CacheConfig {
             min_bytes: 128 * 1024,
             max_idle_bytes: 5 * 1024 * 1024,
@@ -3097,7 +3104,8 @@ mod tests {
 
     #[test]
     fn warp_fast_buffer_allocation_size_matches_d3d12() {
-        let env = WarpEnv::new(true);
+        let _warp = cvr_gpu::bench::warp_guard();
+        let env = WarpEnv::new();
         for &sz in &[1u64, 256, 4096, 65535, 65536, 65537, 131072, 196608, 262144, 33_554_432] {
             let d = WarpEnv::buf_desc(sz);
             let fast = fast_buffer_allocation_bytes(&d).expect("valid buffer desc");

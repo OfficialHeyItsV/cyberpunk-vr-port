@@ -259,6 +259,7 @@ mod tests {
 
     #[test]
     fn seals_materials() {
+        let _warp = cvr_gpu::bench::warp_guard();
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, IDXGIAdapter, IDXGIFactory4, DXGI_CREATE_FACTORY_FLAGS};

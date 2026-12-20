@@ -166,6 +166,7 @@ mod tests {
     }
     #[test]
     fn buffers() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let readback = buffer(&device, None, 4096, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST).unwrap();
         let desc = unsafe { readback.GetDesc() };

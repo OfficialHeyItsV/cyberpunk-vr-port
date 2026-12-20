@@ -109,20 +109,56 @@ pub(super) fn options() -> &'static BladeOptions {
     static SETTINGS: std::sync::OnceLock<BladeOptions> = std::sync::OnceLock::new();
     SETTINGS.get_or_init(|| {
         let path = cvr_host::paths::file(cvr_host::paths::Folder::Root, "blade-settings.json");
-        let data: serde_json::Value = std::fs::read(path).ok()
-            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let enabled = |k: &str| data[k].as_bool().unwrap_or(true);
-        // Hybrid is retired. An existing settings file cannot enable an offhand blade.
-        CFG.dynamic_blades.store(enabled("dynamic"), Ordering::Relaxed);
-        for (key, setting) in [("travel",&CFG.blade_amplitude),("response",&CFG.blade_response)] {
-            if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
-        }
-        BladeOptions {
-            combo_speed: data["combo_speed"].as_f64().unwrap_or(0.15).clamp(0.15,1.),
-            combo_hits: data["combo_hits"].as_u64().unwrap_or(10).clamp(1,10) as u32,
-            resistance: enabled("resistance"),
-        }
+        let data = match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(value) if value.is_object() => value,
+                _ => {
+                    cvr_host::log!("[blade] invalid blade-settings.json, using defaults\n");
+                    serde_json::Value::Null
+                }
+            },
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    cvr_host::log!("[blade] blade-settings.json unreadable, using defaults\n");
+                }
+                serde_json::Value::Null
+            }
+        };
+        read_options(&CFG, &data)
     })
+}
+
+fn read_options(cfg: &Config, data: &serde_json::Value) -> BladeOptions {
+    let enabled = |k: &str| data[k].as_bool().unwrap_or(true);
+    // Hybrid is retired. An existing settings file cannot enable an offhand blade.
+    cfg.dynamic_blades.store(enabled("dynamic"), Ordering::Relaxed);
+    for (key, setting) in [("travel",&cfg.blade_amplitude),("response",&cfg.blade_response)] {
+        if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
+    }
+    BladeOptions {
+        combo_speed: data["combo_speed"].as_f64().unwrap_or(0.15).clamp(0.15,1.),
+        combo_hits: data["combo_hits"].as_u64().unwrap_or(10).clamp(1,10) as u32,
+        resistance: enabled("resistance"),
+    }
+}
+
+#[test]
+fn old_hybrid_preferences_cannot_override_the_retired_control() {
+    let cfg = Config::defaults();
+    let defaults = read_options(&cfg, &serde_json::Value::Null);
+    assert_eq!((defaults.combo_hits, defaults.combo_speed, defaults.resistance), (10, 0.15, true));
+    let old = serde_json::json!({
+        "hybrid": true, "dynamic": false, "travel": 125, "response": -5,
+        "combo_hits": 8, "combo_speed": 0.35, "resistance": false
+    });
+    let opts = read_options(&cfg, &old);
+    assert_eq!((opts.combo_hits, opts.combo_speed, opts.resistance), (8, 0.35, false));
+    assert!(!cfg.hybrid_enabled.load(Ordering::Relaxed));
+    assert!(!cfg.dynamic_blades.load(Ordering::Relaxed));
+    assert_eq!(cfg.blade_amplitude.load(Ordering::Relaxed), 100);
+    assert_eq!(cfg.blade_response.load(Ordering::Relaxed), 0);
+    let high = read_options(&cfg, &serde_json::json!({"combo_hits": 23, "combo_speed": -1.0}));
+    assert_eq!((high.combo_hits, high.combo_speed), (10, 0.15));
 }
 
 #[test]
@@ -1447,16 +1483,7 @@ pub(in crate::mechanics) fn dev_cmd(args: &str) -> String {
                 format!("mantis {sub}({which}) -> deploy=({:.2},{:.2})", st.deploy.progress(0), st.deploy.progress(1))
             })
         }
-        "hybrid" if !CFG.hybrid_enabled.load(Ordering::Relaxed) => "Hybrid disabled".to_owned(),
-        "hybrid" => {
-            let open = parts.get(1).copied().unwrap_or("on") != "off";
-            let side = parts.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            with_state(|st| {
-                st.hybrid.has_mantis_installed = true;
-                st.hybrid.force_deploy(&player, side, open, true, now);
-                format!("hybrid side={side} open={open} prog={:.2}", st.hybrid.progress)
-            })
-        }
+        "hybrid" => "Hybrid disabled".to_owned(),
         "heat" => {
             let val = parts.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.85);
             with_state(|st| {

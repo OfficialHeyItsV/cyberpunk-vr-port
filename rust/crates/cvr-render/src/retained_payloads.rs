@@ -297,6 +297,7 @@ mod tests {
 
     #[test]
     fn proof_on_warp() {
+        let _warp = cvr_gpu::bench::warp_guard();
         use core::ffi::c_void;
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;

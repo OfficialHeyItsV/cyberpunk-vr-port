@@ -126,7 +126,7 @@ pub fn read_fixed_handle(mem: Mem, base: u64, wanted: &NativeTexture) -> Option<
     }
     let record = registry + 0x2F1D8 + (wanted.handle as u64 - 1) * 0xB0;
     let references = field::<i32>(mem, record - 8, 0)?;
-    if references <= 0 || references >= i32::MAX {
+    if references <= 0 || references == i32::MAX {
         return None;
     }
     let mut bytes = [0u8; 0x58];

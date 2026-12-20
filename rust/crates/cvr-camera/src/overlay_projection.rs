@@ -55,7 +55,7 @@ pub fn window(width: f32, height: f32, asymmetric: Option<[f32; 4]>, game_fov: f
         if fov <= 1.0 {
             fov = 100.0;
         }
-        tx = ((fov * 0.5f32) * (3.1415926535f32 / 180.0f32)).tan();
+        tx = ((fov * 0.5f32) * (std::f32::consts::PI / 180.0f32)).tan();
         ty = tx * (height / width);
     }
     if ads.is_finite() && ads > 0.05 {
@@ -336,7 +336,7 @@ mod tests {
         assert!((w.tan_x - 1.0).abs() < 1e-6 && (w.tan_y - 0.5).abs() < 1e-6 && w.centre_x == 0.0);
         assert_eq!(window(1000.0, 500.0, None, 0.0, 90.0, 1.0), Some(w));
         let fallback = window(1000.0, 1000.0, None, 0.0, 0.0, 0.0).unwrap();
-        assert!((fallback.tan_x - (50.0f32 * (3.1415926535f32 / 180.0f32)).tan()).abs() < 1e-7);
+        assert!((fallback.tan_x - (50.0f32 * (std::f32::consts::PI / 180.0f32)).tan()).abs() < 1e-7);
         let zoomed = window(1000.0, 500.0, None, 90.0, 0.0, 2.0).unwrap();
         assert!((zoomed.tan_x - 0.5).abs() < 1e-6);
         let scope = window(1000.0, 500.0, None, 90.0, 0.0, 4.25).unwrap();

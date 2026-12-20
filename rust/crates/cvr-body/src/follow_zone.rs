@@ -20,7 +20,7 @@ impl BodyFollowZone {
     pub const CENTRE_GAIN: f32 = 5.0;
     pub const CENTRE_RAMP: f32 = 0.35;
     pub const LEASH_GAIN: f32 = 14.0;
-    pub const MAX_RATE: f32 = 6.2831853;
+    pub const MAX_RATE: f32 = std::f32::consts::TAU;
     pub const RATE_TAU: f32 = 0.05;
 
     pub fn reset(&mut self) {

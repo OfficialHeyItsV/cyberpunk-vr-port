@@ -3070,6 +3070,16 @@ pub(super) fn frame(s: &mut State, c: &Ctx) {
     }
     super::reload_parts::frame(s, c);
 }
+/// Scale both terms into metres so the existing snap comparisons also work
+/// for a magazine with different take radii along its local axes.
+fn take_ellipsoid(gap: V3, radii: V3) -> (f64, f64) {
+    let [x, y, z] = gap;
+    let [rx, ry, rz] = radii;
+    let normalized = ((x / rx).powi(2) + (y / ry).powi(2) + (z / rz).powi(2)).sqrt();
+    let radius = rx.max(ry).max(rz);
+    (normalized * radius, radius)
+}
+
 fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     flush_despawn_delay(s);
     let free = c.free;
@@ -3078,13 +3088,6 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     let hm = hand_model(free);
     s.frame.mag.dist = hm.map_or(-1.0, |h| len3(sub(h, w)));
     let mut grip = hm.is_some() && grip_of(free);
-    s.frame.mag.dbg2 = format!(
-        " g={} lock={} free={free} H={} hand={}",
-        if grip { "Y" } else { "n" },
-        if s.frame.mag.grip_lock { "Y" } else { "n" },
-        s.frame.mag.hand.map_or("nil".into(), |h| h.to_string()),
-        if hm.is_some() { "Y" } else { "NIL" }
-    );
     let btn = super::belt::shared(157) > 0.5;
     let mut btn_edge = btn && !s.frame.mag.btn_was;
     s.frame.mag.btn_was = btn;
@@ -3092,7 +3095,6 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
         s.frame.mag.grip_lock = false;
     }
     let mut grip_take = grip && !s.frame.mag.grip_lock;
-    s.frame.mag.pose_ok = Some(mc.s("pose").and_then(data::pose).is_some());
     let tw = mag_wrist_target(s, c, mc, w, free, None);
     s.frame.mag.seat_wt = tw.filter(|_| s.frame.mag.state == "in").map(|(p, q)| [p[0], p[1], p[2], q[0], q[1], q[2], q[3]]);
     let mut x = MagCtx { mc, w, hm, tw };
@@ -3108,7 +3110,6 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     };
     s.frame.mag.tk = tw.map_or([0.0; 3], |(t, _)| add(t, ro));
     let mut tk_some = tw.is_some();
-    let mut gap_v: Option<V3> = None;
     if let (Some(tp), Some(mw), Some(hm)) = (mc.v3("takePoint"), mw, hm) {
         let o5 = mc.v3("originOffset").unwrap_or([0.0; 3]);
         let mut mq = mw;
@@ -3121,12 +3122,8 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
         snap_r = mc.fo("takeRadius").unwrap_or(0.09);
         s.frame.mag.tk = add(w, b5);
         tk_some = true;
-        let e = qrot(neg(mq), rel);
-        gap_v = Some(e);
-        if let Some(r5) = mc.v3("takeRadius") {
-            let u5 = ((e[0] / r5[0]).powi(2) + (e[1] / r5[1]).powi(2) + (e[2] / r5[2]).powi(2)).sqrt();
-            snap_r = r5[0].max(r5[1]).max(r5[2]);
-            snap_d = u5 * snap_r;
+        if let Some(radii) = mc.v3("takeRadius") {
+            (snap_d, snap_r) = take_ellipsoid(qrot(neg(mq), rel), radii);
         }
         if let Some(tu) = mc.fo("takeUp") {
             if let Some(hq5) = native::<[f32; 4]>("VRHandRawRot", &[Value::Int32(free as i32)]).map(f4) {
@@ -3134,17 +3131,10 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                 let p5 = qrot(hq5, pa);
                 let u5 = qrot(mw, [0.0, 0.0, 1.0]);
                 let dp5 = dot(p5, u5);
-                s.frame.mag.palm_dot = Some(dp5);
                 if dp5 < tu {
                     snap_d = -1.0;
                 }
             }
-        }
-    }
-    if let (Some(hm), Some(mw)) = (hm, mw) {
-        let g7 = gap_v.or_else(|| tw.map(|(t, _)| qrot(neg(mw), sub(sub(hm, t), ro))));
-        if let Some(g7) = g7 {
-            s.frame.mag.dbg2.push_str(&format!(" snapD={snap_d:.3} gap=({:+.3},{:+.3},{:+.3}) palm={:.2}", g7[0], g7[1], g7[2], s.frame.mag.palm_dot.unwrap_or(-9.0)));
         }
     }
     let two_hand_owns_support = native::<bool>("GetVRTwoHandActive", &[]) == Some(true);
@@ -4268,6 +4258,19 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magazine_take_distance_respects_each_local_axis() {
+        let radii = [0.04, 0.08, 0.12];
+        for axis in 0..3 {
+            let mut gap = [0.; 3];
+            gap[axis] = -radii[axis];
+            assert_eq!(take_ellipsoid(gap, radii), (0.12, 0.12));
+        }
+        let (d, r) = take_ellipsoid([0.03, 0.06, 0.], radii);
+        assert!(d > r);
+        assert_eq!(take_ellipsoid([0.; 3], radii), (0., 0.12));
+    }
 
     #[test]
     fn target_in_holder_roundtrips_without_free_wrist_dependence() {

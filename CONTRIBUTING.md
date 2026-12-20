@@ -35,7 +35,9 @@ Deployment helpers live in `scripts/`:
 
 ## Testing, Audits & Performance
 
-- **Rust unit tests**: `cargo test` inside `rust/` (covers 1,000+ pure-Rust unit tests across crates).
+- **Windows 2.50 validation**. Start in the rust directory. Run `cargo test --locked --workspace --no-fail-fast` and record unresolved native symbols separately. The standalone render and rig engine harnesses may require native owners. Test individual packages when workspace linking stops early.
+- Run `cargo test --locked -p cvr-gpu --lib -- --test-threads=1` to isolate WARP tests. Run `cargo test --locked -p cvr-ffi --features plugin,vrik --lib` for game logic. The FFI test host permits unresolved native calls and only covers paths that avoid those calls.
+- Require a real Release plugin link and an isolated startup test using the matching 2.50 loader. Preserve the existing simulator, save and profile checks. From the repository root run `py -3 -B edition/test_package.py` before packaging.
 - **Standalone suites**: CTest, Python, Lua, and simulator validation suites live under `tools/` (including `tools/quickboot_tests/` for automated save launch and `tools/audit/check_reads.py` for RTTI/script-hook signature audits).
 - **Live VR validation**: Use `tools/quickboot_tests/launch_to_save.py` with the OpenXR Simulator (`simxr.py`) and inspect real stereo eye captures (`Sim.shot(..., eyes='both')`). Keep game launch and RenderDoc/Nsight capture replay strictly serialized.
 - **Performance**: Always profile with Frame Generation disabled (`xr_framegen=0` and game FrameGen off), and validate bottlenecks using actual GPU/pass timings and frame-time distributions (1% / 0.1% lows, hitch counts) rather than frame-paced averages alone (see `tools/vr_bench/README.md`).

@@ -63,12 +63,31 @@ fn bytes_per_texel(format: DXGI_FORMAT) -> u32 {
 }
 
 /// Process-wide serialization for WARP D3D12 device creation/teardown (`d3d10warp.dll` crashes on concurrent teardown).
-pub(crate) static WARP_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static WARP_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold until all device resources have been dropped. The debug layer is
+/// process-wide. Enabling it after another test creates a device removes it.
+pub fn warp_guard() -> std::sync::MutexGuard<'static, ()> {
+    let guard = WARP_SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    {
+        static DEBUG: std::sync::Once = std::sync::Once::new();
+        // SAFETY: every WARP test enters here before creating its device.
+        DEBUG.call_once(|| unsafe {
+            let mut debug: Option<ID3D12Debug> = None;
+            if D3D12GetDebugInterface(&mut debug).is_ok() {
+                if let Some(d) = debug {
+                    d.EnableDebugLayer();
+                }
+            }
+        });
+    }
+    guard
+}
 
 impl Bench {
     /// A WARP device, its queue and list, and a shader-visible heap of 64 descriptors.
     pub fn warp() -> Bench {
-        let serial = WARP_SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let serial = warp_guard();
         // SAFETY (whole function): plain object creation on a WARP adapter; every description lives across its call.
         unsafe {
             let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();

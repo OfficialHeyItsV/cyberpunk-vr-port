@@ -73,7 +73,8 @@ int main()try{
         for(size_t j=0;j<i;++j)Require(detail::Contract[j].rva!=code.rva);
         resetCovered|=code.rva<=detail::ResetReturn && uint64_t(code.rva)+code.bytes>detail::ResetReturn;
         submitCovered|=code.rva<=detail::ExecuteReturn && uint64_t(code.rva)+code.bytes>detail::ExecuteReturn;
-        bulk|=code.rva==0x1F5E5C;split|=code.rva==0x1E3D550;returnOwner|=code.rva==0x1FA82C;
+        // Pin the audited 2.50 bulk submit, split fallback and context return sites.
+        bulk|=code.rva==0x3E0B28;split|=code.rva==0x2469DCE;returnOwner|=code.rva==0x3E1360;
     }
     Require(resetCovered && submitCovered && bulk && split && returnOwner);
     std::puts("PASS native recording provenance, nearest unwound game caller, fingerprint coverage, one-shot submissions and reset generations");return 0;

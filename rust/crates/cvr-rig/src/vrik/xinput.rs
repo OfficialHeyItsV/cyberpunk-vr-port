@@ -812,28 +812,24 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
     // The bounded test stick: X and Y in the low DWORD, a GetTickCount deadline in the high one (ten seconds at most).
     let test = CyberpunkVR_TestPadLeft.load(Ordering::Relaxed);
     if test != 0 {
-        let remaining = ((test >> 32) as u32).wrapping_sub(GetTickCount()) as i32;
-        if remaining > 0 && remaining <= 10000 {
-            vr.left_thumb_x = (test & 0xFFFF) as u16 as i16 as f32 / 32767.0;
-            vr.left_thumb_y = ((test >> 16) & 0xFFFF) as u16 as i16 as f32 / 32767.0;
+        if let Some((x, y)) = crate::test_pad::stick(test, GetTickCount()) {
+            vr.left_thumb_x = x;
+            vr.left_thumb_y = y;
         }
     }
     // The bounded right test stick, the same way: a turn, a dash on a headset's runtime, where the simulator's
     // sticks are not there.
     let test = CyberpunkVR_TestPadRight.load(Ordering::Relaxed);
     if test != 0 {
-        let remaining = ((test >> 32) as u32).wrapping_sub(GetTickCount()) as i32;
-        if remaining > 0 && remaining <= 10000 {
-            vr.right_thumb_x = (test & 0xFFFF) as u16 as i16 as f32 / 32767.0;
-            vr.right_thumb_y = ((test >> 16) & 0xFFFF) as u16 as i16 as f32 / 32767.0;
+        if let Some((x, y)) = crate::test_pad::stick(test, GetTickCount()) {
+            vr.right_thumb_x = x;
+            vr.right_thumb_y = y;
         }
     }
     // The bounded test triggers, the same way (the left in bits 0-7, the right in bits 8-15).
     let test = CyberpunkVR_TestPadTriggers.load(Ordering::Relaxed);
     if test != 0 {
-        let deadline = (test >> 32) as u32;
-        let remaining = deadline.wrapping_sub(GetTickCount()) as i32;
-        if remaining > 0 && remaining <= 10000 {
+        if let Some(deadline) = crate::test_pad::active_deadline(test, GetTickCount()) {
             let t_lt = (test & 0xFF) as f32 / 255.0;
             let t_rt = ((test >> 8) & 0xFF) as f32 / 255.0;
             vr.left_trigger = vr.left_trigger.max(t_lt);

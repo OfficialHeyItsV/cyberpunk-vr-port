@@ -196,7 +196,10 @@ mod tests {
     #[test]
     #[ignore]
     fn real_library() {
-        let path = r"C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077\bin\x64\cyberpunk2077_addresses.json";
+        let root = std::env::var_os("CVR_INPUT_GAME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Cyberpunk 2077"));
+        let path = root.join(r"bin\x64\cyberpunk2077_addresses.json");
         let t0 = std::time::Instant::now();
         let text = std::fs::read(path).unwrap();
         let t1 = t0.elapsed();

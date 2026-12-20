@@ -140,7 +140,7 @@ impl Default for TrackedBodyYaw {
     }
 }
 
-const PI: f32 = 3.14159265359;
+const PI: f32 = std::f32::consts::PI;
 const HEAD_LEAD_SLACK: f32 = 0.05;
 
 fn wrap(a: f32) -> f32 {

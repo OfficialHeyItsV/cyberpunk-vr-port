@@ -1495,13 +1495,9 @@ mod tests {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
 
-    /// Serializes WARP device creation/teardown across all `cvr-gpu` tests (`d3d10warp.dll` crashes on concurrent
-    /// singleton-device teardown when tests finish on parallel threads).
-    use crate::bench::WARP_SERIAL as WARP_TEST_LOCK;
-
     #[test]
     fn prepare_adds_crop_shift_to_center_motion_only() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 64;
         const H: u32 = 48;
         const IN_W: u32 = 32;
@@ -1692,7 +1688,7 @@ mod tests {
 
     #[test]
     fn prepare_resamples_reactive_and_composite_writes_sbs_offset_without_boundary_feather() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 32;
         const H: u32 = 32;
         const C_IN_W: u32 = 16;
@@ -1948,7 +1944,7 @@ mod tests {
 
     #[test]
     fn reactive_merge_takes_the_maximum_and_returns_the_scope_masks() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 32;
         const H: u32 = 32;
         const PITCH: u32 = 256;
@@ -2085,7 +2081,7 @@ mod tests {
 
     #[test]
     fn prepare_three_x_downsample_box_filters_without_sbs_bleed() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 96;
         const H: u32 = 96;
         const IN_W: u32 = 32;
@@ -2339,7 +2335,7 @@ mod tests {
 
     #[test]
     fn composite_fast_periph_keeps_catmull_rom_near_fovea_and_uses_bilinear_far() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const OUT: u32 = 128;
         const PW: u32 = 64;
         const PERIPH_PITCH: usize = PW as usize * 8; // 512 bytes/row
@@ -2518,7 +2514,7 @@ mod tests {
 
     #[test]
     fn direct_periphery_reads_only_its_own_half_and_needs_no_periphery_pass() {
-        let _warp = WARP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 32; // one eye's render width; the colour is 2W wide (side by side)
         const H: u32 = 32;
         const OUT: u32 = 48; // 1.5x: the Catmull-Rom path

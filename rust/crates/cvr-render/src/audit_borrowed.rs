@@ -149,6 +149,7 @@ mod tests {
 
     #[test]
     fn walks_used_ranges_and_reports_stages() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = device();
         let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: 16, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0 };
         let heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&desc) }.unwrap();

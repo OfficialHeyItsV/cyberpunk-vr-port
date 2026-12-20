@@ -33,16 +33,16 @@ class FakeBackend:
                        installer.Event(installer.EXCEPTION, 77, 9, 0xc0000005, 1, 0x1234),
                        installer.Event(installer.EXCEPTION, 77, 9, installer.BREAKPOINT, 1, 0x1234),
                        installer.Event(installer.EXCEPTION, 77, 8, installer.BREAKPOINT, 1, self.attach_breakpoint)]
-        self.original_guard = bytearray(b'\x90' * 177)
+        self.original_guard = bytearray(b'\x90' * installer.ALLOCATOR_BYTES)
         offset = installer.SITE_RVA - installer.ALLOCATOR_RVA
         self.original_guard[offset:offset + 7] = installer.ORIGINAL
-        self.patch = b'\xe8' + struct.pack('<i', self.relay - self.site - 5) + b'\x75\x1f'
+        self.patch = b'\xe8' + struct.pack('<i', self.relay - self.site - 5) + b'\x75' + installer.RETRY
         self.relay_code = b'\xff\x25\0\0\0\0' + struct.pack('<Q', self.thunk)
         self.native_fnv = installer.fnv(self.original_guard)
         words = [installer.PLAN_VERSION, 99, 77, 88, self.current.game_base,
                  self.allocator, self.site, self.relay, self.thunk, self.current.dll_base,
-                 177, 7, 14, 64, 0x20, self.native_fnv, 0, 0, 0, 0]
-        raw = struct.pack('<20Q', *words) + self.original_guard + installer.ORIGINAL + self.patch + self.relay_code + bytes(3)
+                 installer.ALLOCATOR_BYTES, 7, 14, 64, 0x20, self.native_fnv, 0, 0, 0, 0]
+        raw = struct.pack('<20Q', *words) + self.original_guard + installer.ORIGINAL + self.patch + self.relay_code + bytes(4)
         raw = raw[:128] + struct.pack('<Q', installer.fnv(raw)) + raw[136:]
         self.blocks[self.allocator] = self.original_guard.copy()
         self.blocks[self.relay] = bytearray(self.relay_code)
@@ -73,7 +73,7 @@ class FakeBackend:
         return replace(self.current, creation=999) if mode == 'foreign' else self.current
 
     def read(self, address, count):
-        name = 'read_guard' if address == self.allocator and count == 177 else 'read_site' if address == self.site else 'read_receipt' if address == self.symbols[installer.PREFIX + 'ExternalReceipt'] else 'read'
+        name = 'read_guard' if address == self.allocator and count == installer.ALLOCATOR_BYTES else 'read_site' if address == self.site else 'read_receipt' if address == self.symbols[installer.PREFIX + 'ExternalReceipt'] else 'read'
         mode = self.operation(name, address, count)
         data, offset = self.block(address, count);result = bytes(data[offset:offset + count])
         return bytes([result[0] ^ 1]) + result[1:] if mode == 'corrupt' else result
@@ -168,8 +168,10 @@ class FakeBackend:
 
 class ConstantsAndLayouts(unittest.TestCase):
     def test_native_abi_and_win32_event_values(self):
-        self.assertEqual(installer.ALLOCATOR_FNV, 0xBF311A1C73348164)
-        self.assertEqual(installer.PLAN_BYTES, 368)
+        self.assertEqual(installer.ALLOCATOR_FNV, 0x6B65A1650C2F23E4)
+        self.assertEqual(installer.ALLOCATOR_BYTES, 312)
+        self.assertEqual(installer.RETRY, b"\xe4")
+        self.assertEqual(installer.PLAN_BYTES, 504)
         self.assertEqual(installer.RECEIPT_BYTES, 144)
         self.assertEqual(installer.EXCEPTION, 1)
         self.assertEqual(installer.CREATE_PROCESS, 3)
@@ -184,7 +186,7 @@ class Transactions(unittest.TestCase):
     def setUp(self):
         self.backend = FakeBackend()
         # Synthetic native bytes are confined to fake transactions. Production
-        # exposes no switch which changes the fixed native177 FNV guard.
+        # exposes no switch which changes the fixed native FNV guard.
         patcher = mock.patch.object(installer, 'ALLOCATOR_FNV', self.backend.native_fnv)
         patcher.start();self.addCleanup(patcher.stop)
 
@@ -229,7 +231,7 @@ class Transactions(unittest.TestCase):
     def test_plan_wrong_identity_original_patch_relay_and_reserved(self):
         address = self.backend.symbols[installer.PREFIX + 'ExternalPlan']
         original = bytes(self.backend.blocks[address])
-        for offset in (0, 8, 16, 24, 32, 40, 48, 64, 72, 80, 88, 96, 112, 120, 136, 337, 344, 351, 365):
+        for offset in (0, 8, 16, 24, 32, 40, 48, 64, 72, 80, 88, 96, 112, 120, 136, 160, 471, 472, 479, 486, 500):
             with self.subTest(offset=offset):
                 raw = bytearray(original);raw[offset] ^= 1
                 raw[128:136] = bytes(8);raw[128:136] = struct.pack('<Q', installer.fnv(raw))

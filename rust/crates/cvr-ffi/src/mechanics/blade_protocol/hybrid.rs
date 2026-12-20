@@ -197,7 +197,6 @@ pub struct HybridState {
     last_implant_check: f64,
     pub has_mantis_installed: bool,
     pub implant_id: [u64;2],
-    dev_forced: bool,
     pub element: MantisElement,
     pub max_tac: bool,
     pub active_side: Option<usize>,
@@ -224,7 +223,6 @@ impl Default for HybridState {
             last_implant_check: -10.0,
             has_mantis_installed: false,
             implant_id: [0;2],
-            dev_forced: false,
             element: MantisElement::Physical,
             max_tac: false,
             active_side: None,
@@ -257,30 +255,7 @@ impl HybridState {
         clear_hybrid_attacks();
     }
 
-    pub fn force_deploy(&mut self, player: &Handle, side: usize, open: bool, instant: bool, now: f64) {
-        self.active_side = Some(side.min(1));
-        self.open = open;
-        self.dev_forced = open;
-        if instant {
-            self.progress = if open { 1.0 } else { 0.0 };
-            if !open {
-                self.hide_all_visuals();
-            }
-        }
-        self.last_toggle_at = now;
-        self.flick.reset();
-        self.toggle_count += 1;
-        let mask = if side == 0 { 1 } else { 2 };
-        play_sound(player, if open { "w_cyb_mantis_equip" } else { "w_cyb_mantis_unequip" });
-        play_haptic(mask, if open { 0.70 } else { 0.42 }, 36.0);
-        LEFT_HYBRID_OPEN.store(side == 0 && self.progress > 0.15, Ordering::Release);
-    }
-
     fn probe_implant(&mut self, player: &Handle, now: f64) {
-        if self.dev_forced {
-            self.has_mantis_installed = true;
-            return;
-        }
         if now - self.last_implant_check < 2.0 {
             return;
         }

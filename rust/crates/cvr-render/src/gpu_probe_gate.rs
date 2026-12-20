@@ -318,6 +318,7 @@ mod tests {
     }
     #[test]
     fn gate_and_readback() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }) }.unwrap();
         let (committed, release, reason, start) = (AtomicU32::new(0), AtomicU64::new(0), AtomicU32::new(0), AtomicU64::new(0));

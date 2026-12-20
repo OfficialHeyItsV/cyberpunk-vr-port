@@ -201,7 +201,7 @@ fn read_camera(work_context: usize) -> Camera {
         if dot(&right, &forward).abs() > 0.05 || dot(&up, &forward).abs() > 0.05 {
             return None;
         }
-        let tan_y = (degrees * 0.5 * 3.14159265 / 180.0).tan();
+        let tan_y = (degrees * 0.5 * std::f32::consts::PI / 180.0).tan();
         Some(Camera {
             right,
             up,

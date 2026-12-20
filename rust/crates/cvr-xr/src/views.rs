@@ -191,7 +191,7 @@ pub unsafe extern "C" fn cvr_xr_log_runtime_fov(left: *const cvr_camera::project
         return;
     }
     *log = FovLog { init: true, eyes: [*l, *r], h: hfov, v: vfov, ipd, forced };
-    let deg = |a: f32| a * (180.0f32 / 3.1415926535);
+    let deg = |a: f32| a * (180.0f32 / std::f32::consts::PI);
     cvr_host::log!(
         "OpenXRManager[FOV]: raw left=(L={:.3} R={:.3} U={:.3} D={:.3}) right=(L={:.3} R={:.3} U={:.3} D={:.3}) runtimeHFov={:.3} runtimeVFov={:.3} runtimeIPD={:.4} deCantedHFov={:.3} correctionYaw={:.3} correctionPitch={:.3} xr_force_fov={:.3} useRuntimeProjection={}\n",
         deg(l.angle_left),
@@ -289,7 +289,7 @@ pub extern "C" fn cvr_xr_locate_views(display_time: i64, asym_active: bool, asym
         if out.count < 2 {
             return out;
         }
-        let deg = 180.0f32 / 3.1415926535;
+        let deg = 180.0f32 / std::f32::consts::PI;
         let (v0, v1) = (&views[0], &views[1]);
         let hfov0 = (v0.fov.angle_right - v0.fov.angle_left) * deg;
         let hfov1 = (v1.fov.angle_right - v1.fov.angle_left) * deg;
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn cvr_xr_compose_projection_view(inputs: *const Projectio
         // SAFETY: a plain C getter.
         let menu_fov = unsafe { GetMenuFov() };
         if menu_fov > 1.0 && menu_fov < 170.0 {
-            let half = (menu_fov * 3.1415926535 / 180.0) * 0.5;
+            let half = (menu_fov * std::f32::consts::PI / 180.0) * 0.5;
             v.fov = xr::Fovf { angle_left: -half, angle_right: half, angle_up: half, angle_down: -half };
         }
     }

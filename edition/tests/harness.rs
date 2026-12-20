@@ -31,7 +31,14 @@ fn v3(x:[f32;3])->V3{x.map(f64::from)}
 fn f3(x:[f32;4])->V3{[0,1,2].map(|i| x[i] as f64)}
 #[derive(Default)]struct Null;
 impl Null{fn is_null(&self)->bool{true}}
+mod melee {
+    pub fn melee_trace_on() -> bool { false }
+}
+// Only the new neck-reach check consults the equipment type in these replays.
 mod belt{
+    thread_local! { pub static MANTIS_SLOT: std::cell::Cell<Option<&'static str>> = std::cell::Cell::new(None); }
+    pub fn in_slot(_: &(), slot: &str) -> bool { MANTIS_SLOT.get() == Some(slot) }
+    pub fn item_id(present: &bool) -> Option<&'static str> { present.then_some("Cyb_MantisBlades") }
  use super::*;
  pub fn v4(p:V3,x:f64)->[f32;4]{[p[0] as f32,p[1] as f32,p[2] as f32,x as f32]}
  pub fn dist(a:V3,b:V3)->f64{sp::dot(sub(a,b),sub(a,b)).sqrt()}
@@ -85,20 +92,20 @@ mod cvr_rig{pub mod vrik{
     #[test]
     fn injector_pin_is_per_hand_rejects_bad_input_and_expires() {
         let q=[0.,0.,0.,1.];
-        injector_pin(0,Some(([0.,0.,1.],q)));
-        injector_pin(1,Some(([1.,0.,0.],q)));
+        injector_pin(0,Some(([0.,0.,1.],q)), true);
+        injector_pin(1,Some(([1.,0.,0.],q)), true);
         assert_eq!(injector_target(0).unwrap().at,[0.,0.,1.]);
         assert_eq!(injector_target(1).unwrap().turn,[0.,0.,0.,1.]);
-        injector_pin(0,None);
+        injector_pin(0,None, false);
         assert!(injector_target(0).is_none());
         assert!(injector_target(1).is_some());
-        injector_pin(0,Some(([f64::NAN;3],q)));
+        injector_pin(0,Some(([f64::NAN;3],q)), true);
         assert!(injector_target(0).is_none());
-        injector_pin(0,Some(([0.;3],[0.;4])));
+        injector_pin(0,Some(([0.;3],[0.;4])), true);
         assert!(injector_target(0).is_none());
         INJECTOR_POSES.lock().unwrap()[1].as_mut().unwrap().sent-=std::time::Duration::from_millis(150);
         assert!(injector_target(1).is_none());
-        injector_pin(1,None);
+        injector_pin(1,None, false);
     }
  }
  pub mod port_sound {pub fn preload(_:&str)->bool{true}} pub mod reach{pub fn hand_holds(_:i32)->bool{false}}
@@ -200,7 +207,8 @@ mod test_world{
  fn apply_fit(_:usize,_:&HandFit){}
  fn syringe_grip(_:usize,_:bool){}
  fn set_digits(_:usize,_:(V3,Q),_:[Option<V3>;3]){}
- /*staged*/
+ fn is_type(id: &&str, name: &str) -> bool { *id == name }
+    /*staged*/
  #[test]
  fn medical_draw_respects_an_occupied_palm_and_the_other_hand_stays_free() {
      for hand in 0..2 {
@@ -519,8 +527,14 @@ fn injector_takes_one_fresh_trigger_per_insertion() {
         assert_eq!(USES.get(), 1);
         assert_eq!(s.held[side].as_ref().unwrap().contact.press, 0.);
         assert!(s.held[side].as_ref().unwrap().contact.pin.unwrap().dosed);
+        // A small outward wobble no longer unseats a dosed injector.
         RAW_OFFSET.set([0., 0.06, 0.]);
         inject_at(&mut s, side, 1., 0.15, false);
+        assert!(s.held[side].as_ref().unwrap().contact.pin.is_some());
+        RAW_OFFSET.set([0., 0.13, 0.]);
+        for _ in 0..4 {
+            inject_at(&mut s, side, 0., 0.15, false);
+        }
         assert!(s.held[side].as_ref().unwrap().contact.pin.is_none());
         assert_eq!(LAST_PULSE.get()[side], (0.83, 52));
         RAW_OFFSET.set(ZERO);
@@ -537,12 +551,20 @@ fn injector_withdrawal_pause_and_tracking_loss_cancel_before_trigger() {
     for i in 0..5 {
         let mut s = seated_injector(0, 0.);
         RAW_OFFSET.set(match i {
-            0 => [0., 0.06, 0.],
-            1 => [0.14, 0., 0.],
+            0 => [0., 0.17, 0.],
+            1 => [0.21, 0., 0.],
             2 => [f64::NAN; 3],
-            3 => [0., -0.22, 0.],
+            3 => [0., -0.34, 0.],
             _ => ZERO,
         });
+        // Brief motion is ignored. For a real pull, let the unseating
+        // window elapse before a fresh trigger. A tracking loss is immediate.
+        if i < 2 {
+            for _ in 0..4 {
+                inject_at(&mut s, 0, 0., 0.15, false);
+            }
+            assert!(s.held[0].as_ref().unwrap().contact.pin.is_none());
+        }
         inject_at(&mut s, 0, 1., 0.15, i == 4);
         RAW_OFFSET.set(ZERO);
         for _ in 0..50 {
@@ -582,12 +604,12 @@ fn seated_injector_follows_the_original_part_and_releases_on_grip_up() {
         site.b = add(site.b, movement);
         let raw = f3(reload_core::raw_hand(side).unwrap());
         let mut shifted = pin;
-        assert!(shifted.follow(site, add(raw, movement)));
+        assert!(shifted.follow(site, add(raw, movement), 1.0));
         assert!(belt::dist(shifted.pose.0, add(pin.pose.0, movement)) < 1e-6);
         site.part += 1;
-        assert!(!shifted.follow(site, raw));
+        assert!(!shifted.follow(site, raw, 1.02));
         s.grip[side] = true;
-        grip_step(&mut s, [false; 2], false);
+        medical_grip_up(&mut s, side, false);
         assert!(s.held[side].is_none());
         assert_eq!(USES.get(), 0);
     }

@@ -1104,6 +1104,31 @@ fn world_streaming_world_type() -> u64 {
     *HASH.get_or_init(|| fnv1a64(b"worldStreamingWorld"))
 }
 
+// A malformed 2.50 DynArray must skip the optional fixups. The original
+// engine callback still runs. The engine owns the context and allocation.
+fn valid_dependencies(entries: *const [*mut c_void; 2], len: usize, capacity: usize) -> bool {
+    let stride = core::mem::size_of::<[*mut c_void; 2]>();
+    !entries.is_null()
+        && entries.is_aligned()
+        && len != 0
+        && len <= capacity
+        && len <= isize::MAX as usize / stride
+        && (entries as usize).checked_add(len * stride).is_some()
+}
+
+#[test]
+fn dependency_slice_requires_a_real_aligned_extent() {
+    let values = [[core::ptr::null_mut::<c_void>(); 2]; 2];
+    let p = values.as_ptr();
+    assert!(valid_dependencies(p, 2, 2));
+    assert!(valid_dependencies(p, 1, 2));
+    assert!(!valid_dependencies(p, 0, 2));
+    assert!(!valid_dependencies(p, 2, 1));
+    assert!(!valid_dependencies(core::ptr::null(), 1, 1));
+    assert!(!valid_dependencies(p.wrapping_byte_add(1), 1, 1));
+    assert!(!valid_dependencies(p, usize::MAX, usize::MAX));
+}
+
 /// The features' fixes, each on the resources of its type; and a streaming block patched into a streaming world: one
 /// more block reference, already holding its loaded block.
 /// Zero heap allocations and lock-free on the hot `ResourceThrottler` path.
@@ -1115,9 +1140,10 @@ unsafe extern "C" fn detour_dependencies_ready(context: *mut u8) {
         let world_patched = PREPARED.get().is_some_and(|p| p.has_world_patches);
         if fast_n != 0 || overflow || world_patched {
             // SAFETY: DynArray<Handle<ISerializable>> at +0x230: {entries, capacity u32, size u32}.
-            let entries = unsafe { (context.add(0x230) as *const *const [*mut c_void; 2]).read() };
-            let size = unsafe { (context.add(0x23C) as *const u32).read() } as usize;
-            if !entries.is_null() && size != 0 {
+            let entries = unsafe { context.add(0x230).cast::<*const [*mut c_void; 2]>().read_unaligned() };
+            let capacity = unsafe { context.add(0x238).cast::<u32>().read_unaligned() } as usize;
+            let size = unsafe { context.add(0x23C).cast::<u32>().read_unaligned() } as usize;
+            if valid_dependencies(entries, size, capacity) {
                 let slice = unsafe { core::slice::from_raw_parts(entries, size) };
                 let world_ty = if world_patched { world_streaming_world_type() } else { 0 };
                 let overflow_guard = if overflow {

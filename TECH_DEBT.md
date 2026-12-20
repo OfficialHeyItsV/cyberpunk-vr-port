@@ -1,0 +1,50 @@
+# Engineering stabilization · 2.50
+
+Baseline `e76db1b8` on the isolated r170 checkout. Preserve the user's AGENTS.md, 2.50 compatibility, pinned toolchain, real runtime and loader guards. No source publication or production deployment. The isolated test profile has separate authorization for temporary validation only.
+
+Status uses [x] for verified work, [ ] for open work. Evidence paths are relative to the local validation folder described in TESTING.md. Recheck after changing an owner or a platform assumption.
+
+## 1. Test integrity
+
+- [x] Record the starting source, uncommitted changes, binary hashes and prior red checks. The initial audit identified missing native owners, stale C++ fixtures, seven Python and six Lua failures.
+- [x] C8 · Restored default render test linkage by separating gaze policy from XR sampling. The strict workspace now runs the render suite. Optional rig engine linkage still needs a native host.
+- [x] S4 · First linked run exposed 17 D3D12 WARP failures. Shared bench guard enabled debug once before device creation. All 707 passed serially and in parallel (workspace1.log, render2.log, render3.log).
+- [x] C8 · Reproduced the available native and script baselines. Fixed dependency paths for the existing SDK, refreshed supported script fixtures, and verified the Reflex On preset against the 2.50 migration and six negative controls. Updated the command recording fixture to the audited 2.50 contract. No settings or runtime address changes.
+- [x] Verified the pinned 2.50 Release DLL link, workspace (1,310 passed, two opt-in tests separately passed), plugin configuration (189 passed), 97 isolated item checks and seven package checks.
+- [x] Rebuilt the private ZIP and compared its 552 entries to the prior packaged build. The DLL changed. The five repacked archives have matching contents across 3,268 unpacked resources. See archives.json and package-manifest.json.
+- [ ] Clippy still reports 143 workspace errors and 197 with the plugin feature set. The sets overlap. No diagnostic starts on a new line of code in this pass. Formatting flags the same 1,067 files as the baseline. Keep pointer and aliasing changes isolated and avoid blanket suppression.
+
+## 2. Confirmed debt
+
+- [x] Inherited M1–M6 fixes cover C1–C7, part of C8, C10 and the S4 WARP test ordering issue. Retain their regression checks.
+- [x] Removed the unreferenced Hybrid developer override and the stale Lua hand callback after checking registration and reproducing the fallback failure. Keep Hybrid disabled.
+- [x] Shoulder tracking loss. First 96 tests passed, new case failed with two pulses, then all 97 passed including both hands. A missing pose never authorizes stow. Simulator re-entry remains a separate check.
+- [x] S1/S2 review. Leave registration and detach ordering unchanged pending engine lifetime evidence. Preserve the two-part execution identity check around time queries. No additional synchronization or registry calls. See DECISIONS.md.
+
+## 3. Architecture
+
+- [x] C9 · First extractions. Bounded controller sample decoding, tracked hand pose identity, magazine reach geometry, execution rate refresh, gaze following, and shoulder cue lifetime. Removed unused per-frame diagnostic construction after checking readers. No change to loader or simulator policy.
+- [ ] C9 · Further split input, fresh solve, magazine state and settings parsing only after order-sensitive coverage. Do not move engine state across threads.
+
+## 4. Performance
+
+- [x] First matched workload against archived r170 runs with frame generation off and on. Frame times and resource snapshots in metrics.json. The first isolated FG-on pair showed five gaps over 50 ms. No performance claim or S3 change.
+- [x] Fresh r170 and candidate comparison complete. The long FG-on intervals and initial FG-off misses did not recur in the matched replay. Review PERFORMANCE.md for counts, timing, resource samples and limits.
+
+## 5. Regression coverage
+
+- [x] Simulator catalog. All 169 unique records passed in each frame-generation mode on the first sweep. This tests interaction and progression. It cannot certify appearance or fit.
+- [x] First extended suite. All 179 checks passed with generated frames. Without them 176 passed, and three checks in the same implant-expiry sequence failed. The initial snapshot lacked the required active implant. Retain the first result and rerun the full sequence.
+- [x] The full expiry rerun passed 179/179. The fresh ZIP passed selector, return wheel, drinks, swap, injector and the draw sweep in both modes. Stereo fixture checks covered twelve optic mounts per mode. See STEREO.html.
+- [x] Both free-hand healing confirmations passed. The first burst setup recorded its home position after movement. Repeated the tests at fresh spawn with the guard intact.
+- [x] All 48 protected sessions finished. Both extra runs began at the saved reference position. Across the two modes 72/72 reserved-target burst hits landed. Tire hits and wheel return were recorded. Initial failures remain in the ledger. Left-handed mode remains restricted to FG off. See TESTING.md for physical acceptance.
+- [x] Six restoration checks verified the lab and the normal patch, settings and mod order. Restored the disposable debugger cache to its previous binary pair. No development build remains active.
+- [ ] Keep sparse katana contacts, one short Tanto miss, Mantis swing starts and haptic matching open pending direct evidence. See the game validation report.
+
+## 6. Maintenance
+
+- [x] Added ARCHITECTURE.md, TESTING.md, PERFORMANCE.md and DECISIONS.md. Checked the source diff and reviewed the ten engineering questions. The detailed reports and initial failures stay in the private validation folder.
+- [x] All 64 standalone native projects configured. Of 1,201 registered cases, 635 passed, 17 failed, three were blocked by prerequisites and 546 had no runnable command. All 263 runnable single-pass cases passed together on rerun. One GPU timeout case was intermittent.
+- [ ] Native blockers remain. 28 projects do not build fully, including 15 with link errors. Sixteen failed names reproduce on the earlier clean baseline. The pose reference guard rejects the available image. Preserve the exclusion until an exact supported fixture is available.
+- [ ] Four Python fixtures (grip API, support points, old owner lookup, weapon balance) and the Lua world-stop fixture remain red. Check ownership and data provenance before changing expectations.
+- [ ] Headset acceptance and longer frame-time sampling remain open. See TESTING.md. Keep hands-on and simulator conclusions separate.

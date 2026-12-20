@@ -39,38 +39,59 @@ pub static SUBMIT: SubmitShared = SubmitShared {
     frame_sync_event: UnsafeCell::new(core::ptr::null_mut()),
 };
 impl SubmitShared {
-    /// InitGraphics: the game's device and queue kept for the session (a reference taken on each), then the mono
-    /// frame's event made when there is none -- false, logged, when it cannot be -- and the frame sync's (unchecked, as
-    /// the C++ half had it).
-    ///
+    // Allocate both events before publishing either or taking COM ownership.
+    // A retry retains any events that were already live on entry.
+    fn ensure_events(&self, mut make: impl FnMut() -> *mut c_void) -> bool {
+        // SAFETY: called under manager initialization, before the worker exists.
+        unsafe {
+            let old = self.mono_present_event();
+            let mono = if old.is_null() { make() } else { old };
+            if mono.is_null() {
+                return false;
+            }
+            let sync = self.frame_sync_event();
+            let sync = if sync.is_null() { make() } else { sync };
+            if sync.is_null() {
+                if old.is_null() {
+                    windows_sys::Win32::Foundation::CloseHandle(mono);
+                }
+                return false;
+            }
+            *self.mono_present_event.get() = mono;
+            *self.frame_sync_event.get() = sync;
+        }
+        true
+    }
+
     /// # Safety
-    /// `device` and `queue` are null or live COM objects; the manager's InitGraphics thread.
+    /// The device and queue must be null or live COM objects, under the init lock.
     pub unsafe fn take(&self, device: *mut c_void, queue: *mut c_void) -> bool {
         use windows_sys::Win32::System::Threading::CreateEventA;
         use windows::core::Interface as _;
-        // SAFETY (whole body): the caller's objects, a reference taken on each; plain Win32 events.
+        // SAFETY: auto-reset unnamed events owned by the manager.
+        if !self.ensure_events(|| unsafe { CreateEventA(core::ptr::null(), 0, 0, core::ptr::null()) }) {
+            cvr_host::log::write("OpenXRManager: could not create submit events\n");
+            return false;
+        }
+        // SAFETY: retain a single reference per slot for this session.
         unsafe {
-            *self.device.get() = device;
-            *self.queue.get() = queue;
-            for object in [device, queue] {
+            for (slot, object) in [(&self.device, device), (&self.queue, queue)] {
+                let previous = *slot.get();
+                if previous == object {
+                    continue;
+                }
                 if let Some(unknown) = windows::core::IUnknown::from_raw_borrowed(&object) {
                     core::mem::forget(unknown.clone());
                 }
-            }
-            if (*self.mono_present_event.get()).is_null() {
-                let event = CreateEventA(core::ptr::null(), 0, 0, core::ptr::null());
-                *self.mono_present_event.get() = event;
-                if event.is_null() {
-                    cvr_host::log::write("OpenXRManager: Failed to create mono present event\n");
-                    return false;
+                *slot.get() = object;
+                if !previous.is_null() {
+                    drop(windows::core::IUnknown::from_raw(previous));
                 }
-            }
-            if (*self.frame_sync_event.get()).is_null() {
-                *self.frame_sync_event.get() = CreateEventA(core::ptr::null(), 0, 0, core::ptr::null());
             }
         }
         true
     }
+
     /// Shutdown: the mono frame's event closed, then the frame sync's.
     pub fn close_events(&self) {
         for event in [&self.mono_present_event, &self.frame_sync_event] {
@@ -154,6 +175,29 @@ mod tests {
             mono_present_event: UnsafeCell::new(core::ptr::null_mut()),
             frame_sync_event: UnsafeCell::new(core::ptr::null_mut()),
         }
+    }
+
+    #[test]
+    fn event_failures_are_retryable() {
+        use windows_sys::Win32::System::Threading::CreateEventA;
+        let s = blank();
+        assert!(!s.ensure_events(core::ptr::null_mut));
+        let mut calls = 0;
+        assert!(!s.ensure_events(|| {
+            calls += 1;
+            if calls == 1 {
+                // SAFETY: the helper takes ownership of this event.
+                unsafe { CreateEventA(core::ptr::null(), 0, 0, core::ptr::null()) }
+            } else {
+                core::ptr::null_mut()
+            }
+        }));
+        assert_eq!(calls, 2);
+        assert!(s.mono_present_event().is_null() && s.frame_sync_event().is_null());
+        // SAFETY: no devices involved.
+        assert!(unsafe { s.take(core::ptr::null_mut(), core::ptr::null_mut()) });
+        assert!(s.ensure_events(|| panic!("event already owned")));
+        s.close_events();
     }
 
     #[test]

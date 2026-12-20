@@ -15,6 +15,7 @@ use core::mem::{transmute, transmute_copy, ManuallyDrop};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::LazyLock;
+use cvr_gpu::fence_progress::{progress, Progress};
 use windows::core::{s, w, Interface, GUID, HRESULT, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{
@@ -330,6 +331,9 @@ unsafe fn retire_mirror_sources() {
             return;
         }
         let completed = fence.GetCompletedValue();
+        if completed == u64::MAX {
+            return;
+        }
         for i in 0..4 {
             if completed >= *r.copy_slot_fence.add(i) {
                 retired.extend(l.sources[i].take());
@@ -428,7 +432,7 @@ pub unsafe extern "C" fn cvr_mirror_submit_copy(queue: *mut c_void) {
     };
     let frame = *r.copy_frame;
     let idx = (frame & 3) as usize;
-    if fence.GetCompletedValue() < *r.copy_slot_fence.add(idx) {
+    if progress(fence.GetCompletedValue(), *r.copy_slot_fence.add(idx)) != Progress::Ready {
         return; // in flight
     }
     // the slot's previous leases: done on the GPU, let go after this submission
@@ -1100,12 +1104,22 @@ unsafe fn present_thread() {
     ) else {
         return;
     };
-    let _ = list.Close();
+    if list.Close().is_err() {
+        return;
+    }
     let Ok(pf) = dev.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) else {
         return;
     };
-    let ev = CreateEventW(None, false, false, PCWSTR::null()).unwrap_or_default();
+    use std::os::windows::io::FromRawHandle;
+    let Ok(ev) = CreateEventW(None, false, false, PCWSTR::null()) else {
+        stereo_log("[mirror] unable to create present fence event");
+        return;
+    };
+    let _event_owner = std::os::windows::io::OwnedHandle::from_raw_handle(ev.0);
     let mut pv = 0u64;
+    let mut pending = false;
+    let mut signaled = false;
+    let mut armed = false;
 
     let hinstance = GetModuleHandleW(None).unwrap_or_default();
     let class = w!("CyberpunkVR_Mirror");
@@ -1252,17 +1266,44 @@ unsafe fn present_thread() {
             Sleep(2);
             continue;
         }
-        let game_fence = *r.d12_fence;
-        if !testpat {
-            if let Some(f) = ID3D12Fence::from_raw_borrowed(&game_fence) {
-                let _ = q.Wait(f, rdy); // GPU: our read after the game's copy
+        // The desktop thread owns the allocator. A timed-out or stale
+        // wake must never authorize Reset. Keep pumping the window while
+        // waiting, and retry a failed queue signal without resubmission.
+        if pending {
+            if !signaled {
+                signaled = q.Signal(&pf, pv).is_ok();
+            }
+            match progress(pf.GetCompletedValue(), pv) {
+                Progress::Removed => return,
+                Progress::Pending => {
+                    if !armed && signaled {
+                        armed = pf.SetEventOnCompletion(pv, ev).is_ok();
+                    }
+                    if armed {
+                        WaitForSingleObject(ev, 100);
+                    } else {
+                        Sleep(10);
+                    }
+                    continue;
+                }
+                Progress::Ready => pending = false,
             }
         }
-        let _ = alloc.Reset();
-        let _ = list.Reset(&alloc, None::<&ID3D12PipelineState>);
+        let game_fence = *r.d12_fence;
+        if !testpat {
+            let Some(f) = ID3D12Fence::from_raw_borrowed(&game_fence) else { return };
+            if q.Wait(f, rdy).is_err() {
+                stereo_log("[mirror] queue wait failed");
+                return;
+            }
+        }
+        if alloc.Reset().is_err() || list.Reset(&alloc, None::<&ID3D12PipelineState>).is_err() {
+            stereo_log("[mirror] command reset failed");
+            return;
+        }
         let idx = sc.GetCurrentBackBufferIndex() as usize;
         let Ok(bb) = sc.GetBuffer::<ID3D12Resource>(idx as u32) else {
-            let _ = list.Close();
+            if list.Close().is_err() { return; }
             continue;
         };
         let bbr = bb.as_raw();
@@ -1316,17 +1357,20 @@ unsafe fn present_thread() {
             }
             list_barriers(&list, &[Barrier::transition(bbr, copy_dest, present)]);
         }
-        let _ = list.Close();
-        if let Ok(cl) = list.cast::<ID3D12CommandList>() {
-            q.ExecuteCommandLists(&[Some(cl)]);
+        if list.Close().is_err() {
+            stereo_log("[mirror] command close failed");
+            return;
         }
-        let _ = sc.Present(if testpat { 0 } else { 1 }, DXGI_PRESENT(0)); // vsync on OUR thread only
+        let Ok(cl) = list.cast::<ID3D12CommandList>() else { return };
+        q.ExecuteCommandLists(&[Some(cl)]);
+        let _ = sc.Present(if testpat { 0 } else { 1 }, DXGI_PRESENT(0));
         drop(bb);
         pv += 1;
-        let _ = q.Signal(&pf, pv); // throttles THIS thread (allocator reuse)
-        if pf.GetCompletedValue() < pv {
-            let _ = pf.SetEventOnCompletion(pv, ev);
-            WaitForSingleObject(ev, 100);
+        signaled = q.Signal(&pf, pv).is_ok();
+        pending = true;
+        armed = false;
+        if !signaled {
+            stereo_log("[mirror] delayed present fence signal");
         }
         diag(&CyberpunkVR_DebugMirrorFrames);
         last = rdy;

@@ -156,6 +156,7 @@ mod tests {
 
     #[test]
     fn source_capture_pieces() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let resources = heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, true);
         let samplers = heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, true);

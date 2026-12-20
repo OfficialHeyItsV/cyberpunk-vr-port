@@ -2214,6 +2214,7 @@ mod tests {
     }
     #[test]
     fn shader_plans() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let bones = committed(&device, D3D12_HEAP_TYPE_UPLOAD, &buffer_desc(1024), D3D12_RESOURCE_STATE_GENERIC_READ);
         let fixed = committed(&device, D3D12_HEAP_TYPE_DEFAULT, &buffer_desc(1024), D3D12_RESOURCE_STATE_COMMON);

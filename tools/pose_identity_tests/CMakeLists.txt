@@ -17,13 +17,18 @@ foreach(case identical_pose owner_generation changed_during_copy untracked_copy 
     add_test(NAME pose_id_${case} COMMAND pose_identity_tests ${case})
 endforeach()
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
-add_test(NAME pose_id_hook_abi COMMAND "${Python3_EXECUTABLE}" -B
-    "${CMAKE_CURRENT_SOURCE_DIR}/verify_sites.py"
-    "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe")
+set(CP2077_EXE "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe"
+    CACHE FILEPATH "Reference executable for offline ABI tests")
+# Require the exact reference image before calling native code at fixed offsets.
+add_test(NAME pose_id_hook_abi COMMAND "${Python3_EXECUTABLE}" -I -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/verify_sites.py" "${CP2077_EXE}")
+set_tests_properties(pose_id_hook_abi PROPERTIES FIXTURES_SETUP pose_image)
 add_executable(pose_leaf_abi_tests leaf_abi.cpp leaf_abi_probe.asm ../../src/Hooks/CameraPoseLeafThunks.asm)
 target_compile_features(pose_leaf_abi_tests PRIVATE cxx_std_20)
-add_test(NAME pose_id_leaf_registers COMMAND pose_leaf_abi_tests
-    "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe")
-add_test(NAME pose_id_old_leaf_regression COMMAND pose_leaf_abi_tests
-    "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe" regression)
-set_tests_properties(pose_id_old_leaf_regression PROPERTIES WILL_FAIL TRUE)
+add_test(NAME pose_id_leaf_registers COMMAND pose_leaf_abi_tests "${CP2077_EXE}")
+set_tests_properties(pose_id_leaf_registers PROPERTIES
+    FIXTURES_REQUIRED pose_image FIXTURES_SETUP pose_registers)
+add_test(NAME pose_id_old_leaf_regression COMMAND pose_leaf_abi_tests "${CP2077_EXE}" regression)
+set_tests_properties(pose_id_old_leaf_regression PROPERTIES
+    FIXTURES_REQUIRED "pose_image;pose_registers"
+    PASS_REGULAR_EXPRESSION "FAIL: engine leaf register contract violated")

@@ -851,7 +851,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
                       snap_ctr_now: f32, snap_event: bool) {
     g_VRIKFreshTotal += 1;
     let solve_hand_sequence = g_handsStableSeq;
-    let solve_pose_id: u64 = if sp(115) == 2.0 { (1u64 << 63) | solve_hand_sequence as u64 } else { 0 };
+    let solve_pose_id = crate::pose::hand_pose_id(sp(115), solve_hand_sequence);
     // Latch the render view packet ONCE for this solve.
     VRIK_LatchViewPacket();
     if g_viewPktValid {

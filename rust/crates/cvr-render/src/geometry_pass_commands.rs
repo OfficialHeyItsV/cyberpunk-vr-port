@@ -194,6 +194,7 @@ mod tests {
     }
     #[test]
     fn views_and_state() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let rt = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         let (a, b) = (texture(&device, DXGI_FORMAT_R8G8B8A8_UNORM, rt, D3D12_RESOURCE_STATE_RENDER_TARGET), texture(&device, DXGI_FORMAT_R8G8B8A8_UNORM, rt, D3D12_RESOURCE_STATE_RENDER_TARGET));

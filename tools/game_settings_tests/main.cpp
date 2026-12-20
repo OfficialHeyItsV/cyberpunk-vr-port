@@ -119,7 +119,10 @@ int main(int argc,char** argv)try {
     for(const auto& group:preset["data"])for(const auto& option:group["options"])
         if(option["name"]=="ReflexMode") {
             reflexFound=true;
-            Check(option["value"]=="Disabled" && option["index"]==0,"shipped Reflex preset is not Off");
+            // The 2.50 submit-chain migration ships Reflex On. Boost remains a separate choice.
+            Check(option["value"]=="Enabled" && option["index"]==1 &&
+                  option["default_index"]==1 && option["values"][1]=="Enabled",
+                  "shipped Reflex preset must select On at index 1");
         }
     Check(reflexFound,"shipped Reflex preset missing");
     bool crosshairFound=false;

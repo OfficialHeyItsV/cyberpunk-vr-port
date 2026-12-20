@@ -510,6 +510,7 @@ mod tests {
     }
     #[test]
     fn comparison_on_warp() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let (width, height, clear) = (8u32, 4u32, 0.0f32);
         let mut t = Targets { depth: [core::ptr::null_mut(); 3], dsvs: core::ptr::null_mut() };

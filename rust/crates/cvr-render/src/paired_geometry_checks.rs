@@ -92,7 +92,7 @@ pub fn compare(image: &[u8], planes: &[Plane], side: u32, counters: Counters) ->
         if p.rows == 0 || p.width == 0 {
             continue;
         }
-        if p.slot > 4 || p.plane > 1 || (p.slot == 4 && p.plane > 1) {
+        if p.slot > 4 || p.plane > 1 {
             return false;
         }
         for version in 0..3 {
@@ -344,6 +344,7 @@ mod tests {
 
     #[test]
     fn proof_on_warp() {
+        let _warp = cvr_gpu::bench::warp_guard();
         use core::ffi::c_void;
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;

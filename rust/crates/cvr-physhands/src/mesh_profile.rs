@@ -109,7 +109,7 @@ pub fn profile_points(m: &MeshProfile, local: &[f32; 7], half: &[f32; 3], out: &
     let mut n = 0;
     for k in 0..16 {
         for a in 0..PROFILE_RING {
-            let t = 6.283_185_3f32 * a as f32 / PROFILE_RING as f32;
+            let t = std::f32::consts::TAU * a as f32 / PROFILE_RING as f32;
             let mut p = [0.0f32; 3];
             p[m.axis] = m.lo + w * (k as f32 + 0.5);
             p[b] = m.cb + m.r[k] * t.cos();
@@ -166,7 +166,7 @@ mod tests {
         // a thing much thicker than its collider is another thing
         assert_eq!(profile_points(&m, &local, &[0.1, 0.1, 0.15], &mut out).count, 0);
         // the cylinder lying across the mesh's axis
-        let across = [0.0, 0.0, 0.15, 0.0, 0.707_106_8, 0.0, 0.707_106_8];
+        let across = [0.0, 0.0, 0.15, 0.0, std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2];
         assert_eq!(profile_points(&m, &across, &[0.036, 0.036, 0.15], &mut out).count, 0);
     }
 }

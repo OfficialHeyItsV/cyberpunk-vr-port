@@ -448,7 +448,7 @@ mod tests {
         assert!(near(a.position.z, -1.5) && near(a.position.y, 1.7) && !a.infinity);
         assert!(near(a.height, 3.0 * tan(0.5 * 65.4 * RAD)) && near(a.width / a.height, 1864.0 / 2016.0));
         // 30 degrees inside the 60 degree cone: the panel stays where it was
-        let b = p.place(MAIN, &s, &frame(0.5236, 1_011_000_000), &CANVAS).unwrap();
+        let b = p.place(MAIN, &s, &frame(std::f32::consts::FRAC_PI_6, 1_011_000_000), &CANVAS).unwrap();
         assert_eq!(a, b);
         // past it: 3 rad/s after the head, the menu's word for word
         let c = p.place(MAIN, &s, &frame(1.2, 1_031_000_000), &CANVAS).unwrap();

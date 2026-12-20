@@ -365,6 +365,7 @@ mod tests {
     }
     #[test]
     fn commands() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,

@@ -196,7 +196,7 @@ impl BendTracker {
             }
             let yaw = atan2(-hx, -hz);
             if self.have_yaw {
-                let explained = TURN_LEVER_SLACK * remainder(yaw - self.last_yaw, 6.28318531).abs();
+                let explained = TURN_LEVER_SLACK * remainder(yaw - self.last_yaw, std::f32::consts::TAU).abs();
                 let along = hypot(travel[0], travel[2]);
                 if along > 1e-9 && explained > 0.0 {
                     let share = min(1.0, explained / along);

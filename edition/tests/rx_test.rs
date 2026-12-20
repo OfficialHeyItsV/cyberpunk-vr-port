@@ -238,7 +238,7 @@ fn attached_nozzle_stows_with_unspent_keg_on_either_shoulder() {
   assert!(s.input.armed_drop[side].is_none());
   if blocked {s.held[side].as_mut().unwrap().local=None;}
   LAST_PULSE.set([(0.,0);2]);
-  grip_step(&mut s,[false;2],blocked);
+  medical_grip_up(&mut s, side, blocked);
   assert!(s.held[side].is_none());
   assert_eq!(s.dropped.len(),usize::from(!blocked));
   assert_eq!(LAST_PULSE.get()[side],(0.90,60));
@@ -295,6 +295,22 @@ fn attached_nozzle_stows_with_unspent_keg_on_either_shoulder() {
  AT.set(sub(mouth_world().unwrap(),add(p,qrot(q,point))));
  for _ in 0..12{buttons(&mut s,0.,0.,false,0.08);}
  assert!(s.second.is_none());assert_eq!(COUNT.get(),1);
+}
+
+// A single grip release can span multiple frames. Advance the mock
+// timestamps without sleeping. The live release decision still runs twice.
+fn medical_grip_up(s: &mut State, side: usize, blocked: bool) {
+    let pinned = s.held[side].as_ref().unwrap().contact.pin.is_some();
+    grip_step(s, [false; 2], blocked);
+    if blocked {
+        assert!(s.held[side].is_none());
+        return;
+    }
+    assert!(s.held[side].is_some(), "one missing grip sample dropped the item");
+    let start = s.input.medical_up[side].expect("release pending");
+    let ms = if pinned { 72 } else { 38 };
+    s.input.medical_up[side] = Some(start - std::time::Duration::from_millis(ms));
+    grip_step(s, [false; 2], false);
 }
 
 fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
@@ -550,6 +566,33 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
  q.add(0.9,65);q.advance(0.01,true);assert_eq!(q.advance(0.25,false),None);
 }
 
+#[test]
+fn mantis_reach_bonus_does_not_bypass_an_occupied_hand() {
+    for side in 0..2 {
+        for (blade, occupied, distance, expected) in [
+            (false, false, NECK + 0.04, false),
+            (true, false, NECK + 0.04, true),
+            (true, true, NECK + 0.04, false),
+            (true, false, NECK + 0.07, false),
+        ] {
+            reset_rx();
+            EQUIP.set(2);
+            super::belt::MANTIS_SLOT.set(blade.then_some(WEAPON_SLOT[1 - side]));
+            BUSY_HAND.set(occupied.then_some(side));
+            let mut state = State { clock: 1., ..Default::default() };
+            HAND.set([distance, 0., 0.]);
+            let mut used = [true; 2];
+            used[side] = false;
+            let mut down = [false; 2];
+            down[side] = true;
+            let grip = grip_frame(&mut state, down, false);
+            neck_frame(&mut state, &(), grip, used);
+            assert_eq!(state.held[side].is_some(), expected, "side={side} blade={blade} occupied={occupied} d={distance}");
+            super::belt::MANTIS_SLOT.set(None);
+            BUSY_HAND.set(None);
+        }
+    }
+}
 #[test]fn neck_entry_draw_and_first_release_are_distinct(){
  for side in 0..2 {for kind in [1,2] {
   reset_rx();EQUIP.set(kind);
@@ -570,9 +613,14 @@ fn grip_step(s:&mut State,down:[bool;2],blocked:bool){
   grip_step(&mut s,down,false);
   assert_eq!(CUES.get()[side],2);
   assert!(s.held[side].as_ref().unwrap().local.is_some());
-  grip_step(&mut s,[false;2],false);
+  medical_grip_up(&mut s, side, false);
   assert_eq!(CUES.get()[side],3);
-  assert!(s.held[side].is_none() && s.dropped.is_empty());
+  // The additional grace frames finish showing this prop. A visible
+  // device with a sampled path is dropped once and remains recoverable.
+  assert!(s.held[side].is_none());
+  assert_eq!(s.dropped.len(), 1);
+  assert_eq!(s.dropped[0].held.kind, HEAL);
+  assert!(std::ptr::eq(s.dropped[0].held.model, m));
  }}
 }
 
@@ -1191,6 +1239,27 @@ fn shoulder_is_yaw_relative_with_hysteresis_and_excludes_mouth_neck_and_chest() 
     assert!(!over_shoulder([0.2,-0.1,0.],[0.,0.,1.],false));
 }
 #[test]
+fn shoulder_tracking_gap_neither_repeats_haptics_nor_authorizes_a_blind_release() {
+    reset_rx();
+    let mut s = State::default();
+    assert!(catch_in_hand(&mut s, &(), [42, 18], 2, 0));
+    let inside = Some(([-0.24, -0.18, -0.1], [0., 1., 0.]));
+    let outside = Some(([0., 0.2, -0.1], [0., 1., 0.]));
+    CUES.set([0; 2]);
+    for pose in [inside, None, inside] {
+        assert!(!backpack_frame(&mut s, 0, pose, false));
+    }
+    assert_eq!(CUES.get()[0], 1);
+    assert!(!backpack_frame(&mut s, 0, outside, false));
+    assert!(!backpack_frame(&mut s, 0, inside, false));
+    assert_eq!(CUES.get()[0], 2);
+    assert!(!backpack_frame(&mut s, 0, None, true));
+    assert!(s.held[0].is_some());
+    assert_eq!(s.input.backpack[0], None);
+    assert_eq!(BITES.get(), 0);
+}
+
+#[test]
 fn pull_never_replaces_occupied_hand_or_refunds_spent_items() {
     reset_rx();
     let mut s=State::default();
@@ -1251,7 +1320,7 @@ fn injected_wrist_rotates_with_the_same_body_part() {
         let q=[0.,0.,a.sin(),a.cos()];
         reload_core::CHEST_ROT.set(q);
         let moved=add(centre,qrot(q,sub(raw,centre)));
-        assert!(pin.follow(site,moved));
+        assert!(pin.follow(site,moved,1.0));
         assert!(belt::dist(pin.pose.0,add(centre,qrot(q,local)))<1e-6);
         assert_eq!(pin.pose.1,q);
     }

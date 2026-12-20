@@ -42,7 +42,7 @@ impl BodyYawFollower {
             self.origin = origin;
             self.reset();
         }
-        self.offset = remainder(offset, 6.28318530718);
+        self.offset = remainder(offset, std::f32::consts::TAU);
     }
     /// The body's yaw is a model's own output (the head-led turn): set it, no zone. Returns the step (main's Set).
     pub fn set(&mut self, body_yaw: f32, stamp: u64, origin: u64) -> f32 {
@@ -61,8 +61,8 @@ impl BodyYawFollower {
             return 0.0;
         }
         self.stamp = stamp;
-        let step = remainder(body_yaw - self.offset, 6.28318530718);
-        self.offset = remainder(self.offset + step, 6.28318530718);
+        let step = remainder(body_yaw - self.offset, std::f32::consts::TAU);
+        self.offset = remainder(self.offset + step, std::f32::consts::TAU);
         step
     }
     /// The seconds since the last applied update (the head-led turn steps with it).
@@ -89,9 +89,9 @@ impl BodyYawFollower {
             self.zone.reset();
         }
         self.stamp = stamp;
-        let residual = remainder(head_yaw - self.offset, 6.28318530718);
+        let residual = remainder(head_yaw - self.offset, std::f32::consts::TAU);
         let step = self.zone.step(residual, max(cone, 0.0), dt);
-        self.offset = remainder(self.offset + step, 6.28318530718);
+        self.offset = remainder(self.offset + step, std::f32::consts::TAU);
         step
     }
 }

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::hands::Pose;
 
-const PI_C: f32 = 3.1415926535;
+const PI_C: f32 = std::f32::consts::PI;
 
 /// What the forced FOV decided, for its log line.
 pub struct SubmitFov {

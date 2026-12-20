@@ -244,9 +244,9 @@ pub struct Packet {
 
 /// The weapon's Euler angles as a quaternion (the C++ EulerToQuat, its operation order).
 pub fn euler_to_quat(pitch_deg: f32, yaw_deg: f32, roll_deg: f32) -> [f32; 4] {
-    let p = pitch_deg * (3.1415926535f32 / 180.0) * 0.5;
-    let y = yaw_deg * (3.1415926535f32 / 180.0) * 0.5;
-    let r = roll_deg * (3.1415926535f32 / 180.0) * 0.5;
+    let p = pitch_deg * (std::f32::consts::PI / 180.0) * 0.5;
+    let y = yaw_deg * (std::f32::consts::PI / 180.0) * 0.5;
+    let r = roll_deg * (std::f32::consts::PI / 180.0) * 0.5;
     let (cp, sp) = (cos(p), sin(p));
     let (cy, sy) = (cos(y), sin(y));
     let (cr, sr) = (cos(r), sin(r));

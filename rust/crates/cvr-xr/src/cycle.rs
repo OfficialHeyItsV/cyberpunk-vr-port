@@ -471,7 +471,7 @@ pub unsafe extern "C" fn cvr_xr_after_submit(s: *const Submitted) {
         if diag() {
             let (a, b) = (s.render_ori, s.live_ori);
             let dot = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs().min(1.0);
-            let gap_deg = 2.0 * cvr_body::cmath::acos(dot) * 180.0 / 3.1415926535f32;
+            let gap_deg = 2.0 * cvr_body::cmath::acos(dot) * 180.0 / std::f32::consts::PI;
             let mut g = GAP.lock().unwrap_or_else(|p| p.into_inner());
             if gap_deg < g.min {
                 g.min = gap_deg;

@@ -25,7 +25,7 @@
 //! The solve is double throughout and the lift float, as the header was; operation for operation.
 use cvr_body::cmath;
 
-pub const PI: f64 = 3.14159265358979323846;
+pub const PI: f64 = std::f64::consts::PI;
 pub const DEG: f64 = PI / 180.0;
 /// Each joint's range, flexion from the straight finger: the knuckle, the middle joint, the last joint.
 pub const FLEX_LO: [f64; 3] = [-15.0 * DEG, 2.0 * DEG, 0.0 * DEG];

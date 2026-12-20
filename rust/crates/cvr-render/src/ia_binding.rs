@@ -1187,6 +1187,7 @@ mod frame_tests {
 
     #[test]
     fn leases_and_read_states() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.unwrap();
         let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.unwrap();
         let mut device: Option<ID3D12Device> = None;
@@ -1228,6 +1229,7 @@ mod indirect_tests {
 
     #[test]
     fn indirect_refusals_and_states() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let (ia, generic) = (D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT.0 as u32, D3D12_RESOURCE_STATE_GENERIC_READ.0 as u32);
         let state = |value: u32, status: u32| ReadState { value, status, kind: 0 };
         assert!(indirect_state(&state(0, 5)) && !indirect_state(&state(ia, 5)), "an unknown entry only without a value");

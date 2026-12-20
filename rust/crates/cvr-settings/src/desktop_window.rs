@@ -78,7 +78,10 @@ fn setup_message() -> u32 {
 /// From the present path, with the swapchain's window and the render's size: the first time a window is seen, asks its
 /// own thread to set it up (frame, remembered placement, fullscreen) -- a posted message, so no window call crosses
 /// threads.
-pub fn on_present(hwnd: HWND, render_width: u32, render_height: u32) {
+///
+/// # Safety
+/// The handle must be null or the game swapchain window that owns the setup message.
+pub unsafe fn on_present(hwnd: HWND, render_width: u32, render_height: u32) {
     if hwnd.is_null() || !free() {
         return;
     }

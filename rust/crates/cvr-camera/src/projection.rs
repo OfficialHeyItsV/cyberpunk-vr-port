@@ -132,7 +132,7 @@ pub fn runtime_fov_correction(left: &Fov, right: &Fov) -> RuntimeFovCorrection {
 pub fn corrected_game_horizontal_fov_deg(corr: &RuntimeFovCorrection) -> f32 {
     let h0 = corr.eye[0].angle_right - corr.eye[0].angle_left;
     let h1 = corr.eye[1].angle_right - corr.eye[1].angle_left;
-    ((h0 + h1) * 0.5) * (180.0 / 3.1415926535)
+    ((h0 + h1) * 0.5) * (180.0 / std::f32::consts::PI)
 }
 /// GetPanelHalfAngles: the largest half-angles over both eyes.
 pub fn panel_half_angles(left: &Fov, right: &Fov) -> (f32, f32) {
@@ -150,7 +150,7 @@ pub fn panel_covering_horizontal_fov_deg(left: &Fov, right: &Fov, aspect: f32) -
         return 0.0;
     }
     let half = half_h.max(atan(tan(half_v) * aspect));
-    let deg = 2.0 * half * (180.0 / 3.1415926535);
+    let deg = 2.0 * half * (180.0 / std::f32::consts::PI);
     if deg > 1.0 && deg < 170.0 {
         deg
     } else {
@@ -264,7 +264,7 @@ pub fn to_fov(w: &EyeWindow) -> Fov {
 pub fn to_engine(w: &EyeWindow) -> EngineProjection {
     let (h, v) = (w.r - w.l, w.u - w.d);
     EngineProjection {
-        vfov_deg: 2.0 * atan(0.5 * v) * (180.0 / 3.14159265358979),
+        vfov_deg: 2.0 * atan(0.5 * v) * (180.0 / std::f32::consts::PI),
         aspect: h / v,
         shift_x: -(w.r + w.l) / h,
         shift_y: -(w.u + w.d) / v,

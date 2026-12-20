@@ -245,13 +245,20 @@ static CLASS_CTOR: Reloc = Reloc::new(hashes::CClassFunction_ctor);
 impl ClassFunction {
     /// `CClassFunction::Create(parent, fullName, shortName, native, flags)`: allocated from PoolRTTIFunction and
     /// constructed by the engine. `None` when the constructor or the pool cannot be resolved.
-    pub fn create(
+    ///
+    /// # Safety
+    /// A non-null parent must be an engine-owned RTTI class that remains
+    /// registered for the lifetime of the new member function.
+    pub unsafe fn create(
         parent: *const crate::rtti::Class,
         full_name: &CStr,
         short_name: &CStr,
         native: NativeFn,
         flags: u32,
     ) -> Option<&'static mut ClassFunction> {
+        if parent.is_null() {
+            return None;
+        }
         type Ctor = unsafe extern "C" fn(*mut ClassFunction, *const crate::rtti::Class, CName, CName, NativeFn, u32) -> *mut ClassFunction;
         // SAFETY: CClassFunction_ctor's signature per Functions.hpp (Flags is one 32-bit word, passed by value).
         let ctor = unsafe { CLASS_CTOR.func::<Ctor>()? };

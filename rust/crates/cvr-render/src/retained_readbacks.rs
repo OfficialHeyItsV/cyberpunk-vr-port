@@ -87,6 +87,7 @@ mod tests {
 
     #[test]
     fn target_budget() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.unwrap();
         let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.unwrap();
         let mut device: Option<ID3D12Device> = None;
@@ -121,6 +122,7 @@ mod tests {
 
     #[test]
     fn readbacks_copy() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.unwrap();
         let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.unwrap();
         let mut device: Option<ID3D12Device> = None;

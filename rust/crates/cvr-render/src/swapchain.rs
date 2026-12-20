@@ -1242,7 +1242,8 @@ mod table {
             if free {
                 // SAFETY: plain getters.
                 let (w, h) = unsafe { (super::GetForcedDisplayModeWidth(), super::GetForcedDisplayModeHeight()) };
-                cvr_settings::desktop_window::on_present(hwnd as _, w, h);
+                // SAFETY: this handle belongs to the presenting game swapchain.
+                unsafe { cvr_settings::desktop_window::on_present(hwnd as _, w, h) };
             }
             // SAFETY: the game's swapchain and window.
             unsafe { cvr_gpu::desktop_mirror::cvr_desktop_mirror_render(swap_chain, hwnd) }

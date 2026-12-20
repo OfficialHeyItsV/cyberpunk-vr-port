@@ -1,7 +1,7 @@
 local H=dofile("mods/cet/CyberpunkVRPort_Menu/modules/hud_fade.lua")
 local root={opacity=.8,GetOpacity=function(s) return s.opacity end,SetOpacity=function(s,v) s.opacity=v end}
 CName={new=function(v) return v end}
-Game={GetInkSystem=function() return {GetLayer=function() return {GetVirtualWindow=function() return root end} end} end}
+Game={VRInkLayer=function() return {GetVirtualWindow=function() return root end} end}
 H.update(false,.02);assert(root.opacity==.8,"closed menus must not override HUD opacity")
 H.update(true,.07);assert(math.abs(root.opacity-.4)<.001,"halfway fade uses the original opacity")
 H.update(false,0);assert(math.abs(root.opacity-.4)<.001,"reversing a fade must not jump")

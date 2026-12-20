@@ -108,7 +108,7 @@ pub struct HybridBodyYaw {
 }
 
 fn wrap(a: f32) -> f32 {
-    remainder(a, 6.28318530718)
+    remainder(a, std::f32::consts::TAU)
 }
 
 impl HybridBodyYaw {

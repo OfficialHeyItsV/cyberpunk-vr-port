@@ -2089,14 +2089,8 @@ mod tests {
 
         const W: u32 = 64;
         const H: u32 = 64;
+        let _warp = crate::bench::warp_guard();
         unsafe {
-            // Enable D3D12 Debug Layer when installed.
-            let mut dbg: Option<ID3D12Debug> = None;
-            if D3D12GetDebugInterface(&mut dbg).is_ok() {
-                if let Some(d) = dbg {
-                    d.EnableDebugLayer();
-                }
-            }
             let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
             let adapter: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
             let mut device: Option<ID3D12Device> = None;

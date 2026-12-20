@@ -16,7 +16,7 @@
 use crate::cmath::{acos, atan2, clamp, sin, sqrt};
 use crate::xr::{Quat, Vec3};
 
-const TWO_PI: f32 = 6.283_185_3;
+const TWO_PI: f32 = std::f32::consts::TAU;
 const RAD_TO_DEG: f32 = 57.295_78;
 const MAX_DT: f32 = 0.1;
 
@@ -313,7 +313,7 @@ mod tests {
     use crate::cmath::{cos, sin};
 
     fn yaw_quat(deg: f32) -> Quat {
-        let r = deg * (3.141_592_65 / 180.0) * 0.5;
+        let r = deg * (std::f32::consts::PI / 180.0) * 0.5;
         Quat { x: 0.0, y: sin(r), z: 0.0, w: cos(r) }
     }
 

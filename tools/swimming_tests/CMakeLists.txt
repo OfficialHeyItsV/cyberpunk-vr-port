@@ -13,7 +13,12 @@ endforeach()
 add_executable(swimming_leaf_abi_tests leaf_abi.cpp
     ../pose_identity_tests/leaf_abi_probe.asm ../../src/Hooks/SwimmingActionLeafThunk.asm)
 target_compile_features(swimming_leaf_abi_tests PRIVATE cxx_std_20)
-set(CP2077_EXE "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe")
+set(CP2077_EXE "C:/Program Files (x86)/Steam/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe"
+    CACHE FILEPATH "Reference executable for offline ABI tests")
 add_test(NAME swimming_leaf_registers COMMAND swimming_leaf_abi_tests "${CP2077_EXE}")
 add_test(NAME swimming_old_leaf_regression COMMAND swimming_leaf_abi_tests "${CP2077_EXE}" regression)
-set_tests_properties(swimming_old_leaf_regression PROPERTIES WILL_FAIL TRUE)
+# A missing image or unsupported reader must never count as detecting the old wrapper.
+set_tests_properties(swimming_leaf_registers PROPERTIES FIXTURES_SETUP swimming_registers)
+set_tests_properties(swimming_old_leaf_regression PROPERTIES
+    FIXTURES_REQUIRED swimming_registers
+    PASS_REGULAR_EXPRESSION "FAIL: engine action-reader register contract violated")

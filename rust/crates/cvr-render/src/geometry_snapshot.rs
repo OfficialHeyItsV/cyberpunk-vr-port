@@ -406,6 +406,7 @@ mod tests {
     }
     #[test]
     fn snapshots() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let geometry: Vec<u8> = (0..1024u32).map(|i| (i * 13) as u8).collect();
         let instances: Vec<u8> = (0..1024u32).map(|i| (i * 7 + 1) as u8).collect();

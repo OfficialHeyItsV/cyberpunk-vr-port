@@ -3,7 +3,8 @@ import hashlib,re,struct,sys
 from pathlib import Path
 root=Path(__file__).resolve().parents[2]
 data=Path(sys.argv[1]).read_bytes()
-assert hashlib.sha256(data).hexdigest()=='a7de82945c03e041fc7339fcf9066224d98db2f5d80fea50f7947bb350a60991'
+if hashlib.sha256(data).hexdigest() != 'a7de82945c03e041fc7339fcf9066224d98db2f5d80fea50f7947bb350a60991':
+    raise SystemExit("Unsupported pose ABI reference image. Refusing to run fixed-offset tests.")
 pe=struct.unpack_from('<I',data,0x3c)[0]
 count=struct.unpack_from('<H',data,pe+6)[0];opt=struct.unpack_from('<H',data,pe+20)[0]
 sections=[struct.unpack_from('<IIII',data,pe+24+opt+i*40+8) for i in range(count)]

@@ -120,6 +120,7 @@ mod tests {
     }
     #[test]
     fn heaps() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let views = heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, true);
         let shape = shader_heap(&device, &views, 1024, true).unwrap();

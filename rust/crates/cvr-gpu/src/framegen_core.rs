@@ -600,10 +600,17 @@ fn report_empty() -> bool {
 
 // ---- the C ABI (include/Framegen/Framegen.hpp)
 
+/// A copy, so callers never retain a reference into the shared state.
+pub fn settings_snapshot() -> Settings {
+    with(|s| s.settings)
+}
+
+/// # Safety
+/// A non-null output must be aligned and exclusively writable for one Settings.
 #[no_mangle]
-pub extern "C" fn cvr_framegen_get_settings(out: *mut Settings) {
-    let s = with(|s| s.settings);
-    // SAFETY: the caller's out pointer.
+pub unsafe extern "C" fn cvr_framegen_get_settings(out: *mut Settings) {
+    let s = settings_snapshot();
+    // SAFETY: null is accepted, otherwise the caller provides an exclusive output.
     if let Some(out) = unsafe { out.as_mut() } {
         *out = s;
     }
@@ -753,8 +760,10 @@ fn status_text(status: &[u8; 160]) -> String {
     String::from_utf8_lossy(&status[..end]).into_owned()
 }
 /// GetRuntimeStatus: whether generation runs, and its status line (160 bytes).
+/// # Safety
+/// A non-null text buffer must be writable for 160 bytes and must not overlap the status.
 #[no_mangle]
-pub extern "C" fn cvr_framegen_runtime_status(text: *mut u8) -> bool {
+pub unsafe extern "C" fn cvr_framegen_runtime_status(text: *mut u8) -> bool {
     with(|s| {
         if !text.is_null() {
             // SAFETY: the caller's 160 bytes.
@@ -2567,7 +2576,8 @@ mod tests {
     #[test]
     fn pacing_timing_is_decoupled_from_fps_overlay() {
         let mut prev = Settings::default();
-        cvr_framegen_get_settings(&mut prev);
+        // SAFETY: prev is an exclusively borrowed Settings.
+        unsafe { cvr_framegen_get_settings(&mut prev) };
         let prev_finished = FINISHED_CAPTURE_MODE.load(Ordering::Relaxed);
 
         let mut s = prev;

@@ -11,7 +11,7 @@ mathcode+=chr(10)+extract('local function slideStroke(', '-- Capture a stable CL
 basis=extract('local function basisQuat(', 'local function playerFrame()')
 block=extract('            if not gripOf(free) then magS.gripLock = false end','            if slideS.releasing then')
 setup=r'''
-local M={gripArc=ARC}
+local M={gripArc=ARC,sgH={twoHand=function()return false end}}
 local gWeapon=true
 local ax,ay,az=0,1,0
 -- Weapon rolled +90 degrees around its bore.
@@ -53,7 +53,7 @@ assert(magS.gripLock,'squeeze was not consumed')
 L=LuaRuntime();L.globals().ARC=L.execute(arc)
 L.execute(mathcode+basis+setup+block+checks)
 # Negative controls use the same production detector: a closer magazine and a remote hand must not be stolen.
-for setup2 in (setup.replace("snapD=-1","snapD=0"),setup.replace('hx,hy,hz=.1/math.sqrt(2),0,-.1/math.sqrt(2)','hx,hy,hz=1,0,-1')):
+for setup2 in (setup.replace("twoHand=function()return false","twoHand=function()return true"),setup.replace("snapD=-1","snapD=0"),setup.replace('hx,hy,hz=.1/math.sqrt(2),0,-.1/math.sqrt(2)','hx,hy,hz=1,0,-1')):
  L=LuaRuntime();L.globals().ARC=L.execute(arc)
  L.execute(mathcode+basis+setup2+block+"assert(not slideS.grabbed and driven==0,'slide stole an invalid reach')")
 print('PASS production slide: intermediate cant latches; magazine priority and reach radius retained')

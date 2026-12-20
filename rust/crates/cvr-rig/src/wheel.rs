@@ -75,7 +75,7 @@ pub struct WheelPoint {
 }
 
 const DEGREES: f32 = 57.295_779_513;
-const PI: f32 = 3.141_592_65;
+const PI: f32 = std::f32::consts::PI;
 
 fn finite_point(p: WheelPoint) -> bool {
     p.x.is_finite() && p.y.is_finite()

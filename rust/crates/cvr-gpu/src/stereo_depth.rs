@@ -637,6 +637,7 @@ mod tests {
     unsafe extern "C" fn nothing(_: *mut c_void) {}
     #[test]
     fn the_pipeline_builds_on_warp() {
+        let _warp = crate::bench::warp_guard();
         unsafe {
             let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
             let adapter: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
@@ -655,6 +656,7 @@ mod tests {
     /// image (8 of 64 pixels) toward A; a real frame's unchanged.
     #[test]
     fn a_midpoint_depth_moves_along_the_motion_vectors_on_warp() {
+        let _warp = crate::bench::warp_guard();
         const W: u32 = 64;
         const H: u32 = 32;
         unsafe {

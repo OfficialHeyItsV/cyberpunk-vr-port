@@ -90,6 +90,7 @@ pub mod finer_vrs;
 pub mod foveated_gpu;
 pub mod ring_gpu;
 pub mod foveated_rr_gpu;
+pub mod fence_progress;
 pub mod frame_capture;
 // DLSS frame generation's camera matrices (src/Framegen/DlssFrameGen.cpp, BuildMatrices).
 pub mod dlssg_matrices;

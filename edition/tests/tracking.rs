@@ -10,6 +10,8 @@ mod vr_perks {
     pub fn melee_cooldown_mult() -> f64 { 1.0 }
     pub fn any_velocity_strong_enabled() -> bool { false }
     pub fn finisher_action_active() -> bool { false }
+    pub fn gesture_live() -> bool { false }
+    pub fn gesture_target(_: u64) -> bool { false }
     pub fn velocity_strong_attack(_: f64, _: bool, _: bool) -> bool { unreachable!() }
 }
 mod lobby_rtti {

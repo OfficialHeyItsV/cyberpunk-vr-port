@@ -277,6 +277,7 @@ fn shape(image: &Image) -> String {
 }
 
 fn write_all(job: Job) {
+    use crate::fence_progress::{progress, Progress};
     let Job {
         frames,
         fence,
@@ -285,7 +286,7 @@ fn write_all(job: Job) {
     } = job;
     // SAFETY: plain Win32 and D3D12 calls on objects this thread holds.
     let mut ok = unsafe {
-        if fence.GetCompletedValue() < value {
+        if progress(fence.GetCompletedValue(), value) == Progress::Pending {
             if let Ok(event) = CreateEventW(None, false, false, None) {
                 if fence.SetEventOnCompletion(value, event).is_ok() {
                     WaitForSingleObject(event, 10000);
@@ -293,7 +294,7 @@ fn write_all(job: Job) {
                 let _ = CloseHandle(event);
             }
         }
-        fence.GetCompletedValue() >= value
+        progress(fence.GetCompletedValue(), value) == Progress::Ready
     };
     // SAFETY: plain Win32 call.
     let t = unsafe { GetLocalTime() };

@@ -7,6 +7,7 @@ local function screen(x,enabled,interactive)
         GetLocalToWorld=function()return {W={x=x,y=0,z=0}} end,
         GetName=function()return 'terminalui' end}
 end
+CName={new=function(s)return s end}
 local function controller(id,components,device,dropPoint,origin)
     local owner={IsA=function(_,name)return (name=='Device' and device~=false) or (name=='DropPoint' and dropPoint==true) end,
         GetEntityID=function()return {hash=id} end,components=components,
@@ -21,7 +22,13 @@ world[2]=nil
 setmetatable(world,{__len=function()return 5 end}) -- native array size includes expired slots
 local listed={}
 Game={VRInkWorldControllers=function()return world end,
-    VREntityComponents=function(owner)listed[#listed+1]=owner;return owner.components end}
+    FindEntityByID=function(id)
+        for _,entry in pairs(world) do
+            local owner=entry:GetOwnerEntity()
+            if owner:GetEntityID().hash==id.hash then return owner end
+        end
+    end,
+    VREntityComponentsOf=function(owner,name)assert(name=='WorldWidgetComponent');listed[#listed+1]=owner;return owner.components end}
 local found=S.resolve({x=0,y=0,z=0})
 assert(#found==1 and found[1].component==near)
 assert(found[1].owner=='terminal-independent-of-door')

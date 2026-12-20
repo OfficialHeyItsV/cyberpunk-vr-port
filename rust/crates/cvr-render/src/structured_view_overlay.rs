@@ -724,6 +724,7 @@ mod tests {
     }
     #[test]
     fn plan_and_overlay() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let f = Fixture {
             dense: buffer(&device, 2 * 1024 * 1024),

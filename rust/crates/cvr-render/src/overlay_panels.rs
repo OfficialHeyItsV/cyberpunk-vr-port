@@ -2426,7 +2426,8 @@ mod framegen_table {
     /// cvr::framegen::GetRuntimeStatus's text into the caller's 160 bytes.
     extern "C" fn runtime_status(out: *mut c_char) {
         let mut text = [0u8; 160];
-        cvr_gpu::framegen_core::cvr_framegen_runtime_status(text.as_mut_ptr());
+        // SAFETY: text is a private 160-byte array.
+        unsafe { cvr_gpu::framegen_core::cvr_framegen_runtime_status(text.as_mut_ptr()) };
         // SAFETY: the caller's 160 bytes.
         unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), out.cast(), text.len()) };
     }

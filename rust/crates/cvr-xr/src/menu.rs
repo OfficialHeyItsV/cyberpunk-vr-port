@@ -144,13 +144,15 @@ pub fn menu_eye_pose(eye: usize) -> Option<openxr_sys::Posef> {
             if *views.count.get() >= 2 {
                 let v = &*views.views.get();
                 let head_yaw = view_yaw(&v[0].pose.orientation);
+        // Preserve the original profile limits exactly, including their rounding.
+        #[expect(clippy::approx_constant, reason = "matching legacy menu clamp endpoints")]
                 let start = clamp(GetMenuFollowDeg() * 0.01745329252, 0.0872, 1.5708);
                 let mut off = head_yaw - m.eye_anchor_yaw;
-                while off > 3.14159265 {
-                    off -= 6.28318531;
+                while off > std::f32::consts::PI {
+                    off -= std::f32::consts::TAU;
                 }
-                while off < -3.14159265 {
-                    off += 6.28318531;
+                while off < -std::f32::consts::PI {
+                    off += std::f32::consts::TAU;
                 }
                 if !m.eye_anchor_valid || off.abs() > start {
                     eyes[0] = v[0].pose;

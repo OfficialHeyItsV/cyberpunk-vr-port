@@ -5,6 +5,21 @@ use crate::math::{quat_conj, quat_mul, quat_norm, quat_rotate_vec, Q, V3};
 use cvr_body::cmath::sqrt;
 
 pub const BONE_STRIDE: usize = 48;
+
+/// Slot 115 selects the tracked hand stream. Its IDs use the high bit to
+/// stay distinct from ordinary view IDs, even when the sequence wraps.
+#[cfg(any(feature = "engine", test))]
+pub(crate) fn hand_pose_id(source: f32, sequence: u32) -> u64 {
+    if source == 2.0 { (1u64 << 63) | u64::from(sequence) } else { 0 }
+}
+
+#[test]
+fn hand_pose_ids_preserve_sequence_and_reject_other_sources() {
+    assert_eq!(hand_pose_id(2.0, 0), 1u64 << 63);
+    assert_eq!(hand_pose_id(2.0, u32::MAX), 0x8000_0000_ffff_ffff);
+    assert_eq!(hand_pose_id(1.0, 17), 0);
+    assert_eq!(hand_pose_id(f32::NAN, 17), 0);
+}
 pub const TRANS_OFF: usize = 0;
 pub const ROT_OFF: usize = 16;
 

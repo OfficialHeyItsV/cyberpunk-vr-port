@@ -5,6 +5,21 @@
 use openxr_sys as xr;
 use xr::Handle as _;
 
+// This is reached only before any actions or hand spaces are attached.
+// The instance and its actions are owned by Init, outside this transaction.
+#[cfg(not(test))]
+pub(crate) unsafe fn discard_incomplete_session(session: u64, local: u64) {
+    // SAFETY: nonzero handles are the unpublished results of this attempt.
+    unsafe {
+        if local != 0 {
+            xrDestroySpace(xr::Space::from_raw(local));
+        }
+        if session != 0 {
+            xrDestroySession(xr::Session::from_raw(session));
+        }
+    }
+}
+
 #[cfg(not(test))]
 extern "system" {
     fn xrApplyHapticFeedback(session: xr::Session, info: *const xr::HapticActionInfo, feedback: *const xr::HapticBaseHeader) -> xr::Result;

@@ -25,7 +25,15 @@ distinct objects; lookups refresh their use order without changing generations.
 The regression probe restores the former publication-ring eviction and requires
 this test to fail.
 
-The ABI check verifies the exact installed game SHA256 and sixteen hook/call-site
+Use CTest for the leaf ABI cases. Both this project and the sibling swimming tests
+accept `-DCP2077_EXE:FILEPATH=<reference executable>` at configure time. The
+pose test needs the exact image identified by `verify_sites.py`. The 2.50
+edition executable fails that preflight. Leave the test blocked in that case.
+Do not run a leaf executable directly on an unverified image. A missing file
+or unsupported image must never satisfy a negative test. Both old-wrapper
+checks require a working control and the specific register mismatch diagnostic.
+
+The ABI check verifies the exact reference game SHA256 and sixteen hook/call-site
 signatures. The notification-thunk probe also checks volatile registers, flags
 and XMM0..5 against the original virtual-call path after a deliberately clobbering
 callback. The regression probe mutates only build-directory header copies:

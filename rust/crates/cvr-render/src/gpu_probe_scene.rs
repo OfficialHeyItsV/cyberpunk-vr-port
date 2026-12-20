@@ -240,6 +240,7 @@ mod tests {
     }
     #[test]
     fn scene_pieces() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let (rtv, dsv, rs, ds) = heaps(&device, true).unwrap();
         assert_eq!((unsafe { rtv.GetDesc() }.NumDescriptors, unsafe { dsv.GetDesc() }.NumDescriptors, rs != 0, ds != 0), (21, 7, true, true));

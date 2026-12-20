@@ -101,7 +101,7 @@ pub struct HandsOut {
     pub scanner_hand: *mut [f32; 3],
 }
 
-const K_PI: f32 = 3.1415926535;
+const K_PI: f32 = std::f32::consts::PI;
 
 fn normalize_angle(mut angle: f32) -> f32 {
     while angle > K_PI {
@@ -172,13 +172,13 @@ pub fn simulator_grip_fix(orientation: Quat, hand: i32, simulator: bool) -> Quat
     };
     let mut q = orientation;
     if roll != 0.0 {
-        let h = roll * 0.5 * 3.14159265 / 180.0;
+        let h = roll * 0.5 * std::f32::consts::PI / 180.0;
         q = multiply_quat(q, Quat { x: 0.0, y: 0.0, z: sin(h), w: cos(h) });
     }
     if deg == 0.0 {
         return q;
     }
-    let h = deg * 0.5 * 3.14159265 / 180.0;
+    let h = deg * 0.5 * std::f32::consts::PI / 180.0;
     multiply_quat(q, Quat { x: sin(h), y: 0.0, z: 0.0, w: cos(h) })
 }
 /// The fix for OpenXRManager's other locate of the grips (the per-frame body frame).

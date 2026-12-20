@@ -664,6 +664,7 @@ mod tests {
     /// filtered in place): byte for byte, for a whole image and for one eye's half of a side-by-side source.
     #[test]
     fn record_from_matches_copy_then_in_place() {
+        let _warp = crate::bench::warp_guard();
         use super::Pass;
         use core::ffi::c_void;
         use windows::core::Interface;

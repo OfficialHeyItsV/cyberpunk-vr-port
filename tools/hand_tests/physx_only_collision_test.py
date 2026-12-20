@@ -51,6 +51,11 @@ Game={GetPlayer=function()return player end,VREntityComponents=function()return 
 lua.execute((MOD/'init.lua').read_text(encoding='utf-8'))
 lua.execute('''
 assert(events.onUpdate)
+-- The DLL owns this frame if bit 21 is set. The legacy path still has to work without the native.
+VRRustMechanics=function() return 2097152 end
+events.onUpdate(1/90)
+assert(#stops==0 and #toggles==0,'Lua updated a frame owned by Rust')
+VRRustMechanics=nil
 -- PhysX has not created bodies yet; overlapping samples must still stay raw.
 for _,m in ipairs({3,67,0}) do
  mask=m

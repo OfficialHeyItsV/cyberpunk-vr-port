@@ -736,8 +736,7 @@ extern "C" fn subsystems_seed(p: *mut c_void) {
     crate::eye_gaze::seed_pending();
     crate::foveated_fsr::seed_pending();
     crate::foveated_lighting::seed_pending();
-    let mut framegen = cvr_gpu::framegen_core::Settings::default();
-    cvr_gpu::framegen_core::cvr_framegen_get_settings(&mut framegen);
+    let framegen = cvr_gpu::framegen_core::settings_snapshot();
     let mut overlay = cvr_body::vr_overlay::Settings::default();
     // SAFETY: a local output.
     unsafe { cvr_body::vr_overlay::cvr_vrui_get_settings(&mut overlay) };

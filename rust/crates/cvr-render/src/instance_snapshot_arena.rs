@@ -737,6 +737,7 @@ mod tests {
 
     #[test]
     fn overlay_records_once() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let (queue, allocator, list) = direct(&device);
         let pipeline_owner = device.clone();
@@ -801,6 +802,7 @@ mod tests {
 
     #[test]
     fn arena_captures() {
+        let _warp = cvr_gpu::bench::warp_guard();
         let device = warp();
         let (queue, allocator, list) = direct(&device);
         let token: IUnknown = allocator.cast().unwrap();

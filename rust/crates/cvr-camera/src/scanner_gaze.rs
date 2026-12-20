@@ -1303,7 +1303,7 @@ mod tests {
         let t = lock.step(true, true, target, &f, down, 1011).and_then(|d| tangents(d, &f)).unwrap();
         assert!(near(t.x, 0.0, 1e-4) && near(t.y, -0.1, 1e-3), "the hold starts on the current ray");
         // The head turns 30 degrees right: the world direction is unchanged.
-        let (s, c) = (0.5236f32.sin(), 0.5236f32.cos());
+        let (s, c) = (std::f32::consts::FRAC_PI_6.sin(), std::f32::consts::FRAC_PI_6.cos());
         let turned = frame(f.origin, [s, c, 0.0], [c, -s, 0.0]);
         let t = lock.step(true, true, target, &turned, none, 1022).and_then(|d| tangents(d, &turned)).unwrap();
         assert!(t.x < -0.5 && t.x > -0.65, "turned right, the ray stays on the object (to the left)");

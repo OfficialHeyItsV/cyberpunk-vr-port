@@ -4086,7 +4086,6 @@ registerForEvent('onUpdate', function(dt)
     -- THE RUST BUILD RUNS THIS MOD'S FRAME (rust/crates/cvr-ffi/src/mechanics/hand_collision.rs, bit 21 of
     -- VRRustMechanics). The reference build has no such native. No local of its own: this chunk is at Lua's limit.
     if type(VRRustMechanics) == 'function' and math.floor(VRRustMechanics() / 2097152) % 2 == 1 then return end
-    if rust() then return end
     dbgAcc = dbgAcc + (dt or 0.016)
     if dbgAcc >= 1.0 then
         dbgAcc = 0.0

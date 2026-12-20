@@ -588,8 +588,10 @@ mod tests {
         // Live climb0 frame [37] (0 deg): base=[0,0,1.1284], nCam=[0,-0.2,1.0545], nHips=[-0.003,-0.2172,0.4017],
         // clip.head.z=1.0868, eye_target.z=1.0928, eye_off.z=-0.0109 -> hips stays at -0.0172 (standing is -0.0151),
         // NOT shoved forward to +0.0256, and head.z stays capped cleanly at 1.1037!
+        #[expect(clippy::approx_constant, reason = "measured climb height in metres, not a mathematical constant")]
+        let base_z = 1.1284;
         let sh0 = climb_vault_clip_shift(
-            &[0.0, 0.0, 1.1284],
+            &[0.0, 0.0, base_z],
             &[0.0, -0.2, 1.0545],
             true,
             [0.0, 0.0],
@@ -898,7 +900,7 @@ mod paired_alignment_tests {
                 let mut hips = [0., 0., 0.95];
                 for n in 0..1440 {
                     let yaw = (n as f32).to_radians();
-                    let heading = (n / 30) as f32 * 0.7853982;
+                    let heading = (n / 30) as f32 * std::f32::consts::FRAC_PI_4;
                     let stride = match n % 4 { 0 => -0.28, 1 => 0.31, 2 => 0.05, _ => 0. };
                     let residual = av(stride, -0.24, -0.7 * stride);
                     let frame = build_hand_view_frame(base, &recipe, residual, id, yaw, heading, id);
