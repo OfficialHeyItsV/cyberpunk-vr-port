@@ -11,7 +11,7 @@ mod bolt;
 mod shooting;
 mod reload_cover;
 mod finishers;
-pub(in crate::mechanics) use finishers::{gesture_target,gesture_contact,gesture_live};
+pub(in crate::mechanics) use finishers::{gesture_target,gesture_contact,gesture_live, is_strike_combo_weapon};
 pub(in crate::mechanics) use finishers::{leap_combatant, LeapCue};
 mod melee_perks;
 

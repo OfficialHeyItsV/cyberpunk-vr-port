@@ -460,7 +460,7 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
     let Some(impact_rc) = attack_impact(&blade) else { return false };
     let Some(shapes) = hit_shapes(hit) else { return false };
     let list = shapes_of(&shapes);
-    let knife_opener = ticket.finisher_eligible && kind(&w) == 1;
+    let combo_opener = ticket.finisher_eligible && super::super::vr_perks::is_strike_combo_weapon(&w);
     {
         let i = impact_rc.borrow();
         if !i.claimed
@@ -472,7 +472,7 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
         {
             return false;
         }
-        if !knife_opener && !(i.available_health > 0.0) {
+        if !combo_opener && !(i.available_health > 0.0) {
             return false;
         }
     }
@@ -484,11 +484,11 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
         return false;
     }
     impact_rc.borrow_mut().published = true;
-    // A trigger-armed knife hit can start below the 20% protection floor.
+    // A trigger-armed combo can start below the 20% protection floor.
     // Its pre-damage budget is then negative even though SendDamageEvents
     // confirmed health loss. Hand the validated contact to the finisher
     // without creating a normal penetration receipt or launching the NPC.
-    if knife_opener {
+    if combo_opener {
         return true;
     }
     // One accepted health change, even for an asynchronous copy or a high-speed

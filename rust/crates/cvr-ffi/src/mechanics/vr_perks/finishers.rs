@@ -1243,14 +1243,26 @@ fn execute_atomic_finisher(
     true
 }
 
-// Thrown hits are resolved atomically before reaching this path. A physical
-// knife opener is already one confirmed hit. A paired thrust is only a gesture.
-fn combo_opener(paired: bool, kind: FinisherKind, item_type: &str) -> Option<u32> {
-    match kind {
-        FinisherKind::Bladerunner if paired => Some(0),
-        FinisherKind::ActOfMercy if matches!(item_type, "Wea_Knife" | "Wea_ShortBlade") => Some(1),
+// The damage and penetration hooks must agree with the execution window
+// about which physical openers reserve the target. Throws resolve separately.
+fn strike_combo_kind(item_type: &str) -> Option<FinisherKind> {
+    match item_type {
+        "Wea_Katana" => Some(FinisherKind::Bladerunner),
+        "Wea_Knife" | "Wea_ShortBlade" => Some(FinisherKind::ActOfMercy),
         _ => None,
     }
+}
+
+pub(in crate::mechanics) fn is_strike_combo_weapon(weapon: &Handle) -> bool {
+    strike_combo_kind(super::super::melee_force::kind_of(weapon)).is_some()
+}
+
+fn combo_opener(paired: bool, kind: FinisherKind, item_type: &str) -> Option<u32> {
+    if paired {
+        return (kind == FinisherKind::Bladerunner && item_type == "Cyb_MantisBlades").then_some(0);
+    }
+    // A trigger-armed physical strike has already landed when the window opens.
+    (strike_combo_kind(item_type) == Some(kind)).then_some(1)
 }
 
 fn combo_finished(hits: u32, limit: Option<u32>, part: Option<&str>) -> bool {
@@ -1258,13 +1270,28 @@ fn combo_finished(hits: u32, limit: Option<u32>, part: Option<&str>) -> bool {
 }
 
 #[test]
-fn physical_knives_count_the_first_hit_and_share_the_gesture_limit() {
+fn only_mantis_blades_can_open_a_combo_without_contact() {
     use FinisherKind::*;
-    assert_eq!(combo_opener(true, Bladerunner, "Wea_Katana"), Some(0));
     assert_eq!(combo_opener(true, Bladerunner, "Cyb_MantisBlades"), Some(0));
-    assert_eq!(combo_opener(false, Bladerunner, "Wea_Katana"), None);
-    for weapon in ["Wea_Knife", "Wea_ShortBlade"] {
-        let first = combo_opener(false, ActOfMercy, weapon).unwrap();
+    assert_eq!(combo_opener(false, Bladerunner, "Cyb_MantisBlades"), None);
+    for weapon in ["Wea_Katana", "Wea_Machete", "Wea_LongBlade", "Wea_Chainsword", ""] {
+        assert_eq!(combo_opener(true, Bladerunner, weapon), None, "{weapon}");
+    }
+    assert_eq!(combo_opener(true, ActOfMercy, "Wea_Knife"), None);
+    assert_eq!(combo_opener(false, ActOfMercy, "Wea_Katana"), None);
+    assert_eq!(combo_opener(false, Bladerunner, "Wea_Knife"), None);
+    assert_eq!(combo_opener(false, Bladerunner, "Wea_Machete"), None);
+}
+
+#[test]
+fn physical_katanas_and_knives_count_the_first_hit_and_share_the_gesture_limit() {
+    use FinisherKind::*;
+    for (kind, weapon) in [
+        (Bladerunner, "Wea_Katana"),
+        (ActOfMercy, "Wea_Knife"),
+        (ActOfMercy, "Wea_ShortBlade"),
+    ] {
+        let first = combo_opener(false, kind, weapon).unwrap();
         assert_eq!(first, 1);
         assert!(combo_finished(first, Some(1), None));
         for n in first..=10 {
@@ -1306,6 +1333,10 @@ fn start_execution_window(
     if tid == 0 || player.is_null() || target.is_null() {
         return false;
     }
+    let first = combo_opener(paired, kind, super::super::melee_force::kind_of(weapon));
+    if paired && first.is_none() {
+        return false;
+    }
     let already = with_fin(|s| {
         s.completed.retain(|_, &mut t| now - t < 10.0);
         if s.completed.contains_key(&tid) || s.active_exec.is_some() {
@@ -1321,7 +1352,6 @@ fn start_execution_window(
 
     // DamageSystem also checks IsInvulnerable independently of the player's
     // immortality mode. The non-saved modifier is owned by this window alone.
-    let first = combo_opener(paired, kind, super::super::melee_force::kind_of(weapon));
     let options = super::super::blade_protocol::options();
     let combo_limit = first.map(|_| options.combo_hits);
     let combo = combo_limit.is_some();
@@ -1855,7 +1885,7 @@ fn finish_pending_native(player: &Handle, pending: PendingNativeFinisher, real_h
             dealt_damage,
         );
     }
-    // Physical melee strike finisher: opens the 4.0 s interactive execution window with gentle slow-mo & directional reaction!
+    // Only confirmed physical hits reach this path. Thrown finishers resolved above.
     start_execution_window(
         player,
         &wpn,
@@ -3263,7 +3293,7 @@ fn try_combo(ctx: &VrPerkContext) -> bool {
     let Some((tid,wh,chest,forced)) = marked else { return cancel() };
     if [ctx.weapon_trigger,ctx.support_trigger,ctx.weapon_grip,ctx.support_grip].iter().any(|a| *a > 0.25)
         || ctx.equip_changed_this_frame || bp::traversal::is_active() || bp::hand_occupied(0) || bp::hand_occupied(1)
-        || !(ctx.cyber_kind == 2 || super::super::blade::katana(&ctx.weapon)) { return cancel(); }
+        || ctx.cyber_kind != 2 { return cancel(); }
     let pose = cvr_rig::vrik::cyberware_natives::read_hand_world_snapshot();
     if !pose.valid || pose.hand_valid != [true,true] { return cancel(); }
     let eye = pose.head_world.map(f64::from);
