@@ -129,6 +129,7 @@ local function poses(pl)
         F.P = { wx, wy, wz, qi, qj, qk, qr }
     end
     F.palm = { M.G.palmRight() }
+    F.trackedPalm = F.palm[1] and F.palm or nil
     if F.palm[1] == nil then
         F.palm = F.R and { F.R[1], F.R[2], F.R[3] } or nil
     end
@@ -246,7 +247,7 @@ end
 
 local function mark(pl)
     for _, d in ipairs(M.G.devices(pl, K.SCAN_RANGE)) do
-        if M.G.canJackIn(d.entity) and M.G.port(d.entity) ~= nil then tell(d.entity) end
+        if M.G.canJackIn(d.entity) and M.G.port(d.entity, true) ~= nil then tell(d.entity) end
     end
     held()
 end
@@ -275,6 +276,12 @@ local function tried()
     end
 end
 
+local function terminal(d)
+    local x, y, z, qi, qj, qk, qr, tag, guide = M.G.port(d.entity)
+    if x == nil then return nil end
+    return { id = d.id, entity = d.entity, port = { x, y, z, qi, qj, qk, qr, guide = guide }, tag = tag }
+end
+
 local function scan(pl)
     local from = S.F.P and { S.F.P[1], S.F.P[2], S.F.P[3] } or nil
     if from == nil then
@@ -285,12 +292,12 @@ local function scan(pl)
     local best, bestD, cur, curD = nil, 1e9, nil, nil
     for _, d in ipairs(M.G.devices(pl, K.SCAN_RANGE)) do
         if M.G.canJackIn(d.entity) then
-            local x, y, z, qi, qj, qk, qr, tag = M.G.port(d.entity)
-            if x ~= nil then
+            local item = terminal(d)
+            if item then
                 S.seenAt = S.now      -- r51: a terminal in sight (within K.SCAN_RANGE), in reach or not
                 tell(d.entity)        -- r52: and one the hand can jack into (the game's own "Jack In" prompt)
-                local dd = dist(from, { x, y, z })
-                local item = { id = d.id, entity = d.entity, port = { x, y, z, qi, qj, qk, qr }, tag = tag, d = dd }
+                local dd = dist(from, item.port)
+                item.d = dd
                 if S.dev and d.id == S.dev.id then cur, curD = item, dd end
                 if dd < bestD then best, bestD = item, dd end
             end
@@ -304,17 +311,17 @@ end
 local function armedItem(pl)
     local A = S.arm
     if not (A and M.G.alive(A.entity) and M.G.canJackIn(A.entity)) then return nil end
-    local x, y, z, qi, qj, qk, qr, tag = M.G.port(A.entity)
-    if x == nil then return nil end
+    local item = terminal(A)
+    if not item then return nil end
     local from = S.F.P and { S.F.P[1], S.F.P[2], S.F.P[3] } or nil
     if from == nil then
         local px, py, pz = M.G.playerPose(pl)
         if px == nil then return nil end
         from = { px, py, pz + 1.1 }
     end
-    local dd = dist(from, { x, y, z })
-    if dd > K.ARM_RANGE then return nil end
-    return { id = A.id, entity = A.entity, port = { x, y, z, qi, qj, qk, qr }, tag = tag, d = dd }
+    item.d = dist(from, item.port)
+    if item.d > K.ARM_RANGE then return nil end
+    return item
 end
 
 
@@ -780,6 +787,7 @@ end
 local function lookInto(dev)
     if not (dev and dev.port and S.pl) then return nil end
     local p, I = dev.port, K.INTO
+    if p.guide then return p.guide end
     local hx, hy, hz = M.G.head(S.pl)
     if hx == nil then return nil end
     local lx, ly, lz, ln = V.norm(p[1] - hx, p[2] - hy, p[3] - hz)
@@ -853,8 +861,22 @@ local function lookInto(dev)
 end
 M._lookInto = lookInto
 
+local function inserted(p, look, qi, qj, qk, qr)
+    local ix, iy, iz = look[1], look[2], look[3]
+    local face = look.face
+    if face == nil or face > K.INTO.deep or face < -K.INTO.before then face = 0 end
+    look.at = face
+    local depth = face + K.INSERT - K.PLUG_TIP
+    return p[1] + ix * depth, p[2] + iy * depth, p[3] + iz * depth, qi, qj, qk, qr, look
+end
+
 local function seatPose(dev)
     local p = dev.port
+    -- Socket roll is fixed by the flat opening, independent of head and wrist rotation.
+    if p.guide then
+        local f = p.guide.frame
+        return inserted(p, p.guide, f[1], f[2], f[3], f[4])
+    end
     local wx, wy, wz, wi, wj, wk, wr = plugWorld()
     local yx, yy, yz = V.qrot(wi, wj, wk, wr, 0, 1, 0)
     local look = lookInto(dev)
@@ -880,11 +902,7 @@ local function seatPose(dev)
             end
         end
     end
-    local face = look.face
-    if face == nil or face > K.INTO.deep or face < -K.INTO.before then face = 0 end
-    look.at = face
-    local depth = face + K.INSERT - K.PLUG_TIP
-    return p[1] + ix * depth, p[2] + iy * depth, p[3] + iz * depth, qi, qj, qk, qr, look
+    return inserted(p, look, qi, qj, qk, qr)
 end
 M.seatPose = seatPose
 
@@ -907,6 +925,20 @@ local function grab(pl)
     S.came = false                                -- r52: not yet brought to the terminal's port (tried)
     enter('carry', 'the trigger at the port')
 end
+
+-- On low targets the avatar can reach its arm limit before the controller
+-- reaches the socket. Only correct the tip inside the existing approach zone.
+local function tipDistance(tx, ty, tz, port, palm)
+    local x, y, z = tx - port[1], ty - port[2], tz - port[3]
+    local d = V.len(x, y, z)
+    if d <= K.SNAP or d >= K.APPROACH or not palm then return d end
+    local rx, ry, rz = M.G.rawRight()
+    if not rx then return d end
+    local dx, dy, dz = rx - palm[1], ry - palm[2], rz - palm[3]
+    if V.len(dx, dy, dz) > K.APPROACH then return d end
+    return math.min(d, V.len(x + dx, y + dy, z + dz))
+end
+M._tipDistance = tipDistance
 
 local function seat()
     local dev = S.dev
@@ -1156,8 +1188,9 @@ local function step(pl, dt)
                 retract('the cable pulled out of the hand', 'deny')
             else
                 local tx, ty, tz = tipOf(wx, wy, wz, wi, wj, wk, wr)
-                if dist({ tx, ty, tz }, S.dev.port) < K.APPROACH then S.came = true end
-                if dist({ tx, ty, tz }, S.dev.port) <= K.SNAP then seat() end
+                local d = tipDistance(tx, ty, tz, S.dev.port, F.trackedPalm)
+                if d < K.APPROACH then S.came = true end
+                if d <= K.SNAP then seat() end
             end
         end
     elseif st == 'seat' then

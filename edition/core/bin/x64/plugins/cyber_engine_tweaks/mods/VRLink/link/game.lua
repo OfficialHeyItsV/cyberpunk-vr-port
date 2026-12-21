@@ -40,6 +40,7 @@ local NATIVE = {
     VRHandHolds      = function() return Game.VRHandHolds end,
     VRHapticEvent    = function() return Game.VRHapticEvent end,
     VRLinkHud        = function() return Game.VRLinkHud end,
+    VRHandRawWorld   = function() return Game.VRHandRawWorld end,
     VRPalmWorldPos   = function() return Game.VRPalmWorldPos end,
 }
 local known = {}
@@ -196,6 +197,12 @@ function G.bone(idx)
     return p.x, p.y, p.z, q.i, q.j, q.k, q.r
 end
 
+function G.rawRight()
+    if not has('VRHandRawWorld') then return nil end
+    local ok, p = pcall(Game.VRHandRawWorld, 1)
+    if ok and p and p.w and p.w >= 0.5 then return p.x, p.y, p.z end
+end
+
 function G.palmRight()
     if not has('VRPalmWorldPos') then return nil end
     local ok, p = pcall(Game.VRPalmWorldPos, 1)
@@ -346,13 +353,93 @@ function G.canJackIn(dev)
     return ok and yes == true
 end
 
-function G.port(dev)
+-- IK slots are animation targets. For the modular sockets, measure the mouth
+-- on the mesh itself. Offsets are millimeters along its two tangents and +Z.
+-- A socket can be mounted on any face, even when its slot is named "Right".
+local sockets = {
+    access_point_socket_a_entropy = { -0.45, 0, 5.8 },
+    access_point_socket_b_entropy = { -0.45, 3.1, 5.8 },
+    access_point_socket_c_kitsch = { 0.05, 0, 5.8 },
+    access_point_socket_d_kitsch = { 0.05, 3, 2.7 },
+    access_point_socket_e_neomil = { 0, 0, 5.8 },
+    access_point_socket_f_neomil = { 0, 3.7, 5.8 },
+    access_point_socket_g_neokitsch = { 1.55, 0, 5.8 },
+    access_point_socket_h_neokitsch = { 1.55, 3, 5.8 },
+}
+local aliases = {
+    access_point_antenna_small = 'access_point_socke',
+    access_point_antenna_small_access_point_entropy_a = 'access_point_socket_h_neokitsch',
+    access_point_antenna_small_access_point_neomilitary_b = 'access_point_socket_f_neomil',
+}
+sockets.access_point_socke = sockets.access_point_socket_a_entropy
+
+local function mount(dx, dy, dz, di, dj, dk, dr, x, y, z, ax, ay, az, ux, uy, uz)
+    local px, py, pz = V.apply(dx, dy, dz, di, dj, dk, dr, x, y, z)
+    local nx, ny, nz = V.qrot(di, dj, dk, dr, ax, ay, az)
+    local tx, ty, tz = V.qrot(di, dj, dk, dr, ux, uy, uz)
+    return px, py, pz, { nx, ny, nz, frame = { V.frameYZ(nx, ny, nz, tx, ty, tz) },
+                         why = 'socket face', how = 3, face = 0 }
+end
+
+local function socket(dev, x, y, z)
+    local dx, dy, dz, di, dj, dk, dr = G.devicePose(dev)
+    if not dx then return end
+    local ox, oy, oz = V.into(dx, dy, dz, di, dj, dk, dr, x, y, z)
+    local app = dev:GetCurrentAppearanceName().value or ''
+    -- The integrated routers share component names with other devices. Only
+    -- override the known slot locations, within 2 mm of world rounding.
+    if app == 'access_point_router_entropy' and G.find(dev, 'router_entropy_a')
+        and V.len(ox + .12, oy - .10, oz + .65) < .002 then
+        return mount(dx, dy, dz, di, dj, dk, dr, .0961, .021, -.6539, 0, 0, 1, 0, 1, 0)
+    end
+    if (app == 'default' or app == 'access_point_router_b' or app == 'access_point_arasaka_access_point_b')
+        and G.find(dev, 'PhysicalMesh1278') then
+        if V.len(ox + .05, oy + .03, oz - .03) < .002 then
+            return mount(dx, dy, dz, di, dj, dk, dr, -.0495, -.0175, .0301, 0, 1, 0, 0, 0, 1)
+        elseif V.len(ox - .0124, oy + .0259, oz) < .002 then
+            return mount(dx, dy, dz, di, dj, dk, dr, .0141, -.0245, .0025, 0, 1, 0, 0, 0, 1)
+        end
+    end
+    local name = aliases[app] or app:match('^access_point_(access_point_socket_.+)$')
+    if not name then
+        -- The large antenna names its H plate after an E plate.
+        if app == 'default' and G.find(dev, 'antenna_ai_base') then
+            name = 'access_point_socket_e_neomil'
+        elseif app == 'default' and G.find(dev, 'PersonalLinkPort') then
+            name = 'access_point_socket_f_neomil'
+        else
+            return
+        end
+    end
+    local offset = sockets[name]
+    if not offset then return end
+    local part = G.find(dev, name)
+    if not part then return end
+    if name == 'access_point_socket_e_neomil' and app == 'default' then
+        offset = sockets.access_point_socket_h_neokitsch
+    end
+    local p, q = part:GetLocalPosition(), part:GetLocalOrientation()
+    local px, py, pz = V.apply(p.x, p.y, p.z, q.i, q.j, q.k, q.r,
+                              offset[1] * .001, offset[2] * .001, offset[3] * .001)
+    -- Ignore unrelated plates or custom placements. A stock plate is at most 36 mm wide.
+    if V.len(px - ox, py - oy, pz - oz) > .018 then return end
+    local nx, ny, nz = V.qrot(q.i, q.j, q.k, q.r, 0, 0, -1)
+    local ux, uy, uz = V.qrot(q.i, q.j, q.k, q.r, 0, 1, 0)
+    return mount(dx, dy, dz, di, dj, dk, dr, px, py, pz, nx, ny, nz, ux, uy, uz)
+end
+
+
+function G.port(dev, checkOnly)
     local ok, p, q, tag = pcall(function()
         if not dev:VRLinkPort() then return nil end
         return dev:VRLinkPortP(), dev:VRLinkPortQ(), dev:VRLinkPortTag()
     end)
     if not (ok and p and q) then return nil end
-    return p.x, p.y, p.z, q.i, q.j, q.k, q.r, tostring(tag and tag.value or tag)
+    if checkOnly then return p.x end
+    local calibrated, x, y, z, guide = pcall(socket, dev, p.x, p.y, p.z)
+    if not calibrated then once('socket', 'Using the native personal link slot: %s', tostring(x)) end
+    if not guide then x, y, z = p.x, p.y, p.z end
+    return x, y, z, q.i, q.j, q.k, q.r, tostring(tag and tag.value or tag), guide
 end
 
 function G.devicePose(dev)
