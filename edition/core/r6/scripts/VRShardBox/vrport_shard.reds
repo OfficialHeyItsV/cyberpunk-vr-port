@@ -1,7 +1,16 @@
 
 
-@addField(PlayerPuppet) public let vrShardIDs: array<ItemID>;
-@addField(PlayerPuppet) public let vrShardMsgs: array<String>;
+// One queue entry belongs to one physical shard. Only inventory items survive a save.
+public class VRShardRequest extends IScriptable {
+    public let ticket: Int32;
+    public let id: ItemID;
+    public let msg: String;
+    public let page: ref<NotifyShardRead>;
+}
+
+@addField(NotifyShardRead) public let vrShardLoaded: Bool;
+@addField(PlayerPuppet) public let vrShardQueue: array<ref<VRShardRequest>>;
+@addField(PlayerPuppet) public let vrShardSerial: Int32;
 @addField(PlayerPuppet) public let vrShardDeferring: Bool;
 @addField(PlayerPuppet) public let vrShardFor: ItemID;
 @addField(PlayerPuppet) public let vrShardCaught: Bool;
@@ -39,7 +48,12 @@ public func VRShardBeat() -> Int32 {
 @addMethod(PlayerPuppet)
 public func VRShardNote() -> Void {
     let quests: ref<QuestsSystem> = GameInstance.GetQuestsSystem(this.GetGame());
-    let n: Int32 = ArraySize(this.vrShardIDs);
+    let n: Int32 = 0;
+    for request in this.vrShardQueue {
+        if !IsDefined(request.page) {
+            n += 1;
+        }
+    }
     if quests.GetFact(n"vrp_shard_held") != n {
         quests.SetFact(n"vrp_shard_held", n);
     }
@@ -50,7 +64,8 @@ public func VRShardWants(evt: ref<ItemAddedEvent>) -> Bool {
     if !this.VRShardAlive() || evt.flaggedAsSilent || !ItemID.IsValid(evt.itemID) {
         return false;
     }
-    if NotEquals(RPGManager.GetItemType(evt.itemID), gamedataItemType.Con_Skillbook) {
+    let kind: gamedataItemType = RPGManager.GetItemType(evt.itemID);
+    if NotEquals(kind, gamedataItemType.Con_Skillbook) && NotEquals(kind, gamedataItemType.Gen_MoneyShard) {
         return false;
     }
     let data: wref<gameItemData> = evt.itemData;
@@ -67,6 +82,12 @@ public func VRShardWants(evt: ref<ItemAddedEvent>) -> Bool {
 protected cb func OnItemAddedToInventory(evt: ref<ItemAddedEvent>) -> Bool {
     if !this.VRShardWants(evt) {
         return wrappedMethod(evt);
+    }
+    // The game converts the entire money-shard stack immediately. Keep each unit
+    // in inventory until it is inserted, including when two pickups share an ID.
+    if Equals(RPGManager.GetItemType(evt.itemID), gamedataItemType.Gen_MoneyShard) {
+        this.VRShardReserve(evt.itemID, "");
+        return true;
     }
     this.vrShardDeferring = true;
     this.vrShardCaught = false;
@@ -91,9 +112,9 @@ public final static func LearnItem(executor: wref<GameObject>, itemID: ItemID, f
 @wrapMethod(PlayerPuppet)
 private final func SetWarningMessage(const message: script_ref<String>, opt msgType: SimpleMessageType) -> Void {
     if this.vrShardDeferring && this.vrShardCaught {
-        let n: Int32 = ArraySize(this.vrShardMsgs);
+        let n: Int32 = ArraySize(this.vrShardQueue);
         if n > 0 {
-            this.vrShardMsgs[n - 1] = Deref(message);
+            this.vrShardQueue[n - 1].msg = Deref(message);
         }
         return;
     }
@@ -102,19 +123,109 @@ private final func SetWarningMessage(const message: script_ref<String>, opt msgT
 
 @addMethod(PlayerPuppet)
 public func VRShardHold(itemID: ItemID) -> Void {
-    ArrayPush(this.vrShardIDs, itemID);
-    ArrayPush(this.vrShardMsgs, "");
+    this.VRShardEnqueue(itemID, "", null);
     this.vrShardCaught = true;
     this.VRShardNote();
+}
+
+@addMethod(PlayerPuppet)
+public func VRShardEnqueue(id: ItemID, msg: String, page: ref<NotifyShardRead>) -> Void {
+    let request: ref<VRShardRequest> = new VRShardRequest();
+    if this.vrShardSerial >= 2147483647 {
+        this.vrShardSerial = 0;
+    }
+    this.vrShardSerial += 1;
+    request.ticket = this.vrShardSerial;
+    request.id = id;
+    request.msg = msg;
+    request.page = page;
+    ArrayPush(this.vrShardQueue, request);
     this.VRShardWatchStart();
+}
+
+@addMethod(PlayerPuppet)
+public func VRShardTicket() -> Int32 {
+    if ArraySize(this.vrShardQueue) == 0 {
+        return 0;
+    }
+    return this.vrShardQueue[0].ticket;
+}
+
+// Preserve the complete event. The port handles localization, visiting the journal
+// entry and the encrypted-shard tutorial when we send it back after insertion.
+@addMethod(PlayerPuppet)
+public func VRShardDeferRead(evt: ref<NotifyShardRead>) -> Bool {
+    if !IsDefined(evt) || evt.vrShardLoaded || !this.VRShardAlive()
+        || GameInstance.GetWorkspotSystem(this.GetGame()).IsActorInWorkspot(this) {
+        return false;
+    }
+    // Text-only popups after a successful hack are already unlocked.
+    if !IsDefined(evt.entry) && !evt.isCrypted {
+        return false;
+    }
+    for request in this.vrShardQueue {
+        if IsDefined(request.page) && (Equals(request.page, evt)
+            || (IsDefined(evt.entry) && Equals(request.page.entry, evt.entry) && Equals(request.page.isCrypted, evt.isCrypted))) {
+            return true;
+        }
+    }
+    this.VRShardEnqueue(evt.itemID, "", evt);
+    return true;
+}
+
+// Ordinary pickups only produce a notification. Quest and explicit reads go
+// through the port's NotifyShardRead hook and converge on the same queue.
+@addMethod(JournalNotificationQueue)
+private func VRShardCollect(entry: ref<JournalOnscreen>, itemID: ItemID, encrypted: Bool) -> Bool {
+    let player: ref<PlayerPuppet> = this.GetPlayerControlledObject() as PlayerPuppet;
+    if !IsDefined(entry) || !IsDefined(player) {
+        return false;
+    }
+    let evt: ref<NotifyShardRead> = new NotifyShardRead();
+    evt.entry = entry;
+    evt.title = entry.GetTitle();
+    evt.text = entry.GetDescription();
+    evt.m_imageId = entry.GetIconID();
+    evt.itemID = itemID;
+    evt.isCrypted = encrypted;
+    return player.VRShardDeferRead(evt);
+}
+
+@wrapMethod(JournalNotificationQueue)
+public final func PushNotification(entry: ref<JournalOnscreen>) -> Void {
+    let empty: ItemID;
+    if !this.VRShardCollect(entry, empty, false) {
+        wrappedMethod(entry);
+    }
+}
+
+@wrapMethod(JournalNotificationQueue)
+public final func PushCrackableNotification(itemID: ItemID, entry: ref<JournalOnscreen>) -> Void {
+    if !this.VRShardCollect(entry, itemID, true) {
+        wrappedMethod(itemID, entry);
+    }
+}
+
+@addMethod(PlayerPuppet)
+public func VRShardReserve(id: ItemID, msg: String) -> Int32 {
+    let missing: Int32 = GameInstance.GetTransactionSystem(this.GetGame()).GetItemQuantity(this, id) - this.VRShardCount(id);
+    let i: Int32 = 0;
+    while i < missing {
+        this.VRShardEnqueue(id, msg, null);
+        i += 1;
+    }
+    if i > 0 {
+        this.VRShardNote();
+    }
+    return i;
 }
 
 @addMethod(PlayerPuppet)
 public func VRShardCount(itemID: ItemID) -> Int32 {
     let n: Int32 = 0;
     let i: Int32 = 0;
-    while i < ArraySize(this.vrShardIDs) {
-        if Equals(this.vrShardIDs[i], itemID) {
+    while i < ArraySize(this.vrShardQueue) {
+        if !IsDefined(this.vrShardQueue[i].page) && Equals(this.vrShardQueue[i].id, itemID) {
             n += 1;
         }
         i += 1;
@@ -125,13 +236,12 @@ public func VRShardCount(itemID: ItemID) -> Int32 {
 @addMethod(PlayerPuppet)
 public func VRShardPrune() -> Void {
     let ts: ref<TransactionSystem> = GameInstance.GetTransactionSystem(this.GetGame());
-    let i: Int32 = ArraySize(this.vrShardIDs) - 1;
+    let i: Int32 = ArraySize(this.vrShardQueue) - 1;
     let gone: Bool = false;
     while i >= 0 {
-        let id: ItemID = this.vrShardIDs[i];
-        if this.VRShardCount(id) > ts.GetItemQuantity(this, id) {
-            ArrayErase(this.vrShardIDs, i);
-            ArrayErase(this.vrShardMsgs, i);
+        let id: ItemID = this.vrShardQueue[i].id;
+        if !IsDefined(this.vrShardQueue[i].page) && this.VRShardCount(id) > ts.GetItemQuantity(this, id) {
+            ArrayErase(this.vrShardQueue, i);
             gone = true;
         }
         i -= 1;
@@ -144,15 +254,55 @@ public func VRShardPrune() -> Void {
 @addMethod(PlayerPuppet)
 public func VRShardPending() -> Int32 {
     this.VRShardPrune();
-    return ArraySize(this.vrShardIDs);
+    return ArraySize(this.vrShardQueue);
+}
+
+// Match the game's icon instead of localized names or individual rarity IDs.
+@addMethod(PlayerPuppet)
+public func VRShardCase() -> String {
+    if ArraySize(this.vrShardQueue) == 0 {
+        return "";
+    }
+    let request: ref<VRShardRequest> = this.vrShardQueue[0];
+    if IsDefined(request.page) {
+        if request.page.isCrypted {
+            return "encrypted";
+        }
+        return "message";
+    }
+    if Equals(RPGManager.GetItemType(request.id), gamedataItemType.Gen_MoneyShard) {
+        return "money";
+    }
+    let id: TweakDBID = ItemID.GetTDBID(request.id);
+    if Equals(id, t"Items.AttributePointSkillbook") {
+        return "attribute";
+    }
+    let item: ref<Item_Record> = TweakDBInterface.GetItemRecord(id);
+    if IsDefined(item) {
+        switch item.IconPath() {
+            case "brawling_skillbook": return "solo";
+            case "stealth_skillbook": return "headhunter";
+            case "hacking_skillbook": return "netrunner";
+            case "kenjutsu_skillbook": return "shinobi";
+            case "engineering_skillbook": return "engineer";
+            case "upgradeshard": return "cyberware";
+            case "carry_capacity": return "carry";
+            case "perk_point_skillbook": return "perk";
+        };
+    }
+    return "training";
 }
 
 @addMethod(PlayerPuppet)
 public func VRShardName() -> String {
-    if ArraySize(this.vrShardIDs) == 0 {
+    if ArraySize(this.vrShardQueue) == 0 {
         return "";
     }
-    let rec: ref<Item_Record> = TweakDBInterface.GetItemRecord(ItemID.GetTDBID(this.vrShardIDs[0]));
+    let request: ref<VRShardRequest> = this.vrShardQueue[0];
+    if IsDefined(request.page) {
+        return CodexUtils.GetShardTitleString(request.page.isCrypted, request.page.title);
+    }
+    let rec: ref<Item_Record> = TweakDBInterface.GetItemRecord(ItemID.GetTDBID(request.id));
     if !IsDefined(rec) {
         return "";
     }
@@ -170,19 +320,42 @@ public static func VRShardLine(itemID: ItemID) -> String {
 @addMethod(PlayerPuppet)
 public func VRShardApply() -> Bool {
     this.VRShardPrune();
-    if ArraySize(this.vrShardIDs) == 0 {
+    if ArraySize(this.vrShardQueue) == 0 {
         return false;
     }
-    let id: ItemID = this.vrShardIDs[0];
-    let msg: String = this.vrShardMsgs[0];
-    ArrayErase(this.vrShardIDs, 0);
-    ArrayErase(this.vrShardMsgs, 0);
+    let request: ref<VRShardRequest> = this.vrShardQueue[0];
+    ArrayErase(this.vrShardQueue, 0);
+    if IsDefined(request.page) {
+        request.page.vrShardLoaded = true;
+        GameInstance.GetUISystem(this.GetGame()).QueueEvent(request.page);
+        return true;
+    }
     this.VRShardNote();
-    ItemActionsHelper.LearnItem(this, id, true);
-    if StrLen(msg) > 0 {
-        this.SetWarningMessage(msg, SimpleMessageType.Neutral);
+    if Equals(RPGManager.GetItemType(request.id), gamedataItemType.Gen_MoneyShard) {
+        let ts: ref<TransactionSystem> = GameInstance.GetTransactionSystem(this.GetGame());
+        let price: Int32 = RPGManager.CalculateSellPrice(this.GetGame(), this, request.id);
+        if !ts.RemoveItem(this, request.id, 1) {
+            this.VRShardReserve(request.id, "");
+            return false;
+        }
+        if !ts.GiveMoney(this, price, n"money") {
+            ts.GiveItem(this, request.id, 1);
+            return false;
+        }
+        return true;
+    }
+    ItemActionsHelper.LearnItem(this, request.id, true);
+    if StrLen(request.msg) > 0 {
+        this.SetWarningMessage(request.msg, SimpleMessageType.Neutral);
     }
     return true;
+}
+
+@addMethod(PlayerPuppet)
+public func VRShardLoad(ticket: Int32) -> Bool {
+    // The backpack may have consumed the first item while it was being held.
+    this.VRShardPrune();
+    return ticket > 0 && this.VRShardTicket() == ticket && this.VRShardApply();
 }
 
 @addMethod(PlayerPuppet)
@@ -209,7 +382,7 @@ public func VRShardAdopt() -> Int32 {
     if quests.GetFact(n"vrp_shard_r50") == 0 {
         quests.SetFact(n"vrp_shard_r50", 1);
     } else {
-        if quests.GetFact(n"vrp_shard_held") <= ArraySize(this.vrShardIDs) {
+        if quests.GetFact(n"vrp_shard_held") <= 0 {
             return 0;
         }
     }
@@ -223,20 +396,15 @@ public func VRShardAdopt() -> Int32 {
         if IsDefined(data) {
             let id: ItemID = data.GetID();
             if Equals(RPGManager.GetItemType(id), gamedataItemType.Con_Skillbook) {
-                let want: Int32 = ts.GetItemQuantity(this, id) - this.VRShardCount(id);
-                while want > 0 {
-                    ArrayPush(this.vrShardIDs, id);
-                    ArrayPush(this.vrShardMsgs, VRShardLine(id));
-                    want -= 1;
-                    added += 1;
+                added += this.VRShardReserve(id, VRShardLine(id));
+            } else {
+                if Equals(RPGManager.GetItemType(id), gamedataItemType.Gen_MoneyShard) {
+                    added += this.VRShardReserve(id, "");
                 }
             }
         }
     }
     this.VRShardNote();
-    if added > 0 {
-        this.VRShardWatchStart();
-    }
     return added;
 }
 
@@ -251,7 +419,7 @@ public func VRShardStrays() -> String {
     for data in items {
         if IsDefined(data) {
             let id: ItemID = data.GetID();
-            if Equals(RPGManager.GetItemType(id), gamedataItemType.Con_Skillbook) {
+            if Equals(RPGManager.GetItemType(id), gamedataItemType.Con_Skillbook) || Equals(RPGManager.GetItemType(id), gamedataItemType.Gen_MoneyShard) {
                 let n: Int32 = ts.GetItemQuantity(this, id) - this.VRShardCount(id);
                 if n > 0 {
                     if StrLen(text) > 0 {
@@ -295,7 +463,7 @@ public func VRShardWatchLater() -> Void {
 
 @addMethod(PlayerPuppet)
 public func VRShardWatchTick() -> Void {
-    if ArraySize(this.vrShardIDs) == 0 {
+    if ArraySize(this.vrShardQueue) == 0 {
         this.vrShardWatching = false;
         return;
     }

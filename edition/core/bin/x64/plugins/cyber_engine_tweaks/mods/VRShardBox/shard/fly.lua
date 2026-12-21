@@ -87,17 +87,20 @@ local function rayFirstHard(x1, y1, z1, x2, y2, z2)
     return nil
 end
 
-local function floorHolds(x, y, fz, px, py)
-    if px == nil or py == nil then return true end
+local function floorHeight(x, y, fz, px, py)
+    if px == nil or py == nil then return fz end
     local function groundBelow(gx, gy)
         local hp = rayFirstHard(gx, gy, fz + 0.1, gx, gy, fz - 50.0)
         return hp and hp[3] or nil
     end
     local below = groundBelow(x, y)
-    if below == nil or below >= fz then return true end
-    if below >= fz - 0.10 then return false end
+    if below == nil then return fz - SIM.floorLift end
+    -- Keep the measured height when a short sweep misses thin ground.
+    -- A lower surface beyond a ledge must not create a floor at foot height.
+    if below >= fz - 0.10 then return below end
     local feet = groundBelow(px, py)
-    return feet == nil or below >= math.min(fz, feet) - 0.05
+    if feet and below >= math.min(fz, feet) - 0.05 then return below end
+    return false
 end
 
 
@@ -181,7 +184,10 @@ F._S = S
 
 local function remove(i)
     local B = table.remove(S.live, i)
-    if B ~= nil then F.G.delete(B.id) end
+    if B ~= nil then
+        F.G.delete(B.id)
+        if B.item then B.item.id = nil end
+    end
 end
 
 local function place(B)
@@ -190,7 +196,17 @@ local function place(B)
     F.G.setWorld(B.e, c[1] - ox, c[2] - oy, c[3] - oz, q[1], q[2], q[3], q[4])
 end
 
-function F.launch(e, id, def, A, pose)
+-- The simulation owns the entity until it expires or a hand successfully attaches it.
+function F.reclaim(body)
+    for i, live in ipairs(S.live) do
+        if live == body then
+            table.remove(S.live, i)
+            return
+        end
+    end
+end
+
+function F.launch(e, id, def, A, pose, item)
     local now = S.clock
     local last = A and A.last
     local p, q
@@ -215,13 +231,14 @@ function F.launch(e, id, def, A, pose)
         p, q = { pose[1], pose[2], pose[3] }, qnorm({ pose[4], pose[5], pose[6], pose[7] })
     else
         F.G.delete(id)
+        if item then item.id = nil end
         return 0.0
     end
     local ctr = def.centre
     local ox, oy, oz = qrot(q[1], q[2], q[3], q[4], ctr[1], ctr[2], ctr[3])
-    local B = { def = def, id = id, e = e, born = now, t = 0.0, c = { p[1] + ox, p[2] + oy, p[3] + oz },
+    local B = { item = item, def = def, id = id, e = e, born = now, t = 0.0, c = { p[1] + ox, p[2] + oy, p[3] + oz },
                 v = { vx, vy, vz }, w = { wx, wy, wz }, q = q, rest = nil, settled = false, touch = 0.0, hits = 0,
-                floorOK = nil }
+                floorZ = nil }
     S.live[#S.live + 1] = B
     S.throws = S.throws + 1
     while #S.live > K.KEEP do remove(1) end
@@ -290,11 +307,13 @@ local function step(B, h, fz, px, py)
             hp, hn = rayFirstHard(p1, p2, p3, p1 + sx * kk, p2 + sy * kk, p3 + sz * kk)
             if hp ~= nil and (v[1] * hn[1] + v[2] * hn[2] + v[3] * hn[3]) > -1e-4 then hp = nil end
         end
-        if hp == nil and fz ~= nil and v[3] < 0.0 and (q3 - rr) <= fz and (p3 - rr) >= fz - 0.01 then
-            if B.floorOK == nil or len3(q1 - B.floorX, q2 - B.floorY, 0.0) > 0.5 then
-                B.floorOK, B.floorX, B.floorY = floorHolds(q1, q2, fz, px, py), q1, q2
+        if hp == nil and fz ~= nil and v[3] < 0.0 and (q3 - rr) <= fz and (p3 - rr) >= fz - 0.10 - armL then
+            if B.floorZ == nil or len3(q1 - B.floorX, q2 - B.floorY, 0.0) > 0.5 then
+                B.floorZ, B.floorX, B.floorY = floorHeight(q1, q2, fz, px, py), q1, q2
             end
-            if B.floorOK then hp, hn = { q1, q2, fz }, { 0.0, 0.0, 1.0 } end
+            if B.floorZ and q3 - rr <= B.floorZ then
+                hp, hn = { q1, q2, B.floorZ }, { 0.0, 0.0, 1.0 }
+            end
         end
         if hp ~= nil then
             local pen = rr + 0.001 - ((q1 - hp[1]) * hn[1] + (q2 - hp[2]) * hn[2] + (q3 - hp[3]) * hn[3])

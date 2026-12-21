@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r175](RELEASE-175.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r176](RELEASE-176.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -285,3 +285,9 @@ See the [release notes, downloads and known limitations](RELEASE-166.md).
 
 - [Katana executions](RELEASE-175.md#executions) start on a confirmed trigger-held slash or stab. The opening hit counts as the first strike and can finish immediately on head contact. Bladerunner rank 3 still applies.
 - Only Mantis Blades can open the combo with a two-handed forward thrust. Knife controls and thrown finishers are unchanged.
+
+## Changes in r176
+
+- [Physical shards](RELEASE-176.md#physical-shards) supersede the earlier wrist reader. The box is in the left hand, the shard in the right. Messages use the port's reader after insertion. Money and skill rewards wait until loading finishes.
+- Pick up a dropped box with left grip and a used shard with right trigger. Reloading the same spent shard cannot repeat a reward.
+- Thirteen distinct case designs identify messages, encrypted data, money, Solo, Headhunter, Netrunner, Shinobi, Engineer, perk points, attribute points, cyberware capacity, carrying capacity and other training.

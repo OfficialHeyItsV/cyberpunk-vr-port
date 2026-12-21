@@ -1,12 +1,12 @@
 # OfficialHeyItsV · Cyberpunk VR 2.50
 
-**[Download the r175 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r175/CyberpunkVR-2.50-r175-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-175.md) · [Earlier changes](edition/RELEASE-174.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
+**[Download the r176 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r176/CyberpunkVR-2.50-r176-MO2.zip)** · [Installation](edition/INSTALL.md) · [What changed](edition/RELEASE-176.md) · [Earlier changes](edition/RELEASE-175.md) · [Source build](edition/INSTALL.md#build-the-public-zip-from-source)
 
-**r175** gives katanas the knife execution controls. Hold the weapon trigger and strike. The paired thrust is exclusive to Mantis Blades. [Changes since r174](edition/RELEASE-175.md) · [Controls](edition/README.md#controls)
+**r176** puts messages and money shards in your hands. Insert a shard at your neck to open the VR reader or receive the reward. [Changes since r175](edition/RELEASE-176.md) · [Controls](edition/README.md#controls)
 
-Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r175/Clear-Screens-VR-Sights-Compatibility-r175.zip).
+Players with Clear Screens 1.1.1 can install the [separate compatibility patch](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r176/Clear-Screens-VR-Sights-Compatibility-r176.zip).
 
-Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r175) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
+Requires Cyberpunk 2077 PC **2.50** and the **0.2.8.5** VR port. [Release assets and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r176) · [Earlier releases](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases)
 
 **r148** adds riveted pull tabs to all 24 cans and refreshes 30 labels. The ZIP includes the models, labels and liquid stages.
 

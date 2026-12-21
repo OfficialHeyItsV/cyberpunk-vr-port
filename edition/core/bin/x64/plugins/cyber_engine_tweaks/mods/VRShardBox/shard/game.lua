@@ -38,8 +38,8 @@ local NATIVE = {
     VRGraspSet       = function() return Game.VRGraspSet end,
     VRHandClaim      = function() return Game.VRHandClaim end,        -- r59 (RCH-01): s5's claim on a hand
     VRHandHolds      = function() return Game.VRHandHolds end,
-    VRHapticEvent    = function() return Game.VRHapticEvent end,
     VRLinkHud        = function() return Game.VRLinkHud end,
+    VRHandRawWorld   = function() return Game.VRHandRawWorld end,
     VRPalmWorldPos   = function() return Game.VRPalmWorldPos end,
 }
 local known = {}
@@ -212,6 +212,13 @@ function G.palm(hand)
     return p.x, p.y, p.z
 end
 
+-- A tracked controller can reach the floor even when the arm solve limits the palm.
+function G.raw(hand)
+    if not has('VRHandRawWorld') then return nil end
+    local ok, p = pcall(Game.VRHandRawWorld, hand - 1)
+    if ok and p and p.w >= 0.5 then return p.x, p.y, p.z end
+end
+
 function G.head(pl)
     local hx, hy, hz = nil, nil, nil
     if has('VRCamModelPos') then
@@ -315,9 +322,17 @@ function G.name(pl)
     return s
 end
 
-function G.apply(pl)
-    local ok, yes = pcall(function() return pl:VRShardApply() end)
-    if not ok then G.fail('VRShardApply failed: %s', tostring(yes)) end
+function G.case(pl)
+    return pl:VRShardCase()
+end
+
+function G.ticket(pl)
+    return pl:VRShardTicket()
+end
+
+function G.apply(pl, ticket)
+    local ok, yes = pcall(function() return pl:VRShardLoad(ticket) end)
+    if not ok then G.fail('VRShardLoad failed: %s', tostring(yes)) end
     return ok and yes == true
 end
 
@@ -438,10 +453,6 @@ end
 function G.graspBlend(side, b) if has('VRGraspBlend') then pcall(Game.VRGraspBlend, side, b) end end
 function G.graspClear(side) if has('VRGraspClear') then pcall(Game.VRGraspClear, side) end end
 
-
-function G.haptic(kind, mask)
-    if has('VRHapticEvent') then pcall(Game.VRHapticEvent, kind, mask) end
-end
 
 function G.pulse(hand, amp, ms)
     if has('SetVRHapticPulse') then pcall(Game.SetVRHapticPulse, hand - 1, V.clamp(amp, 0, 1), math.floor(ms + 0.5)) end

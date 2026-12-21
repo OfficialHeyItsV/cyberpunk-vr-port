@@ -39,7 +39,7 @@ local function fresh()
         pending = 0, pollAt = -1e9, pendingSince = nil, name = '',
         box = freshBox(), chip = freshChip(),
         trig = 0, armed = false, near = false, atPort = false, portSide = nil, pressAtPort = false,
-        carryAt = 0, seatAnim = nil, load = nil, humAt = 0, humK = 1,
+        seatAnim = nil, load = nil, ticket = 0,
         grasp = { [0] = { blend = 0, target = 0, on = false }, [1] = { blend = 0, target = 0, on = false } },
         leftLost = nil, rightLost = nil,
         plane = nil, heldTrig = false,          -- r51
@@ -118,6 +118,10 @@ local function poses(pl)
     F.R = { M.G.slotPose(F.slots, K.RIGHT_HOLD) }
     if F.L[1] == nil then F.L = nil end
     if F.R[1] == nil then F.R = nil end
+    if Fly.count() > 0 and not S.box.attached then
+        F.palmL = { M.G.palm(1) }
+        if not F.palmL[1] then F.palmL = F.L end
+    end
     F.palmR = { M.G.palm(2) }
     if F.palmR[1] == nil then F.palmR = F.R and { F.R[1], F.R[2], F.R[3] } or nil end
     F.head = { M.G.head(pl) }
@@ -244,7 +248,7 @@ local function ensure(T, path, names, what)
         T.id = M.G.spawn(path, P[1], P[2], P[3] - 0.5, P[4], P[5], P[6], P[7])
         T.spawnAt = S.now
         if T.id == nil then
-            say('nospawn' .. what, 'the %s %s could not be spawned (is cyberpunkvrport_shard.archive there?)', what, path)
+            say('nospawn' .. what, 'the %s %s could not be spawned (is vrshardbox.archive there?)', what, path)
         end
         return false
     end
@@ -265,7 +269,14 @@ local function ensure(T, path, names, what)
     return true
 end
 
-local function boxReady() return ensure(S.box, K.BOX_ENT, { 'box', 'boxw', 'inner' }, 'box') end
+local function boxReady(kind)
+    local B = S.box
+    if not B.path then
+        B.kind = kind
+        B.path = kind ~= '' and K.BOX_ENT:gsub('%.ent$', '_' .. kind .. '.ent') or K.BOX_ENT
+    end
+    return ensure(B, B.path, { 'box', 'boxw', 'inner' }, 'box')
+end
 local function chipReady() return ensure(S.chip, K.CHIP_ENT, { 'chip', 'chipw' }, 'shard') end
 
 local function show(T, want)
@@ -377,7 +388,11 @@ local function graspFrame(dt)
 end
 
 
-local function boxIn(pl)
+local function pulse(hand)
+    M.G.pulse(hand, K.TICK[1], K.TICK[2])
+end
+
+local function boxIn(pl, recovered)
     local B = S.box
     if not B.attached then
         local L = S.F.L
@@ -394,17 +409,18 @@ local function boxIn(pl)
         show(B, S.plane or 'h')
         graspStart(0, K.BOX_HALF, s)
     end
+    B.gripReady, B.A, B.recovering = false, nil, recovered
+    pulse(1)
+    if recovered and B.empty then return true end
     B.empty = false
-    B.gripReady, B.A = false, nil
     chipInBox()
-    S.name = M.G.name(pl)
+    S.ticket, S.name = M.G.ticket(pl), M.G.name(pl)
     S.armed, S.near = false, false
-    M.G.haptic(K.HAPTIC.box, 1)
     enter('box', string.format('%d shard(s) waiting: %s', S.pending, S.name))
     return true
 end
 
-local function pull(pl)
+local function pull(pl, fromBox)
     local C, B = S.chip, S.box
     local s = seatIn(pl, 2, K.CHIP_HALF, -1)
     local R = S.F.R
@@ -423,7 +439,7 @@ local function pull(pl)
     M.G.setLocal(C.root, s[1], s[2], s[3], s[4], s[5], s[6], s[7])
     show(C, S.plane or 'h')
     graspStart(1, K.CHIP_HALF, s)
-    M.G.haptic(K.HAPTIC.pull, 2)
+    pulse(2)
     return true
 end
 
@@ -456,15 +472,23 @@ local function letGo(T, hand, def, A, pose)
     graspStop(hand - 1)
     if T.e and (T.attached or T.owner == 'right') then M.G.detach(T.e) end
     show(T, 'w')
-    local sp = Fly.launch(T.e, T.id, def, A, pose)
-    if A then M.G.haptic(K.HAPTIC.go, hand) end
+    T.attached, T.owner, T.A, T.seat, T.neck = false, nil, nil, nil, nil
+    T.justReleased = true
+    local sp = Fly.launch(T.e, T.id, def, A, pose, T)
+    if A then pulse(hand) end
     dbg('the %s %s at %.1f m/s', def.name, A and 'thrown' or 'dropped', sp)
-    T.id = nil            -- the fly module deletes it in its time
 end
 
 local function throwBox(A, why)
     local B = S.box
     local pose = { boxWorld() }
+    if not B.empty then
+        chipAway()
+        M.G.prepare(B.inner, 'RPl_Scene')
+        innerShow(true)
+        S.waitBox = B
+        enter('idle', 'unopened box put down')
+    end
     letGo(B, 1, K.BODY.box, A, pose[1] and pose or nil)
     S.box = freshBox()
     dbg('the box gone: %s', why)
@@ -490,7 +514,7 @@ local function insert(pi)
     S.seatAnim = { from = { toLocal(P, wx, wy, wz, wi, wj, wk, wr) }, t = 0 }
     C.neck = { wx, wy, wz, wi, wj, wk, wr }
     M.G.setWorld(C.e, wx, wy, wz, wi, wj, wk, wr)
-    M.G.haptic(K.HAPTIC.click, 2)
+    pulse(2)
     enter('seat', string.format('in at the %s port', P.side))
 end
 
@@ -513,25 +537,17 @@ local function neckFrame(dt)
     M.G.setWorld(C.e, wx, wy, wz, wi, wj, wk, wr)
 end
 
-local function pullOut(pl)
-    local C = S.chip
-    local wx, wy, wz, wi, wj, wk, wr = chipWorld()
-    C.seat = seatIn(pl, 2, K.CHIP_HALF, -1)
-    local s = C.seat
-    local R = S.F.R
-    local hx, hy, hz, hi, hj, hk, hr = toWorld(R, s[1], s[2], s[3], s[4], s[5], s[6], s[7])
-    M.G.setWorld(C.e, hx, hy, hz, hi, hj, hk, hr)
-    if not M.G.attach(C.e, S.F.slots, K.RIGHT_HOLD) then
-        say('chipattach2', 'the shard could not be hung on the right hand to come out of the neck')
-        M.G.setWorld(C.e, wx, wy, wz, wi, wj, wk, wr)
+local function takeSpent(pl, body)
+    local previous = S.chip
+    if body then S.chip = body.item end
+    if not pull(pl, false) then
+        S.chip = previous
         return false
     end
-    C.owner = 'right'
-    M.G.setLocal(C.root, s[1], s[2], s[3], s[4], s[5], s[6], s[7])
-    graspStart(1, K.CHIP_HALF, s)
-    M.G.haptic(K.HAPTIC.pull, 2)
-    C.A = Fly.tracker()
-    S.portIndex, S.seatAnim = nil, nil
+    if body then Fly.reclaim(body) end
+    S.chip.A = Fly.tracker()
+    S.portIndex, S.seatAnim, S.near = nil, nil, false
+    enter('out', body and 'picked up spent shard' or 'pulled out of the neck')
     return true
 end
 
@@ -554,10 +570,17 @@ end
 
 local function boxGrip(pl, grip, block)
     local B = S.box
-    if not (B.attached and B.empty) then return end
+    if not B.attached then return end
+    if block or not S.F.L then B.A, B.gripReady = nil, false; return end
+    if B.recovering then
+        if grip == false then
+            B.recovering, B.gripReady = false, true
+            pulse(1)
+        end
+        return
+    end
     local wx, wy, wz, wi, wj, wk, wr = boxWorld()
     if B.A then
-        if block then B.A = nil; return end
         track(B.A, wx, wy, wz, wi, wj, wk, wr)
         if grip == false then throwBox(B.A, 'thrown') end
         return
@@ -567,20 +590,71 @@ local function boxGrip(pl, grip, block)
         B.gripReady = false
         B.A = Fly.tracker()
         track(B.A, wx, wy, wz, wi, wj, wk, wr)
-        M.G.haptic(K.HAPTIC.press_throw, 1)
+        pulse(1)
     end
+end
+
+-- Keep the original drop's identity, expiry and contents until attachment succeeds.
+local function closest(def, previous)
+    local best, distance = nil, K.GRAB_OUT
+    local x, y, z = M.G.raw(def == K.BODY.box and 1 or 2)
+    for _, body in ipairs(Fly.bodies()) do
+        if body.def == def and body.item then
+            local d
+            if def == K.BODY.box then
+                if S.F.palmL then d = dist3(S.F.palmL, body.c) end
+            else
+                d = handTo(body.c)
+            end
+            if x then
+                local c = body.c
+                d = math.min(d or math.huge, V.len(x - c[1], y - c[2], z - c[3]))
+            end
+            -- Release happens inside the pickup radius. Re-arm its pulse on exit.
+            if d and d >= K.GRAB_OUT then body.item.justReleased = nil end
+            if d and d < distance and (d < K.GRAB_IN or previous == body) and M.G.alive(body.e) then
+                best, distance = body, d
+            end
+        end
+    end
+    return best
+end
+
+local function pickup(pl, grip, press, leftFree, rightFree)
+    local box, chip
+    if leftFree and not S.box.id and S.F.L and not M.G.holds(pl, 1, true) then
+        box = closest(K.BODY.box, S.nearBox)
+    end
+    if rightFree and S.state == 'idle' and not S.chip.id and S.F.R and not M.G.holds(pl, 2, true) then
+        chip = closest(K.BODY.chip, S.nearChip)
+    end
+    if box and not S.nearBox and not box.item.justReleased then pulse(1) end
+    if chip and not S.nearChip and not chip.item.justReleased then pulse(2) end
+    S.nearBox, S.nearChip = box, chip
+    if box and grip and S.gripFree then
+        S.box = box.item
+        if boxIn(pl, true) then
+            Fly.reclaim(box)
+            if S.waitBox == S.box then S.waitBox = nil end
+            S.nearBox = nil
+        else
+            S.box = freshBox()
+        end
+    end
+    if chip and press and S.state == 'idle' and takeSpent(pl, chip) then S.nearChip = nil end
 end
 
 local function step(pl, dt)
     local F, st = S.F, S.state
     local blocked = M.G.blocked()
-    local trig = (not blocked) and M.G.trigger() or nil
+    local trig = not blocked and F.R and M.G.trigger() or nil
+    if trig == nil then S.armed, S.pressAtPort = false, false end
     local press = pressed(trig)
     local mounted = M.G.mounted(pl)
 
     if S.heldTrig and trig ~= nil and trig < K.FREE then
         S.heldTrig = false
-        if st == 'carry' then M.G.haptic(K.HAPTIC.let, 2) end
+        if st == 'carry' then pulse(2) end
     end
 
     local leftBusy = M.G.holds(pl, 1, false) or M.G.onWheel(1)
@@ -603,23 +677,38 @@ local function step(pl, dt)
     end
     local grip = nil
     if not blocked then grip = M.G.gripLeft() end
+    if S.waitBox and not S.waitBox.id then S.waitBox = nil end
+    if Fly.count() > 0 then
+        pickup(pl, grip, press, not (blocked or mounted or leftBusy), not (blocked or mounted or rightTaken))
+    else
+        S.nearBox, S.nearChip = nil, nil
+    end
+    S.gripFree = grip == false and not mounted
     boxGrip(pl, grip, blocked or mounted)
+    if S.state ~= st then return end
 
     if st == 'idle' then
         S.near = false
         local B = S.box
         local wait = S.pendingSince and S.now - S.pendingSince >= K.FIRST_AFTER
-        if S.pending > 0 and wait and not blocked and not mounted and not S.off and F.L and F.P then
+        if S.pending > 0 and wait and not S.waitBox and not blocked and not mounted and not S.off and F.L and F.P then
+            -- Reuse an empty case only when the next item has the same artwork.
+            local kind = M.G.case(pl)
+            if not kind or kind == '' then return end
+            if B.kind and B.kind ~= kind then
+                despawnBox()
+                B = S.box
+            end
             if B.attached and B.empty then
                 if chipReady() then boxIn(pl) end
             elseif not B.attached and not leftBusy and not M.G.holds(pl, 1, true) then
-                local okB, okC = boxReady(), chipReady()
+                local okB, okC = boxReady(kind), chipReady()
                 if okB and okC then boxIn(pl) end
             end
             if S.box.failed or S.chip.failed then
                 S.off = true
                 local n = M.G.stop(pl)
-                say('off', 'the box or the shard cannot be shown (cyberpunkvrport_shard.archive?): every shard is given '
+                say('off', 'the box or the shard cannot be shown (vrshardbox.archive?): every shard is given '
                     .. 'as the game gives it from now on (%d given now)', n or 0)
                 despawnBox(); despawnChip()
             end
@@ -643,16 +732,15 @@ local function step(pl, dt)
                 near = d ~= nil and d < (S.near and K.GRAB_OUT or K.GRAB_IN)
                 if near and linkWaits and linkNearer(d) then near = false end
             end
-            if near and not S.near then M.G.haptic(K.HAPTIC.reach, 2) end
+            if near and not S.near then pulse(2) end
             S.near = near
             if near and press and F.R and chipReady() then
-                if pull(pl) then
+                if pull(pl, true) then
                     S.box.empty = true
-                    S.box.gripReady = false
-                    innerShow(false)
-                    M.G.haptic(K.HAPTIC.pullBox, 1)
+                        innerShow(false)
+                    pulse(1)
                     S.heldTrig = true
-                    S.near, S.atPort, S.pressAtPort, S.carryAt = false, false, false, S.now
+                    S.near, S.atPort, S.pressAtPort = false, false, false
                     enter('carry', 'pulled out of the box')
                 end
             end
@@ -674,12 +762,12 @@ local function step(pl, dt)
                 end
             end
             local atPort = best ~= nil and bestD < (S.atPort and K.PORT_LEAVE or K.PORT_NEAR)
-            if atPort and not S.atPort then M.G.haptic(K.HAPTIC.port, 2) end
-            if not atPort then S.pressAtPort = false end
+            if atPort and not S.atPort then pulse(2) end
+            if not atPort or mounted then S.pressAtPort = false end
             S.atPort = atPort
-            if atPort and press and not mounted and S.now - S.carryAt >= K.MIN_HOLD then
+            if atPort and press and not mounted and not S.heldTrig then
                 S.pressAtPort = true
-                M.G.haptic(K.HAPTIC.press, 2)
+                pulse(2)
             elseif S.pressAtPort and trig ~= nil and trig < K.FREE and atPort then
                 S.pressAtPort = false
                 insert(best)
@@ -690,7 +778,6 @@ local function step(pl, dt)
             S.seatAnim = nil
             local name = S.name ~= '' and S.name or 'Shard'
             S.load = { t = 0, bar = M.G.barShow(pl, name), done = false, doneAt = nil, given = false }
-            S.humAt, S.humK = S.now, 1
             enter('load', 'loading ' .. name)
         end
     elseif st == 'load' then
@@ -700,7 +787,7 @@ local function step(pl, dt)
             if L.bar then M.G.barProgress(pl, math.min(0.97, L.t / K.LOAD_TIME)) end
             if L.t >= K.LOAD_TIME then
                 L.done, L.doneAt = true, S.now
-                L.given = M.G.apply(pl)
+                L.given = S.ticket == M.G.ticket(pl) and M.G.apply(pl, S.ticket)
                 if L.given then
                     S.given = S.given + 1
                     S.pending = math.max(0, S.pending - 1)     -- not offered again before the next poll says so
@@ -710,7 +797,7 @@ local function step(pl, dt)
                     note('given: %s', S.name)
                 else
                     say(nil, 'the game had no shard to give after all (%s)', S.name)
-                    M.G.haptic(K.HAPTIC.deny, 3)
+                    pulse(2)
                 end
             end
         elseif S.now - L.doneAt >= K.BAR_DONE then
@@ -726,12 +813,9 @@ local function step(pl, dt)
             local d = handTo(at(wx, wy, wz, wi, wj, wk, wr, 0, K.CHIP_HEAD, 0), { wx, wy, wz })
             near = d ~= nil and d < (S.near and K.GRAB_OUT or K.GRAB_IN)
         end
-        if near and not S.near then M.G.haptic(K.HAPTIC.reach, 2) end
+        if near and not S.near then pulse(2) end
         S.near = near
-        if near and press and F.R and pullOut(pl) then
-            S.near = false
-            enter('out', 'pulled out of the neck')
-        end
+        if near and press and F.R then takeSpent(pl) end
     elseif st == 'out' or st == 'kept' or st == 'toss' then
         local C = S.chip
         if rightBusy or rightGone then
@@ -739,15 +823,15 @@ local function step(pl, dt)
         elseif not blocked then
             local wx, wy, wz, wi, wj, wk, wr = chipWorld()
             track(C.A, wx, wy, wz, wi, wj, wk, wr)
-            local free = trig == nil or trig < K.FREE
+            local free = trig ~= nil and trig < K.FREE
             if st == 'out' then
                 if free then
-                    M.G.haptic(K.HAPTIC.let, 2)
+                    pulse(2)
                     enter('kept', 'the trigger released: the shard stays in the hand')
                 end
             elseif st == 'kept' then
                 if press then
-                    M.G.haptic(K.HAPTIC.press_throw, 2)
+                    pulse(2)
                     enter('toss', 'the trigger pressed with the shard in the hand')
                 end
             elseif free then
@@ -756,18 +840,6 @@ local function step(pl, dt)
         end
     end
 end
-
-local function haptics()
-    if S.state == 'load' and S.load and not S.load.done then
-        local H = K.HUM
-        if S.now - S.humAt >= H.every[S.humK] then
-            S.humAt, S.humK = S.now, 3 - S.humK
-            local f = V.clamp(S.load.t / K.LOAD_TIME, 0, 1)
-            M.G.pulse(2, H.from + (H.to - H.from) * f, H.ms)
-        end
-    end
-end
-
 
 function M.lost(why)
     if S.load and S.load.bar and S.pl then M.G.barHide(S.pl, 0) end
@@ -849,7 +921,6 @@ function M.tick(dt)
         planes()
         neckFrame(paused and 0 or dt)
         graspFrame(paused and 0 or dt)
-        haptics()
         if S.state == 'load' then M.G.hud(1 + 2)
         elseif S.state == 'carry' or S.state == 'out' or S.state == 'kept' or S.state == 'toss' then M.G.hud(2) end
         local P = S.F.P
@@ -858,9 +929,9 @@ function M.tick(dt)
 end
 
 function M.holds(hand)
-    if hand == 1 then return S.box.attached end
+    if hand == 1 then return S.box.attached or S.nearBox ~= nil end
     local st = S.state
-    return st == 'carry' or st == 'seat' or st == 'out' or st == 'kept' or st == 'toss'
+    return S.nearChip ~= nil or st == 'carry' or st == 'seat' or st == 'out' or st == 'kept' or st == 'toss'
            or ((st == 'box' or st == 'spent') and S.near)
 end
 

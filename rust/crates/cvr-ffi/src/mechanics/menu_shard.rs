@@ -57,6 +57,11 @@ pub(super) fn begin(evt: &Handle) -> bool {
     if !super::menu_vendor::interface_enabled() || evt.is_null() || super::menu_main::paused() {
         return false;
     }
+    // Let the box retain the original event, including journal, image and crack data.
+    // The loaded event and installs without a live box continue through this reader.
+    if b(&player(), "VRShardDeferRead", &[A::H(evt)]) {
+        return true;
+    }
     let entry = pf(evt, "entry").map(|v| v.handle()).unwrap_or_else(Handle::null);
     let raw_title = ptext(evt, "title");
     let raw_text = ptext(evt, "text");

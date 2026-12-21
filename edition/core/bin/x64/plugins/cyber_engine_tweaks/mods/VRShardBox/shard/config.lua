@@ -26,7 +26,6 @@ K.EAR_SIDE, K.EAR_BACK, K.EAR_DROP, K.FACE = 0.075, 0.07, 0.06, 0.03
 K.PORT_NEAR, K.PORT_LEAVE = 0.14, 0.18
 K.INSERT = 0.016                               -- its contacts this far into the neck once it is in
 K.SEAT_TIME = 0.12                             -- s it slides in
-K.MIN_HOLD = 0.35                              -- s in the hand before a press at the neck puts it in
 
 K.RIGHT_TRIGGER_SLOT, K.LEFT_GRIP_SLOT = 160, 155
 K.ARM, K.FREE = 0.70, 0.40
@@ -44,20 +43,7 @@ K.LOAD_TIME, K.BAR_DONE = 2.4, 0.35
 
 K.GRASP_IN, K.GRASP_OUT = 0.10, 0.16
 
-K.HAPTIC = {
-    box = 1,             -- the box comes into the left hand: the belt's light tick (r51; until r50 the menu's hover, 21)
-    reach = 1,           -- the right hand comes to the shard (in the box, in the neck): the belt's light tick
-    pull = 2,            -- the shard pulled out of the box or the neck: the grenade pin's snap, the right hand
-    pullBox = 3,         -- ...and the box let go of it, the left hand: the pin felt through the grenade (r51; 21)
-    let = 1,             -- r51: the trigger let go after the shard was taken out of its box: the right hand
-    port = 12,           -- the shard at a port of the neck (the data shard's SHARD_PULSE)
-    press = 13,          -- a press there (SHARD_PRESS)
-    click = 2,           -- in (SHARD_CLICK)
-    deny = 13,           -- the game had no shard after all
-    go = 1,              -- a box or a shard leaving the hand, thrown
-    press_throw = 1,     -- the grip squeezed on the empty box: the belt's tick (r51; until r50 the menu's click, 20)
-}
-K.HUM = { every = { 0.10, 0.14 }, ms = 16, from = 0.18, to = 0.45 }   -- the load running, the right hand
+K.TICK = { 0.85, 36 } -- one short pulse per proximity or button edge
 K.DONE = { 0.70, 50 }                          -- loaded: both hands
 
 K.BODY = {
