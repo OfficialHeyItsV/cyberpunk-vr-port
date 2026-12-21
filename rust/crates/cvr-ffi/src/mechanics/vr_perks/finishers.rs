@@ -8,7 +8,7 @@
 //!    `base\gameplay\gui\widgets\mappins\stealth\stealth_default_mappin.inkwidget`, sitting directly above
 //!    the enemy's red overhead arrow `objectMarker` on the exact same stereo-lifted enemy mappin layer!).
 //!
-//! Strike VR finishers open a 4.0 s interactive execution window with slow motion, directional
+//! Strike and gesture finishers open an interactive execution window with slow motion, directional
 //! native `ForcedHitReactionEvent` stagger animations matching each strike's travel vector, free follow-up
 //! slashing/dismemberment, and a clean on-spot collapse (no ragdoll launch into orbit).
 
@@ -154,8 +154,8 @@ impl ExecutionVisual {
     }
 }
 
-// The game multiplies dilation keys. Aim for 15% world speed, not 15%
-// of Sandevistan. Never accelerate an already slower implant.
+// The game multiplies dilation keys. Target the configured world speed
+// without accelerating an already slower implant.
 fn execution_multiplier(target: f64, external: f64) -> f64 {
     if external.is_finite() && external > 0.0 {
         (target / external).clamp(target, 1.)
@@ -1230,8 +1230,49 @@ fn execute_atomic_finisher(
     true
 }
 
-/// First confirmed native strike with Trigger held: opens the 4.0 s interactive execution window
-/// with gentle slow-mo (0.50x), directional native hit-reaction animation, and free follow-up slashing.
+// Thrown hits are resolved atomically before reaching this path. A physical
+// knife opener is already one confirmed hit. A paired thrust is only a gesture.
+fn combo_opener(paired: bool, kind: FinisherKind, item_type: &str) -> Option<u32> {
+    match kind {
+        FinisherKind::Bladerunner if paired => Some(0),
+        FinisherKind::ActOfMercy if matches!(item_type, "Wea_Knife" | "Wea_ShortBlade") => Some(1),
+        _ => None,
+    }
+}
+
+fn combo_finished(hits: u32, limit: Option<u32>, part: Option<&str>) -> bool {
+    limit.is_some_and(|n| hits >= n || part == Some("HEAD"))
+}
+
+#[test]
+fn physical_knives_count_the_first_hit_and_share_the_gesture_limit() {
+    use FinisherKind::*;
+    assert_eq!(combo_opener(true, Bladerunner, "Wea_Katana"), Some(0));
+    assert_eq!(combo_opener(true, Bladerunner, "Cyb_MantisBlades"), Some(0));
+    assert_eq!(combo_opener(false, Bladerunner, "Wea_Katana"), None);
+    for weapon in ["Wea_Knife", "Wea_ShortBlade"] {
+        let first = combo_opener(false, ActOfMercy, weapon).unwrap();
+        assert_eq!(first, 1);
+        assert!(combo_finished(first, Some(1), None));
+        for n in first..=10 {
+            for zone in ["Chest", "LeftArm", "RightHand"] {
+                assert_eq!(
+                    combo_finished(n, Some(10), dismember_part_from_shape(zone)),
+                    n == 10
+                );
+            }
+            assert!(combo_finished(
+                n,
+                Some(10),
+                dismember_part_from_shape("Head")
+            ));
+        }
+    }
+    assert_eq!(combo_opener(false, ActOfMercy, "Wea_Axe"), None);
+    assert!(!combo_finished(10, None, Some("HEAD")));
+}
+
+/// Called only on a paired gesture or a confirmed, trigger-armed melee hit.
 #[allow(clippy::too_many_arguments)]
 fn start_execution_window(
     player: &Handle,
@@ -1246,7 +1287,7 @@ fn start_execution_window(
     has_flash_of_steel: bool,
     now: f64,
     native_damage: f64,
-    gesture: bool,
+    paired: bool,
 ) -> bool {
     let tid = super::super::frame_entity_id(target).unwrap_or(0);
     if tid == 0 || player.is_null() || target.is_null() {
@@ -1267,8 +1308,18 @@ fn start_execution_window(
 
     // DamageSystem also checks IsInvulnerable independently of the player's
     // immortality mode. The non-saved modifier is owned by this window alone.
-    let duration = if gesture { GESTURE_WINDOW_SECS } else { EXEC_WINDOW_SECS };
-    let player_guard = if gesture {
+    let first = combo_opener(paired, kind, super::super::melee_force::kind_of(weapon));
+    let options = super::super::blade_protocol::options();
+    let combo_limit = first.map(|_| options.combo_hits);
+    let combo = combo_limit.is_some();
+    let slashes = first.unwrap_or(1);
+    let part = shape_name.as_deref().and_then(dismember_part_from_shape);
+    let duration = if combo {
+        GESTURE_WINDOW_SECS
+    } else {
+        EXEC_WINDOW_SECS
+    };
+    let player_guard = if combo {
         let guard = super::super::frame_entity_id(player).and_then(|id| {
             super::add_temp_stat_modifier(id, "IsInvulnerable", "Additive", 1.0)
                 .map(|modifier| (id, modifier))
@@ -1279,8 +1330,8 @@ fn start_execution_window(
         }
         guard
     } else { None };
-    let visual = gesture.then(|| ExecutionVisual::start(player)).flatten();
-    if gesture {
+    let visual = combo.then(|| ExecutionVisual::start(player)).flatten();
+    if combo {
         gesture_protection(tid, true);
         // Use a dedicated one-shot so the cue does not pitch down with
         // Sandevistan or Kerenzikov. Honour the port's effects volume.
@@ -1316,7 +1367,14 @@ fn start_execution_window(
         FinisherKind::ActOfMercy => "w_melee_knife_hit_flesh_heavy",
         FinisherKind::SavageSling => "w_melee_blunt_hit_flesh_heavy",
     };
-    if !gesture { play_sound_on(target, snd); }
+    if !combo {
+        play_sound_on(target, snd);
+    }
+    let mut dismembered_parts = Vec::with_capacity(4);
+    if combo && part == Some("HEAD") {
+        request_dismember_part(target, "HEAD", "CLEAN", hit_pos);
+        dismembered_parts.push("HEAD");
+    }
     cvr_rig::vrik::haptics::play_envelope(hand_mask, 10, [(0.82, 30.0), (0.35, 36.0), (0.0, 0.0)]);
 
     with_fin(|s| {
@@ -1324,8 +1382,11 @@ fn start_execution_window(
             unset_time_dilation("VRPerk_Pounce");
             s.pounce_slowmo_on = false;
         }
-        let options = super::super::blade_protocol::options();
-        let rate = if gesture { execution_rate(options.combo_speed) } else { EXEC_SLOWMO_SCALE };
+        let rate = if combo {
+            execution_rate(options.combo_speed)
+        } else {
+            EXEC_SLOWMO_SCALE
+        };
         set_time_dilation("VRPerk_FinisherSlow", rate);
         s.exec_slowmo_on = true;
         s.executions += 1;
@@ -1339,17 +1400,21 @@ fn start_execution_window(
             target: WeakHandle::from_handle(target),
             weapon: WeakHandle::from_handle(weapon),
             kind,
-            ends_at: now + duration,
+            ends_at: if combo_finished(slashes, combo_limit, part) {
+                now
+            } else {
+                now + duration
+            },
             hand_mask,
-            slashes: u32::from(!gesture),
-            combo_limit: gesture.then_some(options.combo_hits),
+            slashes,
+            combo_limit,
             player_guard,
             rate,
             next_rate_check: now + RATE_CHECK_SECONDS,
             held_mask: 0,
             visual,
             anchor_pos,
-            dismembered_parts: Vec::with_capacity(4),
+            dismembered_parts,
             last_hit_pos: hit_pos,
             last_hit_dir: hit_dir,
             last_shape: shape_name.clone(),
@@ -1357,7 +1422,11 @@ fn start_execution_window(
         sync_async_flags(s, now);
     });
 
-    let target_speed = if gesture { super::super::blade_protocol::options().combo_speed } else { EXEC_SLOWMO_SCALE };
+    let target_speed = if combo {
+        options.combo_speed
+    } else {
+        EXEC_SLOWMO_SCALE
+    };
     cvr_host::log!(
         "[vr_perks] native VR finisher window started: kind={kind:?} target={tid:#x} shape={:?} dirCode={dir_code} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1} slowmo={target_speed:.2} dur={duration:.1}s [{diag}]\n",
         shape_name.as_deref().unwrap_or("none"),
@@ -1383,22 +1452,23 @@ fn apply_execution_followup_slash(
     if tid == 0 || target.is_null() {
         return false;
     }
+    let part = shape_name.as_deref().and_then(dismember_part_from_shape);
     let meta = with_fin(|s| {
         let ex = s.active_exec.as_mut()?;
         if ex.tid != tid || now >= ex.ends_at || ex.combo_limit.is_some_and(|n| ex.slashes >= n) {
             return None;
         }
         ex.slashes += 1;
-        if ex.combo_limit.is_some_and(|n| ex.slashes >= n) {
+        if combo_finished(ex.slashes, ex.combo_limit, part) {
             ex.ends_at = now;
         }
         ex.last_hit_pos = hit_pos;
         ex.last_hit_dir = hit_dir;
         ex.last_shape = shape_name.clone();
         let hand = contact.map_or(ex.hand_mask, |(side,_)| 1 << side);
-        Some((ex.kind, hand, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone(), ex.combo_limit.is_some()))
+        Some((ex.kind, hand, ex.slashes, ex.anchor_pos, ex.dismembered_parts.clone(), ex.combo_limit.is_some(), ex.weapon.lock()))
     });
-    let Some((kind, hand_mask, slashes, anchor_pos, already_dism, gesture)) = meta else {
+    let Some((kind, hand_mask, slashes, anchor_pos, already_dism, gesture, weapon)) = meta else {
         return false;
     };
 
@@ -1421,8 +1491,8 @@ fn apply_execution_followup_slash(
             with_fin(|s| if let Some(ex)=s.active_exec.as_mut().filter(|e|e.tid==tid) { ex.held_mask |= 1 << side; });
         }
     }
-    if gesture && contact.is_some() {
-        play_sound_on(target,"w_melee_knife_hit_flesh_heavy");
+    if let (true, Some((_, thrust))) = (gesture, contact) {
+        super::super::melee_sound::impact(&weapon, target, None, Some(thrust));
         super::super::blade_protocol::sync_pierce_blood(usize::from(hand_mask==2),0.52);
     }
     let dir_code = play_directional_hit_reaction(target, kind, shape_name.as_deref(), hit_pos, hit_dir, slashes);
@@ -1432,7 +1502,7 @@ fn apply_execution_followup_slash(
         _ => "CLEAN",
     };
     let mut dism_now: Option<&'static str> = None;
-    if let Some(part) = shape_name.as_deref().and_then(dismember_part_from_shape) {
+    if let Some(part) = part {
         // Never dismember legs mid-window (would drop the standing enemy off their feet before expiry).
         let is_upper_limb_or_head = matches!(part, "HEAD" | "LEFT_ARM" | "RIGHT_ARM");
         if is_upper_limb_or_head && !already_dism.contains(&part) {
@@ -1441,8 +1511,8 @@ fn apply_execution_followup_slash(
             with_fin(|s| {
                 if let Some(ex) = s.active_exec.as_mut().filter(|e| e.tid == tid) {
                     ex.dismembered_parts.push(part);
-                    if part == "HEAD" {
-                        ex.ends_at = if gesture { now } else { ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS) };
+                    if !gesture && part == "HEAD" {
+                        ex.ends_at = ex.ends_at.min(now + EXEC_DECAP_TAIL_SECS);
                     }
                 }
             });
@@ -3158,6 +3228,9 @@ fn execution_range_and_stacked_time() {
     assert!(gesture_in_range([0.; 3], [3., 0., 0.]));
     assert!(!gesture_in_range([0.; 3], [3.01, 0., 0.]));
     assert!(!gesture_in_range([0.; 3], [3., 0., 1.]));
+    for (other, expected) in [(1., 0.5), (0.7, 0.5), (0.4, 0.4), (0.1, 0.1)] {
+        assert!((execution_multiplier(0.5, other) * other - expected).abs() < 1e-6);
+    }
     for (other, expected) in [(1., 0.15), (0.4, 0.15), (0.15, 0.15), (0.1, 0.1)] {
         assert!((execution_multiplier(0.15, other) * other - expected).abs() < 1e-6);
     }

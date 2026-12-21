@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r171](RELEASE-171.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r172](RELEASE-172.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -263,3 +263,7 @@ See the [release notes, downloads and known limitations](RELEASE-166.md).
 - Shoulder stow feedback no longer repeats after a momentary tracking loss. Releasing the grip without a tracked hand cannot stow an item.
 - Interrupted gesture finishers release their reservation on living targets. The same five-second and ten-hit limits apply.
 - See [session, rendering and test changes](RELEASE-171.md).
+
+## Changes in r172
+
+- [Executions](RELEASE-172.md#executions) default to half speed. The physical knife finisher shares the protected combo with the paired katana and Mantis Blade gesture. Confirmed strikes use the melee impact sounds for the equipped blade.

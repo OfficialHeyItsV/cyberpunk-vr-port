@@ -191,10 +191,28 @@ fn play_set(set: &str, volume: f32, claim: u8) -> Option<bool> {
 /// melee.rs confirm_hit: the struck person's hit by `weapon`, its force (None: unknown, the force that staggers).
 /// MEL-40 (r113): false only when a sound was due and no voice played it.
 pub(super) fn hit(weapon: &Handle, npc: &Handle, force: Option<f64>) -> bool {
+    impact(weapon, npc, force, None)
+}
+
+// Protected combo contacts bypass DamageSystem's normal confirm_hit. Reuse
+// its preloaded takes, volume and priority without replaying normal hits.
+pub(super) fn impact(
+    weapon: &Handle,
+    npc: &Handle,
+    force: Option<f64>,
+    combo_thrust: Option<bool>,
+) -> bool {
     if !mf::hit_sounds_on() || npc.is_null() {
         return true;
     }
-    let blade = mf::blade_kind(super::melee_force::kind_of(weapon));
+    let item_type = super::melee_force::kind_of(weapon);
+    // A deployed cyberarm can lack a conventional weapon entity.
+    let item_type = if combo_thrust.is_some() && item_type.is_empty() {
+        "Cyb_MantisBlades"
+    } else {
+        item_type
+    };
+    let blade = mf::blade_kind(item_type);
     let t = rt::num(npc, "GetNPCType", &[]);
     let metal = t.is_some_and(|t| METAL.iter().any(|m| t == r::ev("gamedataNPCType", m)));
     let stagger = f64::from(mf::stagger_force());
@@ -219,9 +237,18 @@ pub(super) fn hit(weapon: &Handle, npc: &Handle, force: Option<f64>) -> bool {
         mf::publish_hit_sound(want, false);
         let force_v = force.unwrap_or(stagger);
         let heavy = force_v >= 1.6 * stagger;
-        let event = mf::game_hit_event(super::melee_force::kind_of(weapon), metal, heavy, false);
+        let event = mf::game_hit_event(item_type, metal, heavy, combo_thrust.unwrap_or(false));
         let mut sounded = true;
-        if let Some(played) = play_game(event, volume, true) {
+        let played = play_game(event, volume, true);
+        if combo_thrust.is_some() {
+            if super::melee::melee_trace_on() {
+                cvr_host::log!("[gesture] impact={event} volume={volume:.2} voice={played:?}\n");
+            }
+            if volume > 0.0 && played != Some(true) {
+                super::vr_perks::play_sound_on(npc, event);
+            }
+        }
+        if let Some(played) = played {
             sounded = played || volume <= 0.0;
             // LOG-02 (r101): a hit's sound only with the launcher's DEBUG; one not played always. MEL-39 (r113): the
             // first 20 lines told counted, not the first 20 hits (a fight's later failures were never told)

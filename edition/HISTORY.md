@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r171. See [the r171 release notes](RELEASE-171.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r172. See [the r172 release notes](RELEASE-172.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r172](RELEASE-172.md) | Execute with a held knife, hear blade impacts during protected combos and use half-speed timing by default. Reduce brightness changes in screen-space reflections during head turns. |
 | [r171](RELEASE-171.md) | Keep shoulder feedback stable over brief tracking loss. Release interrupted finisher targets, guard session cleanup and verify frame resource ownership. |
 | [r170](RELEASE-170.md) | Extend gesture executions to five seconds and ten hits. Disable Hybrid. Steer wall jumps with head direction, follow wall bends and land long lunges farther from the target. |
 | [r169](RELEASE-169.md) | Extend gesture reach to 3 meters. Add player protection, a new sound and up to eight hits at 15% world speed. One head hit ends the combo. |

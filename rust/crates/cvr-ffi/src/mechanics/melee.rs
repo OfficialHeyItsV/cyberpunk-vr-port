@@ -1401,6 +1401,7 @@ fn confirm_enhanced(pl: &Handle, hit: &Handle, damage: f64) {
         if !w.is_null()
             && !target.is_null()
             && r::is_a(&target, "NPCPuppet")
+            && !(view.finisher_eligible && super::blade::kind(&w) == 1)
             && super::blade_protocol::hybrid::lookup_hybrid_target(view.attack.instance as usize).is_none()
         {
             let hp = rt::field(hit, "hitPosition")
@@ -1448,6 +1449,7 @@ pub(super) struct TicketView {
     pub target: u64,
     pub speed: f64,
     pub confirmed: bool,
+    pub finisher_eligible: bool,
 }
 /// The enhanced ticket the hit claimed (its instigator's).
 pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
@@ -1469,6 +1471,7 @@ pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
             target: t.target,
             speed: t.speed,
             confirmed: t.confirmed,
+            finisher_eligible: t.finisher_eligible,
         })
     }) {
         return Some(view);
@@ -1495,6 +1498,7 @@ pub(super) fn ticket_view(hit: &Handle) -> Option<TicketView> {
                 target: t.target,
                 speed: t.speed,
                 confirmed: t.confirmed,
+                finisher_eligible: t.finisher_eligible,
             })
             .collect()
     });

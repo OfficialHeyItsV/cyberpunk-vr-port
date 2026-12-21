@@ -460,9 +460,19 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
     let Some(impact_rc) = attack_impact(&blade) else { return false };
     let Some(shapes) = hit_shapes(hit) else { return false };
     let list = shapes_of(&shapes);
+    let knife_opener = ticket.finisher_eligible && kind(&w) == 1;
     {
         let i = impact_rc.borrow();
-        if !i.claimed || i.cancelled || i.published || i.target != ticket.target || list.len() != 1 || rejected(&data) || !(i.available_health > 0.0) {
+        if !i.claimed
+            || i.cancelled
+            || i.published
+            || i.target != ticket.target
+            || list.len() != 1
+            || rejected(&data)
+        {
+            return false;
+        }
+        if !knife_opener && !(i.available_health > 0.0) {
             return false;
         }
     }
@@ -474,6 +484,13 @@ pub(in crate::mechanics) fn publish_hit(pl: &Handle, hit: &Handle, health_loss: 
         return false;
     }
     impact_rc.borrow_mut().published = true;
+    // A trigger-armed knife hit can start below the 20% protection floor.
+    // Its pre-damage budget is then negative even though SendDamageEvents
+    // confirmed health loss. Hand the validated contact to the finisher
+    // without creating a normal penetration receipt or launching the NPC.
+    if knife_opener {
+        return true;
+    }
     // One accepted health change, even for an asynchronous copy or a high-speed
     // hit for which the engine bypassed GetReactionType. Never push a held cut.
     if parent == 0 {

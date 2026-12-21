@@ -1035,15 +1035,25 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     let mut turning = false;
     let mut restab = false;
     let mut exiting = 0;
-    if sword && !last.is_null() {
+    // During a knife combo a deliberate pullback and second drive can
+    // cross the same body shape. Keep ordinary knife contact latched.
+    let combo_knife = !sword
+        && super::vr_perks::gesture_live()
+        && !last.is_null()
+        && kind(w) == 1
+        && super::vr_perks::gesture_target(eid(&last));
+    if (sword || combo_knife) && !last.is_null() {
         if let Some(e) = &prev_entry {
             let reversed = if katana {
                 e.borrow_mut().turn.returned_sample(motion.turn, now, motion.seconds)
             } else {
                 e.borrow_mut().turn.returned(tracked, now)
             };
-            let prior_axis = if katana && super::vr_perks::gesture_live() && e.borrow().claimed
-                && super::vr_perks::gesture_target(eid(&last))
+            let prior_axis = if e.borrow().claimed
+                && (combo_knife
+                    || (katana
+                        && super::vr_perks::gesture_live()
+                        && super::vr_perks::gesture_target(eid(&last))))
             {
                 previous.as_ref().and_then(|p| {
                     let prior = p.borrow();
@@ -1056,7 +1066,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                     && dot(&axis, &norm(&sub(b_, a))) > 0.60;
                 if restab { why("combo thrust rearmed inside previous shape"); }
             }
-            turning = restab || (reversed && !passive && super::melee_force::fast_enough(speed)
+            turning = restab || (sword && reversed && !passive && super::melee_force::fast_enough(speed)
                 && previous.as_ref().is_some_and(|p| !p.borrow().thrust));
             let comp = hit_representation(&last);
             let present = bn::blade_contact(comp.instance.cast(), &[p3(&cur_start), p3(b_), p3(&cur_start), p3(b_)], None, skin);
@@ -1087,7 +1097,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
             }
         }
     }
-    if !sword && !last.is_null() {
+    if !sword && !last.is_null() && !restab {
         // a reversal is not a new impact while the blade stays at the same moving contact
         let comp = hit_representation(&last);
         let present = bn::blade_contact(comp.instance.cast(), &[p3(a), p3(b_), p3(a), p3(b_)], None, skin);

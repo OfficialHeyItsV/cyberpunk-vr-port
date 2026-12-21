@@ -136,7 +136,7 @@ fn read_options(cfg: &Config, data: &serde_json::Value) -> BladeOptions {
         if let Some(n) = data[key].as_i64() { setting.store(n.clamp(0,100) as i32, Ordering::Relaxed); }
     }
     BladeOptions {
-        combo_speed: data["combo_speed"].as_f64().unwrap_or(0.15).clamp(0.15,1.),
+        combo_speed: data["combo_speed"].as_f64().unwrap_or(0.50).clamp(0.15,1.),
         combo_hits: data["combo_hits"].as_u64().unwrap_or(10).clamp(1,10) as u32,
         resistance: enabled("resistance"),
     }
@@ -146,7 +146,14 @@ fn read_options(cfg: &Config, data: &serde_json::Value) -> BladeOptions {
 fn old_hybrid_preferences_cannot_override_the_retired_control() {
     let cfg = Config::defaults();
     let defaults = read_options(&cfg, &serde_json::Value::Null);
-    assert_eq!((defaults.combo_hits, defaults.combo_speed, defaults.resistance), (10, 0.15, true));
+    assert_eq!(
+        (
+            defaults.combo_hits,
+            defaults.combo_speed,
+            defaults.resistance
+        ),
+        (10, 0.50, true)
+    );
     let old = serde_json::json!({
         "hybrid": true, "dynamic": false, "travel": 125, "response": -5,
         "combo_hits": 8, "combo_speed": 0.35, "resistance": false
