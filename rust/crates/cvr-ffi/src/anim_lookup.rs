@@ -897,3 +897,6 @@ pub(crate) fn animated_objects_for_entity(entity: usize) -> Vec<usize> {
     });
     found
 }
+
+#[cfg(all(test, windows))]
+mod tests;

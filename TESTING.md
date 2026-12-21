@@ -1,6 +1,6 @@
 # 2.50 maintenance checks
 
-The source baseline is `e76db1b8`. Keep test data, private binaries, logs and backups outside this tree. Local evidence for this pass is in the `stabilize170` folder under QA audits. Earlier health170 and maint170 results are comparisons only.
+Keep test data, private binaries, logs and backups outside this tree. The r173 comparison uses r172 (`b6897f1a`) and the local `maint173` audit folder. The earlier `stabilize170` results used `e76db1b8`.
 
 ## Host tests
 
@@ -19,6 +19,13 @@ cargo fmt --all -- --check
 - For the ignored XML comparison use a **private** fixture. Set `CVR_INPUT_GAME` to that copy, `CVR_INPUT_REFERENCE` to the folder containing the known merged XML pair, and `CVR_INPUT_BINDING_COUNT` to the independent reference count. The current local fixture has 18. Run `cargo test --locked -p cvr-settings --lib -- --ignored the_game_files_merge_byte_for_byte`. This test writes two comparison files.
 - From the repository root, run `py -3.12 -B edition/test_package.py` and the edition harnesses in `edition/tests`. The exercise harness compiles the production handlers with a game double. Verify the exact number of unique records, both hands and negative controls. Keep malformed inputs and stale callbacks in the test set.
 - Stand-alone CMake projects under `tools` span multiple generations of the port. Confirm that the target owns the relevant implementation. Keep registration, compilation, execution and pass counts separate. Preserve executable image checks. Never force an incompatible probe through its preflight.
+
+## Fixture versions
+
+- The Windows animation lookup test runs in the plugin suite. It allocates its own pages and checks valid, inaccessible, guarded and wrong-type candidates using the Rust lookup. Only the type provider is a double. Low scene addresses are supported. Heap candidates must meet the platform floor. Exercise Wine separately.
+- Run `py -3.12 -B tools/hand_tests/support_points_test.py` from the root. The 0.2.8.5 base has 68 primary holds, 31 fore-end positions, 21 magazines and six katana offsets. Firearm finger rotations vary by position. An older 0.2.4 set generated 64 fore-end and 18 trigger positions.
+- For `tools/vrik_tests/test_player_weapon_balance.py`, pass `--cli` with the redscript 0.5.32 CLI and `--bundle` with the original 2.50 script bundle. The fixture copies the shared left-hand declarations. The test must complete the compile and inspect the decompiled methods.
+- `tools/hand_tests/world_stop_test.lua` exercises the 0.2.4 Lua solver. The 0.2.5 migration removed that block. Preserve the failure against later scripts until the actual physics owner has equivalent coverage. Never count a run on historical Lua as a current collision test.
 
 ## Release and archive validation
 

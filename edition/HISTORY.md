@@ -1,9 +1,10 @@
 # Revision history
 
-These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r172. See [the r172 release notes](RELEASE-172.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
+These are development milestones. Later changes supersede earlier controls. Use the [current controls](README.md) for r173. See [the r173 release notes](RELEASE-173.md). The repository history starts at the upstream base, with the accumulated project changes grouped into source, asset and runtime commits.
 
 | Revision | Change |
 | --- | --- |
+| [r173](RELEASE-173.md) | Preserve body alignment after hitches and blocked motion, follow fast katana reversals and guard world and renderer handoffs. |
 | [r172](RELEASE-172.md) | Execute with a held knife, hear blade impacts during protected combos and use half-speed timing by default. Reduce brightness changes in screen-space reflections during head turns. |
 | [r171](RELEASE-171.md) | Keep shoulder feedback stable over brief tracking loss. Release interrupted finisher targets, guard session cleanup and verify frame resource ownership. |
 | [r170](RELEASE-170.md) | Extend gesture executions to five seconds and ten hits. Disable Hybrid. Steer wall jumps with head direction, follow wall bends and land long lunges farther from the target. |

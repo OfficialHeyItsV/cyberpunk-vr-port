@@ -77,7 +77,16 @@ struct Contact {
 }
 // Damage hooks run under the blade lock. Transfer confirmed contacts to
 // the main tick without re-entering the game or taking the finisher lock.
+const MAX_CONTACTS: usize = 16;
 static CONTACTS: Mutex<Vec<Contact>> = Mutex::new(Vec::new());
+
+// Keep the producer's allocation and release its lock before applying
+// damage. Re-entrant hits must wait until the next simulation tick.
+fn take_contacts(q: &mut Vec<Contact>) -> [Option<Contact>; MAX_CONTACTS] {
+    debug_assert!(q.len() <= MAX_CONTACTS);
+    let mut pending = q.drain(..);
+    std::array::from_fn(|_| pending.next())
+}
 
 pub(in crate::mechanics) fn gesture_live() -> bool { GESTURE_TARGET.load(Ordering::Acquire) != 0 }
 pub(in crate::mechanics) fn gesture_target(tid: u64) -> bool {
@@ -85,7 +94,7 @@ pub(in crate::mechanics) fn gesture_target(tid: u64) -> bool {
 }
 pub(in crate::mechanics) fn gesture_contact(tid: u64, pos: V3, dir: V3, shape: Option<String>, side: usize, thrust: bool) {
     let mut q = CONTACTS.lock().unwrap_or_else(|p| p.into_inner());
-    if gesture_target(tid) && q.len() < 16 && side < 2 {
+    if gesture_target(tid) && q.len() < MAX_CONTACTS && side < 2 {
         q.push(Contact {tid, pos, dir, shape, side, thrust});
     }
 }
@@ -880,20 +889,22 @@ fn compute_dismemberment(
     Some(("BODY", wound))
 }
 
-fn queue_ragdoll_with_deferred_impulse(s: &mut FinisherState, target: &Handle, hit_pos: V3, impulse: V3, radius: f32) {
+// An engine event can call back into the perk system. Queue it without FIN
+// held, then commit only the follow-up impulse to the main-thread state.
+fn force_ragdoll(target: &Handle, hit_pos: V3, impulse: V3, radius: f32) -> DeferredImpulse {
     if let Some(ev) = rt::global_call("CreateForceRagdollEvent", &[A::Name(cname("vr_finisher"))]) {
         let h = Val::of(&ev).handle();
         if !h.is_null() {
             rt::call(target, "QueueEvent", &[A::H(&h)]);
         }
     }
-    s.deferred_impulses.push(DeferredImpulse {
+    DeferredImpulse {
         target: WeakHandle::from_handle(target),
         at: [hit_pos[0] as f32, hit_pos[1] as f32, hit_pos[2] as f32, 1.0],
         impulse: [impulse[0] as f32, impulse[1] as f32, impulse[2] as f32, 0.0],
         radius,
         frames_left: 2,
-    });
+    }
 }
 
 fn body_part_for_reaction(shape_name: Option<&str>, hit_pos: V3, npc_pos: V3, head_z: Option<f64>, chest_z: Option<f64>) -> i32 {
@@ -1200,15 +1211,13 @@ fn execute_atomic_finisher(
     play_sound_on(target, snd);
     cvr_rig::vrik::haptics::play_envelope(hand_mask, 10, [(0.85, 34.0), (0.28, 24.0), (0.90, 50.0)]);
 
-    with_fin(|s| {
-        if let Some(imp) = ragdoll_impulse {
-            queue_ragdoll_with_deferred_impulse(s, target, hit_pos, imp, 1.15);
+    let pending_impulse = ragdoll_impulse.map(|imp| force_ragdoll(target, hit_pos, imp, 1.15));
+    let clear_pounce = with_fin(|s| {
+        if let Some(imp) = pending_impulse {
+            s.deferred_impulses.push(imp);
         }
         s.executions += 1;
-        if s.pounce_slowmo_on {
-            unset_time_dilation("VRPerk_Pounce");
-            s.pounce_slowmo_on = false;
-        }
+        let clear = std::mem::take(&mut s.pounce_slowmo_on);
         if has_flash_of_steel && kind == FinisherKind::Bladerunner {
             s.flash_of_steel_until = now + FLASH_OF_STEEL_DUR;
         }
@@ -1216,7 +1225,11 @@ fn execute_atomic_finisher(
             s.target = None;
         }
         sync_async_flags(s, now);
+        clear
     });
+    if clear_pounce {
+        unset_time_dilation("VRPerk_Pounce");
+    }
 
     cvr_host::log!(
         "[vr_perks] {}VR finisher completed: kind={kind:?} target={tid:#x} shape={:?} dism={:?} hit_pos=({:.2},{:.2},{:.2}) dmg={native_damage:.1}\n",
@@ -1377,17 +1390,11 @@ fn start_execution_window(
     }
     cvr_rig::vrik::haptics::play_envelope(hand_mask, 10, [(0.82, 30.0), (0.35, 36.0), (0.0, 0.0)]);
 
-    with_fin(|s| {
-        if s.pounce_slowmo_on {
-            unset_time_dilation("VRPerk_Pounce");
-            s.pounce_slowmo_on = false;
-        }
-        let rate = if combo {
-            execution_rate(options.combo_speed)
-        } else {
-            EXEC_SLOWMO_SCALE
-        };
-        set_time_dilation("VRPerk_FinisherSlow", rate);
+    // Publish a complete execution before crossing the engine boundary. Time
+    // queries and writes may synchronously call back into the finisher code.
+    let rate = if combo { execution_rate(options.combo_speed) } else { EXEC_SLOWMO_SCALE };
+    let clear_pounce = with_fin(|s| {
+        let clear = std::mem::take(&mut s.pounce_slowmo_on);
         s.exec_slowmo_on = true;
         s.executions += 1;
         if has_flash_of_steel && kind == FinisherKind::Bladerunner {
@@ -1420,7 +1427,14 @@ fn start_execution_window(
             last_shape: shape_name.clone(),
         });
         sync_async_flags(s, now);
+        clear
     });
+    if clear_pounce {
+        unset_time_dilation("VRPerk_Pounce");
+    }
+    if with_fin(|s| execution_key(s) == Some((tid, now))) {
+        set_time_dilation("VRPerk_FinisherSlow", rate);
+    }
 
     let target_speed = if combo {
         options.combo_speed
@@ -3322,6 +3336,36 @@ fn refresh_execution_rate(now: f64) {
     }
 }
 
+fn execution_key(s: &FinisherState) -> Option<(u64, f64)> {
+    s.active_exec.as_ref().map(|ex| (ex.tid, ex.opened_at))
+}
+
+// The query runs without FIN. A callback may end the window and start a
+// different one, even on the same entity. Expire only the one inspected.
+fn expired_execution(active_play: bool, now: f64) -> Option<(u64, f64)> {
+    let (key, target) = with_fin(|s| {
+        let ex = s.active_exec.as_ref()?;
+        let needs_check = active_play && now < ex.ends_at;
+        Some(((ex.tid, ex.opened_at), needs_check.then(|| ex.target.clone())))
+    })?;
+    if let Some(target) = target {
+        let npc = target.lock();
+        if !npc.is_null() && super::super::belt::m::<bool>(&npc, "IsDead", &[]) == Ok(false) {
+            return None;
+        }
+    }
+    Some(key)
+}
+
+fn advance_impulses(queue: &mut Vec<DeferredImpulse>) -> Vec<DeferredImpulse> {
+    // Simulation ticks, not display submissions. Keep insertion order and the
+    // original two-tick barrier between force-ragdoll and applying the impulse.
+    queue.extract_if(.., |imp| {
+        imp.frames_left = imp.frames_left.saturating_sub(1);
+        imp.frames_left == 0
+    }).collect()
+}
+
 // ------------------------------------------------------------------ Main Per-Frame Tick
 pub(super) fn tick(ctx: &VrPerkContext) {
     let active_play = ctx.is_gameplay_active() && !ctx.in_vehicle && !ctx.in_scanner;
@@ -3339,8 +3383,8 @@ pub(super) fn tick(ctx: &VrPerkContext) {
 
     if active_play && GESTURE_TARGET.load(Ordering::Acquire) != 0 {
         refresh_execution_rate(ctx.now);
-        let contacts = std::mem::take(&mut *CONTACTS.lock().unwrap_or_else(|p|p.into_inner()));
-        for c in contacts {
+        let contacts = take_contacts(&mut CONTACTS.lock().unwrap_or_else(|p| p.into_inner()));
+        for c in contacts.into_iter().flatten() {
             let npc=with_fin(|s|s.active_exec.as_ref().filter(|e|e.tid==c.tid && e.combo_limit.is_some()
                 && ctx.now<e.ends_at).map(|e|e.target.lock()));
             if let Some(npc)=npc.filter(|p|!p.is_null() && !super::super::belt::m::<bool>(p,"IsDead",&[]).unwrap_or(true)) {
@@ -3349,7 +3393,8 @@ pub(super) fn tick(ctx: &VrPerkContext) {
         }
     }
     // 1. Process fallback pending native finishers, execution window expiry, deferred impulses & slow-mo timers.
-    let (pending_native, expired_exec, ready_impulses) = if PENDING_ASYNC.load(Ordering::Relaxed) {
+    let (pending_native, expired_exec, ready_impulses, clear_slow, clear_pounce) = if PENDING_ASYNC.load(Ordering::Relaxed) {
+        let expired_key = expired_execution(active_play, ctx.now);
         with_fin(|s| {
             s.clock = ctx.now;
             let pending: Vec<PendingNativeFinisher> = if !s.pending_native.is_empty() {
@@ -3357,44 +3402,21 @@ pub(super) fn tick(ctx: &VrPerkContext) {
             } else {
                 Vec::new()
             };
-            let expired = if let Some(ex) = s.active_exec.as_ref() {
-                let npc = ex.target.lock();
-                let dead_or_gone = npc.is_null() || super::super::belt::m::<bool>(&npc, "IsDead", &[]).unwrap_or(true);
-                if !active_play || dead_or_gone || ctx.now >= ex.ends_at {
-                    s.active_exec.take()
-                } else {
-                    None
-                }
+            let expired = if expired_key.is_some() && expired_key == execution_key(s) {
+                s.active_exec.take()
             } else {
                 None
             };
-            if s.active_exec.is_none() && s.exec_slowmo_on && expired.is_none() {
-                unset_time_dilation("VRPerk_FinisherSlow");
-                s.exec_slowmo_on = false;
-            }
-            if s.pounce_slowmo_on && (!active_play || ctx.now >= s.pounce_slowmo_until) {
-                unset_time_dilation("VRPerk_Pounce");
-                s.pounce_slowmo_on = false;
-            }
-            let mut ready = Vec::new();
-            if !s.deferred_impulses.is_empty() {
-                let mut keep = Vec::new();
-                for mut imp in s.deferred_impulses.drain(..) {
-                    if imp.frames_left <= 1 {
-                        ready.push(imp);
-                    } else {
-                        imp.frames_left -= 1;
-                        keep.push(imp);
-                    }
-                }
-                s.deferred_impulses = keep;
-            }
+            let clear_slow = s.active_exec.is_none() && expired.is_none() && std::mem::take(&mut s.exec_slowmo_on);
+            let clear_pounce = (!active_play || ctx.now >= s.pounce_slowmo_until) && std::mem::take(&mut s.pounce_slowmo_on);
+            let ready = advance_impulses(&mut s.deferred_impulses);
             sync_async_flags(s, ctx.now);
-            (pending, expired, ready)
+            (pending, expired, ready, clear_slow, clear_pounce)
         })
     } else {
-        (Vec::new(), None, Vec::new())
+        (Vec::new(), None, Vec::new(), false, false)
     };
+    clear_dilation(clear_slow, clear_pounce);
 
     for pending in pending_native {
         finish_pending_native(&ctx.player, pending, None, 0.0, ctx.now);
@@ -3473,7 +3495,6 @@ pub(super) fn tick(ctx: &VrPerkContext) {
             let done = u >= 1.0;
             if done {
                 s.pounce_dash = None;
-                set_time_dilation("VRPerk_Pounce", 0.35);
                 s.pounce_slowmo_on = true;
                 s.pounce_slowmo_until = ctx.now + POUNCE_SLOWMO_DUR;
             }
@@ -3484,6 +3505,9 @@ pub(super) fn tick(ctx: &VrPerkContext) {
         None
     };
     if let Some((pos, yaw, done)) = active_dash {
+        if done {
+            set_time_dilation("VRPerk_Pounce", 0.35);
+        }
         let tf = super::super::game_system("GetTeleportationFacility");
         if !tf.is_null() {
             let to = [pos[0] as f32, pos[1] as f32, pos[2] as f32, 1.0];
@@ -3732,23 +3756,27 @@ pub(super) fn flash_of_steel_active(_now: f64) -> bool {
     FLASH_OF_STEEL_ACTIVE.load(Ordering::Relaxed)
 }
 
+fn clear_dilation(execution: bool, pounce: bool) {
+    if execution {
+        unset_time_dilation("VRPerk_FinisherSlow");
+    }
+    if pounce {
+        unset_time_dilation("VRPerk_Pounce");
+    }
+}
+
 pub(super) fn on_menu_or_pause(ctx: &VrPerkContext) {
     VR_HANDLES_FINISHER.store(false, Ordering::Relaxed);
-    let stopped_exec = with_fin(|s| {
-        if s.exec_slowmo_on {
-            unset_time_dilation("VRPerk_FinisherSlow");
-            s.exec_slowmo_on = false;
-        }
-        if s.pounce_slowmo_on {
-            unset_time_dilation("VRPerk_Pounce");
-            s.pounce_slowmo_on = false;
-        }
+    let (stopped_exec, clear_slow, clear_pounce) = with_fin(|s| {
+        let slow = std::mem::take(&mut s.exec_slowmo_on);
+        let pounce = std::mem::take(&mut s.pounce_slowmo_on);
         s.pounce_dash = None;
         let ex = s.active_exec.take();
         hide_cue(&mut s.cue, ctx.now);
         sync_async_flags(s, ctx.now);
-        ex
+        (ex, slow, pounce)
     });
+    clear_dilation(clear_slow, clear_pounce);
     if let Some(ex) = stopped_exec {
         finish_execution_window(&ctx.player, ex, ctx.now);
     }
@@ -3762,8 +3790,10 @@ pub(super) fn detach() {
     HAS_ACTIVE_CUE.store(false, Ordering::Relaxed);
     HAS_PENDING_NATIVE.store(false, Ordering::Relaxed);
     GESTURE_TARGET.store(0,Ordering::Release);
-    let stopped = with_fin(|s|s.active_exec.take());
-    if let Some(mut ex)=stopped {
+    // Retire the whole state before cleaning up engine objects. Their
+    // callbacks must see the empty state and must be able to acquire FIN.
+    let mut old = with_fin(std::mem::take);
+    if let Some(mut ex) = old.active_exec.take() {
         stop_gesture(&mut ex);
         super::super::blade_protocol::cancel_finisher_execution(ex.tid);
         let target=ex.target.lock();
@@ -3775,17 +3805,9 @@ pub(super) fn detach() {
     ACTIVE_EXEC_TID.store(0, Ordering::Relaxed);
     clear_sling_atomics();
     cvr_rig::vrik::sling_carry::end();
-    with_fin(|s| {
-        if s.exec_slowmo_on {
-            unset_time_dilation("VRPerk_FinisherSlow");
-        }
-        if s.pounce_slowmo_on {
-            unset_time_dilation("VRPerk_Pounce");
-        }
-        despawn_chest_marker(&mut s.cue.chest);
-        clear_mappin_hint(&mut s.cue.hint);
-        *s = FinisherState::default();
-    });
+    clear_dilation(old.exec_slowmo_on, old.pounce_slowmo_on);
+    despawn_chest_marker(&mut old.cue.chest);
+    clear_mappin_hint(&mut old.cue.hint);
 }
 
 pub(super) fn dev_status() -> String {
@@ -3967,6 +3989,36 @@ pub(super) fn dev(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_batch_reuses_storage_and_preserves_order_without_reentry() {
+        let mut q = Vec::with_capacity(16);
+        let make = |tid| Contact { tid, pos: [0.; 3], dir: [0.; 3], shape: Some("Head".into()), side: 1, thrust: true };
+        for count in [0, 1, 16, 3] {
+            q.extend((0..count).map(make));
+            let contacts = take_contacts(&mut q);
+            assert!(q.is_empty());
+            assert_eq!(q.capacity(), 16);
+            // A callback while applying the batch belongs to the next tick.
+            q.push(make(99));
+            assert!(contacts.into_iter().flatten().map(|c| c.tid).eq(0..count));
+            assert_eq!(q.pop().unwrap().tid, 99);
+        }
+    }
+
+    #[test]
+    fn impulse_waits_two_simulation_ticks_and_preserves_contact_order() {
+        let make = |radius| DeferredImpulse {
+            target: WeakHandle::default(), at: [0.; 4], impulse: [0.; 4], radius, frames_left: 2,
+        };
+        let mut pending = vec![make(1.), make(2.)];
+        assert!(advance_impulses(&mut pending).is_empty());
+        pending.push(make(3.));
+        let ready = advance_impulses(&mut pending);
+        assert_eq!(ready.iter().map(|i| i.radius).collect::<Vec<_>>(), [1., 2.]);
+        assert_eq!(advance_impulses(&mut pending)[0].radius, 3.);
+        assert!(advance_impulses(&mut pending).is_empty());
+    }
 
     #[test]
     fn implant_rate_result_is_scoped_to_one_execution() {

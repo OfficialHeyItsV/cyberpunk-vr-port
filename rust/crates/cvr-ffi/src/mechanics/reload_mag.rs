@@ -3080,6 +3080,13 @@ fn take_ellipsoid(gap: V3, radii: V3) -> (f64, f64) {
     (normalized * radius, radius)
 }
 
+// A magazine already being worked in the well retains the hand. At a seated
+// rifle mag, yield grip before trigger. A pistol still needs trigger so a
+// normal grip can catch the pistol itself.
+fn claims_mag_hand(state: &str, in_reach: bool, hand_pull: bool, trigger: bool) -> bool {
+    state == "well" || (state == "in" && in_reach && (hand_pull || trigger))
+}
+
 fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     flush_despawn_delay(s);
     let free = c.free;
@@ -3148,20 +3155,13 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     }
     let detachable = super::reload_frame::has_detachable_mag(c.cfg)
         && !(c.cfg.g("hatch").b("manual") && s.frame.hatch.p <= 0.9);
+    let hand_pull = mc.b("handPull");
     let trig_held = squeeze(Some("trigger"), free);
     let snap_in_reach = snap_d >= 0.0 && snap_d <= snap_r;
-    // Publish magazine-well & belt-mag intent for `gun_flight` and `holster`:
-    // - On rifles/SMGs (`handPull`), hovering at the magwell yields grip immediately so the player can grip first
-    //   then squeeze trigger (identical to left hand on right-held rifles).
-    // - On pistols (`!handPull`, where the mag sits inside the grip), require trigger held so plain right grip
-    //   still catches the pistol back into the right hand while right grip + right trigger detaches the mag!
-    s.frame.mag.wants_hand = if s.frame.mag.state == "well" && detachable && !two_hand_owns_support {
-        Some(free)
-    } else if s.frame.mag.state == "in" && !two_hand_owns_support && detachable && snap_in_reach && (mc.b("handPull") || trig_held) {
-        Some(free)
-    } else {
-        None
-    };
+    s.frame.mag.wants_hand = (detachable
+        && !two_hand_owns_support
+        && claims_mag_hand(s.frame.mag.state, snap_in_reach, hand_pull, trig_held))
+        .then_some(free);
     let belt_hand_ok = belt_mag_hand_allowed(free, dominant_hand());
     let belt_d_now = belt_mag_dist(free);
     let holster_d_now = super::holster::nearest_reach_dist(free);
@@ -3183,7 +3183,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     s.frame.mag.belt_wants_seated = belt_wants && s.frame.mag.state == "in";
     s.frame.mag.belt_wants_dist = if belt_wants { belt_d_now.unwrap_or(f64::MAX) } else { f64::MAX };
     let mut b_caught = false;
-    if s.frame.mag.state == "in" && !mc.b("handPull") && !mc.g("eject").present() {
+    if s.frame.mag.state == "in" && !hand_pull && !mc.g("eject").present() {
         // a B edge hands a seated pistol magazine to an available grip (main's mag_release.lua, 4a50f93cb);
         // detachable box-mag weapons also allow grip + trigger detach in either free hand (Item #12a).
         let busy = s.frame.slide.grabbed || s.frame.slide.releasing || s.frame.rot_t >= 0.0 || c.cfg.g("hatch").present();
@@ -3194,7 +3194,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
         }
     }
     s.frame.mag.snap_dpre = Some(snap_d);
-    let needs_trig = mc.b("pullTrigger") || (detachable && !mc.b("handPull") && !mc.g("eject").present());
+    let needs_trig = mc.b("pullTrigger") || (detachable && !hand_pull && !mc.g("eject").present());
     if s.frame.mag.state == "in" && needs_trig {
         // Only suppress Left Trigger (ADS) when `free` IS the left-trigger hand (`aim_hand()`), never when
         // right hand hovers over a left-held weapon's magwell!
@@ -3307,7 +3307,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
     match s.frame.mag.state {
         "in" | "gone" => {
             // where the free wrist must go to take a seated magazine (development: tests lead the hand there)
-            s.frame.mag.need = if s.frame.mag.state == "in" && (mc.b("handPull") || well_physics(c, mc)) {
+            s.frame.mag.need = if s.frame.mag.state == "in" && (hand_pull || well_physics(c, mc)) {
                 tw.zip(hm).zip(well_axis(c, mc)).map(|(((t, _), h), aw)| (add(sub(t, h), ro), aw))
             } else {
                 None
@@ -3351,7 +3351,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                 tipped = s.frame.hatch.p > 0.9 && c.a[2] >= t;
             }
             // a B-assisted take that also won the slide / hand arbitration goes through the carrier and its rounds below
-            if btn_edge && !mc.b("handPull") && !mc.g("eject").present() && grip_take && catch_w > 0.0 {
+            if btn_edge && !hand_pull && !mc.g("eject").present() && grip_take && catch_w > 0.0 {
                 if s.frame.mag.state == "in" {
                     super::reload_frame::trigger_press(s, c.holder, PressKind::MagRelease);
                 }
@@ -3384,7 +3384,7 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
                         }
                     } else {
                         drop_release(s, c, mc, sx3, sq3, k, [0.0; 3], None);
-                        if btn_edge && !mc.b("handPull") && !c.cfg.g("hatch").present() {
+                        if btn_edge && !hand_pull && !c.cfg.g("hatch").present() {
                             let drop = s.frame.mag.drop_id;
                             s.flick.begin(&c.weapon, c.holder, drop);
                         }
@@ -4258,6 +4258,18 @@ fn mag_frame(s: &mut State, c: &Ctx, mc: &J, w: V3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magazine_claims_respect_grip_priority_and_detach_state() {
+        assert!(claims_mag_hand("well", false, false, false));
+        for hand_pull in [false, true] {
+            for trigger in [false, true] {
+                assert!(!claims_mag_hand("gone", true, hand_pull, trigger));
+                assert!(!claims_mag_hand("in", false, hand_pull, trigger));
+                assert_eq!(claims_mag_hand("in", true, hand_pull, trigger), hand_pull || trigger);
+            }
+        }
+    }
 
     #[test]
     fn magazine_take_distance_respects_each_local_axis() {

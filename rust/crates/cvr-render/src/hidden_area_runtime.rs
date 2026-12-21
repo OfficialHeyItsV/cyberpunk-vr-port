@@ -1066,7 +1066,7 @@ pub fn eye_frustum(own: Option<[f32; 4]>, window: Option<[f32; 4]>, guard: f32, 
     if !(h0 > 1.0 && h0 < 170.0 && v0 > 1.0 && v0 < 179.0) {
         return None;
     }
-    let (tx, ty) = ((h0 * 0.5 * 3.14159265 / 180.0).tan(), (v0 * 0.5 * 3.14159265 / 180.0).tan());
+    let (tx, ty) = ((h0 * 0.5 * std::f32::consts::PI / 180.0).tan(), (v0 * 0.5 * std::f32::consts::PI / 180.0).tan());
     Some((fov, Fov { left: -tx, right: tx, up: ty, down: -ty }))
 }
 /// Frustum's arithmetic into `fov` and `rendered` (null `own` / `window` / `other`: not had).

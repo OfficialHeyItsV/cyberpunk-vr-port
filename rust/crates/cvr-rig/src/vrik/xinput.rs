@@ -775,6 +775,35 @@ fn mirrored(s: VrController, bindings: i32) -> VrController {
     out
 }
 
+// Route every D-pad source after wheel capture and before menu masking.
+// A physical direction edge wins over a stick flick in the same sample.
+fn route_scanner_buttons(m: &mut Merge, st: &mut XState, take: bool, step: i32) {
+    use cvr_camera::scanner_gaze as scan;
+    let d = scan::dpad_take(take, scan::quickhack_panel(tick()), st.pad.buttons, &mut m.scan_dpad_was);
+    if step != 0 && !d.left && !d.right {
+        scan::queue_switch(step);
+    }
+    if d.left {
+        scan::queue_switch(-1);
+    }
+    if d.right {
+        scan::queue_switch(1);
+    }
+    let taken = d.taken;
+    st.pad.buttons &= !taken;
+    if taken != m.scan_take_was {
+        m.scan_take_was = taken;
+        // LOG-02 (r101): only with the launcher's DEBUG
+        if taken != 0 && m.scan_take_said < 6 && cvr_host::log::verbose() {
+            m.scan_take_said += 1;
+            log(&format!(
+                "[scanner-gaze] while scanning the D-pad is the scanner's: left / right pick targets, up / down {}\n",
+                if taken & scan::DPAD_UP != 0 { "taken (no quickhack list up)" } else { "page the quickhack list" }
+            ));
+        }
+    }
+}
+
 /// The XInputGetState the game's imports now point at: the real one first, then the VR merge into pad 0.
 #[no_mangle]
 pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_result: u32) -> u32 {
@@ -2053,39 +2082,7 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         st.pad.buttons = (st.pad.buttons & !0x8000) | if wheel.game_y { 0x8000 } else { 0 };
         cvr_cpp_vrmenu_publish_wheel_hold(wheel.pending, wheel.held);
     }
-    // SCN-01d: WHILE SCANNING, D-PAD LEFT AND RIGHT PICK THE NEXT TARGET ON THAT SIDE (formerly the frame loop's
-    // TARGET SWITCHING, OpenXRFrameLoop.cpp 2088-2100, branch scanner-target-switch): each press is queued for the
-    // scanner's feed (cvr-ffi mechanics/scanner_gaze.rs) and taken from the game, whose UI_QuickHackPanel has them as
-    // QH_MoveLeft / QH_MoveRight. Every source of the D-pad counts: the Frame's own, the chords, a pad. Only on foot in
-    // play, including seats and security lenses. Exclude unrelated takeovers, braindances, popups, the VR menu and
-    // the lobby.
-    {
-        let take = scan_take;
-        use cvr_camera::scanner_gaze as scan;
-        let d = scan::dpad_take(take, scan::quickhack_panel(tick()), st.pad.buttons, &mut m.scan_dpad_was);
-        if step != 0 && !d.left && !d.right {
-            scan::queue_switch(step);
-        }
-        if d.left {
-            scan::queue_switch(-1);
-        }
-        if d.right {
-            scan::queue_switch(1);
-        }
-        let taken = d.taken;
-        st.pad.buttons &= !taken;
-        if taken != m.scan_take_was {
-            m.scan_take_was = taken;
-            // LOG-02 (r101): only with the launcher's DEBUG
-            if taken != 0 && m.scan_take_said < 6 && cvr_host::log::verbose() {
-                m.scan_take_said += 1;
-                log(&format!(
-                    "[scanner-gaze] while scanning the D-pad is the scanner's: left / right pick targets, up / down {}\n",
-                    if taken & scan::DPAD_UP != 0 { "taken (no quickhack list up)" } else { "page the quickhack list" }
-                ));
-            }
-        }
-    }
+    route_scanner_buttons(&mut m, st, scan_take, step);
     menu_mask(st);
     // VR disconnector reset haptic click on the active trigger hand as finger lets forward past reset!
     let trig_hand = if left_handed { 0usize } else { 1usize };

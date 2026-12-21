@@ -36,8 +36,8 @@ fn is_shadow_map(fov: f32, aspect: f32, aspect_16x9: bool, looks_like_view: bool
 /// The 16:9 horizontal (~132.5 degrees) made the square vertical; other values kept.
 fn square_vertical(fov: f32) -> f32 {
     if fov > 120.0 && fov < 170.0 {
-        let half = fov * 0.5 * 3.141_592_653_5 / 180.0;
-        atan(tan(half) * (9.0 / 16.0)) * 2.0 * 180.0 / 3.141_592_653_5
+        let half = fov * 0.5 * std::f32::consts::PI / 180.0;
+        atan(tan(half) * (9.0 / 16.0)) * 2.0 * 180.0 / std::f32::consts::PI
     } else {
         fov
     }

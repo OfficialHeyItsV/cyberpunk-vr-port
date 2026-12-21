@@ -1311,7 +1311,7 @@ unsafe fn locate(rbx: *mut f32, xmm0: f32) {
                 *sh.add(62) = 2.0 * (a[1] * a[2] + a[0] * a[3]);
                 // DELTA quat = inv(hmd) * controller in raw XR space, conjugated into game space by P = rotX(+90).
                 let dxr = mul_quat([-xr_pose.ori[0], -xr_pose.ori[1], -xr_pose.ori[2], xr_pose.ori[3]], hand.ori);
-                let (px, pw) = (0.707_106_78f32, 0.707_106_78f32);
+                let (px, pw) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
                 let t1 = mul_quat([px, 0.0, 0.0, pw], dxr);
                 let mut d = mul_quat(t1, [-px, 0.0, 0.0, pw]);
                 normalize_quat(&mut d);

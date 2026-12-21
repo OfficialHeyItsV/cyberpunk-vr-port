@@ -804,7 +804,7 @@ pub unsafe extern "C" fn VRIK_SolveArm(
             let pole = quat_rotate_vec(&swing, &rest);
             let tangent = cross3(&x_dir, &y_dir);
             let turn = atan2(dot3(&pole, &tangent), dot3(&pole, &y_dir));
-            let angle = remainder(turn + poleAngleRad, 6.2831853) * rifle_pole_weight;
+            let angle = remainder(turn + poleAngleRad, std::f32::consts::TAU) * rifle_pole_weight;
             let (c, s) = (cos(angle), sin(angle));
             for k in 0..3 {
                 y_dir[k] = y_dir[k] * c + tangent[k] * s;
@@ -946,7 +946,7 @@ pub unsafe extern "C" fn VRIK_SolveArm(
         let proj = tw[0] * des_up[0] + tw[1] * des_up[1] + tw[2] * des_up[2];
         let ang_s = 2.0 * atan2(proj, tw[3]); // signed twist vs plain swing
         let k_dead = 0.4363f32; // 25 deg dead zone
-        let k_cap = 1.0472f32; // 60 deg max applied roll
+        let k_cap = std::f32::consts::FRAC_PI_3; // 60 deg max applied roll
         let mag = ang_s.abs();
         // std::fmin, the other operand for a NaN, as f32::min
         let eff = if mag <= k_dead { 0.0 } else { (mag - k_dead).min(k_cap) };
@@ -981,7 +981,7 @@ pub unsafe extern "C" fn VRIK_SolveArm(
         let twist = quat_extract_twist(&relative, &des_fore);
         let projected = twist[0] * des_fore[0] + twist[1] * des_fore[1] + twist[2] * des_fore[2];
         let angle = 2.0 * atan2(projected, twist[3]);
-        let applied = clamp(angle * 0.25, -0.7854, 0.7854);
+        let applied = clamp(angle * 0.25, -std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_4);
         let sine = sin(applied * 0.5);
         let roll = [des_fore[0] * sine, des_fore[1] * sine, des_fore[2] * sine, cos(applied * 0.5)];
         new_fore_model = quat_mul(&roll, &new_fore_model);

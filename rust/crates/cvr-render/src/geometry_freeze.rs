@@ -237,7 +237,11 @@ unsafe extern "system" fn storage_release(this: *mut c_void) -> u32 {
     }
 }
 static STORAGE_VTBL: IUnknown_Vtbl = IUnknown_Vtbl { QueryInterface: storage_query, AddRef: storage_add_ref, Release: storage_release };
-fn inner(owner: &IUnknown) -> &mut Inner {
+fn inner(owner: &IUnknown) -> &Inner {
+    // SAFETY: read under the freeze lock. Comparisons may name the same storage twice.
+    unsafe { &*(*(owner.as_raw() as *const Storage)).inner.get() }
+}
+fn inner_mut(owner: &mut IUnknown) -> &mut Inner {
     // SAFETY: a Storage this module made; touched only under the freeze's lock (or by its last release).
     unsafe { &mut *(*(owner.as_raw() as *const Storage)).inner.get() }
 }
@@ -265,8 +269,8 @@ fn capture(h: &Host, list: &ID3D12GraphicsCommandList, source: *const c_void, dr
         inner: UnsafeCell::new(Inner { snapshot, device, fence: None, value: 0, recording: list.as_raw() as usize, draw: copy, ready: false }),
     });
     // SAFETY: the box's one reference becomes the IUnknown's.
-    let owner = unsafe { IUnknown::from_raw(Box::into_raw(storage).cast()) };
-    let i = inner(&owner);
+    let mut owner = unsafe { IUnknown::from_raw(Box::into_raw(storage).cast()) };
+    let i = inner_mut(&mut owner);
     let resource = {
         let _internal = cvr_host::probe::Internal::new();
         // SAFETY: the copy's own record.
@@ -277,7 +281,7 @@ fn capture(h: &Host, list: &ID3D12GraphicsCommandList, source: *const c_void, dr
     if !cvr_gpu::command_resources::keep(list, &[owner.as_raw()]) {
         return Err(E_OUTOFMEMORY.0);
     }
-    i.snapshot.record(list);
+    inner_mut(&mut owner).snapshot.record(list);
     Ok(owner)
 }
 
@@ -569,24 +573,24 @@ pub fn submitted(queue: *mut c_void, mut submission: Submission) {
     seq(h);
 }
 /// GeometrySnapshot::Seal: the exact source submission's fence, once the source recording is gone.
-fn seal(owner: &IUnknown, fence: Option<&ID3D12Fence>, value: u64) -> bool {
-    let i = inner(owner);
+fn seal(owner: &mut IUnknown, fence: Option<&ID3D12Fence>, value: u64) -> bool {
     let Some(fence) = fence else { return false };
-    if i.fence.is_some() || value == 0 || value == u64::MAX || on_recording(owner) {
+    if inner(owner).fence.is_some() || value == 0 || value == u64::MAX || on_recording(owner) {
         return false;
     }
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a live fence.
-    if unsafe { fence.GetDevice(&mut device) }.is_err() || device.as_ref().map(|d| d.as_raw()) != Some(i.device.as_raw()) {
+    if unsafe { fence.GetDevice(&mut device) }.is_err() || device.as_ref().map(|d| d.as_raw()) != Some(inner(owner).device.as_raw()) {
         return false;
     }
+    let i = inner_mut(owner);
     i.fence = Some(fence.clone());
     i.value = value;
     true
 }
 /// GeometrySnapshot::Read: S_FALSE until the sealed submission completes; the instances into the copy.
-fn read(h: &Host, owner: &IUnknown) -> HRESULT {
-    let i = inner(owner);
+fn read(h: &Host, owner: &mut IUnknown) -> HRESULT {
+    let i = inner_mut(owner);
     if i.ready {
         return S_OK;
     }
@@ -614,7 +618,7 @@ pub extern "C-unwind" fn cvr_gfz_poll() {
     for cell in s.entries.values() {
         let e = cell.get(&l);
         let row = &mut s.records[e.index as usize];
-        let Some(owner) = e.owner.clone() else { continue };
+        let Some(mut owner) = e.owner.clone() else { continue };
         if row.status == 1 && !e.submitting && !on_recording(&owner) {
             row.status = 6;
             row.result = E_UNEXPECTED.0;
@@ -623,12 +627,12 @@ pub extern "C-unwind" fn cvr_gfz_poll() {
             continue;
         }
         if !e.sealed {
-            e.sealed = seal(&owner, e.fence.as_ref(), e.value);
+            e.sealed = seal(&mut owner, e.fence.as_ref(), e.value);
         }
         if !e.sealed {
             continue;
         }
-        let hr = read(h, &owner);
+        let hr = read(h, &mut owner);
         if hr == S_FALSE {
             continue;
         }

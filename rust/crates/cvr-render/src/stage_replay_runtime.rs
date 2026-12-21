@@ -615,9 +615,19 @@ struct CaptureSlot {
 // SAFETY: the data is owned by whoever moved the state to writing or reading.
 unsafe impl Sync for CaptureSlot {}
 impl CaptureSlot {
-    fn data(&self) -> &mut CaptureData {
-        // SAFETY: as Sync's.
-        unsafe { &mut *self.data.get() }
+    fn data(&self) -> &CaptureData {
+        // SAFETY: the caller has claimed READING or is the sole recorder.
+        unsafe { &*self.data.get() }
+    }
+
+    fn completed_span(&self, frame: u32) -> Option<[u64; 2]> {
+        // A load of COMPLETE alone cannot prevent the next capture from
+        // reusing this slot between the frame and span reads.
+        self.state.compare_exchange(cap_state::COMPLETE, cap_state::READING, AcqRel, Acquire).ok()?;
+        let data = self.data();
+        let span = rules::same_frame(data.frame, frame, true).then_some([data.span_begin, data.span_end]);
+        self.state.store(cap_state::COMPLETE, Release);
+        span
     }
 }
 const MAX_CAPTURE_SLOTS: usize = 96;
@@ -790,7 +800,8 @@ fn record(list: *mut c_void, mut c: Command, data: *const u8, bytes: usize) {
         row_add(s.row, col::FOREIGN_OPS, 1);
         // SAFETY: the scope's capture, written by this thread.
         if let Some(capture) = unsafe { s.capture.as_ref() } {
-            capture.data().foreign = true;
+            // SAFETY: write only the flag. The active scope already has the stream.
+            unsafe { (*capture.data.get()).foreign = true };
         }
     }
     row_add(s.row, col::COMMANDS, 1);
@@ -2034,11 +2045,8 @@ fn source_partitioned(stage: u32, frame: u32, expected: u32) -> bool {
     let mut spans = [[0u64; 2]; MAX_ORDINALS as usize];
     for o in 0..expected {
         let Some(cap) = slot(stage, o, frame) else { return true };
-        let data = cap.data();
-        if cap.state.load(Acquire) != cap_state::COMPLETE || !rules::same_frame(data.frame, frame, true) {
-            return true;
-        }
-        spans[o as usize] = [data.span_begin, data.span_end];
+        let Some(span) = cap.completed_span(frame) else { return true };
+        spans[o as usize] = span;
     }
     // SAFETY: our spans.
     unsafe { crate::stage_replay_copies::cvr_srx_tiled(spans.as_mut_ptr(), expected as usize) }
@@ -2267,7 +2275,8 @@ fn enter(t: &mut Ticket, side: i32, node: u32, arguments: u64, span: u64) -> boo
         if let Some(cap) = cap {
             let st = cap.state.load(Acquire);
             if (st == cap_state::EMPTY || st == cap_state::COMPLETE) && cap.state.compare_exchange(st, cap_state::WRITING, AcqRel, Acquire).is_ok() {
-                let data = cap.data();
+                // SAFETY: the compare-exchange above claimed WRITING exclusively.
+                let data = unsafe { &mut *cap.data.get() };
                 data.stream.clear();
                 (data.frame, data.stage, data.ordinal) = (t.frame, stage, t.ordinal);
                 (data.list, data.cam_vs, data.cam_ps, data.foreign) = (ctx.list, cam.vs, cam.ps, false);
@@ -2612,11 +2621,19 @@ mod tests {
         // Two partitions of stage 9, frame 4, both complete and tiling one span: acquired in span order.
         for (o, span) in [(1u32, [0x200u64, 0x300]), (0, [0x100, 0x200])] {
             let cap = slot(9, o, 4).expect("a slot");
-            let data = cap.data();
+            cap.state.store(cap_state::WRITING, SeqCst);
+            assert_eq!(cap.completed_span(4), None);
+            assert_eq!(cap.state.load(SeqCst), cap_state::WRITING);
+            // SAFETY: the test owns this slot under SERIAL.
+            let data = unsafe { &mut *cap.data.get() };
             data.stream.clear();
             (data.frame, data.span_begin, data.span_end, data.foreign) = (4, span[0], span[1], false);
             cap.state.store(cap_state::COMPLETE, SeqCst);
         }
+        let first = slot(9, 0, 4).unwrap();
+        assert_eq!(first.completed_span(6), None);
+        assert_eq!(first.completed_span(4), Some([0x100, 0x200]));
+        assert_eq!(first.state.load(Acquire), cap_state::COMPLETE);
         assert!(source_partitioned(9, 4, 2), "tiled spans are partitions");
         let mut caps = Vec::new();
         assert_eq!(acquire_sources(9, 4, 0, 2, 0, false, &mut caps), fallback::NONE);

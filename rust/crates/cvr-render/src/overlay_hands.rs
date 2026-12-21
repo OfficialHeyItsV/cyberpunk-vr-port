@@ -255,7 +255,7 @@ mod table {
     }
     extern "C" fn im3d_begin(width: f32, height: f32) {
         // the same game-render vertical tan as the point projectors, so Im3d's size attenuation agrees with them
-        let mut tan_y = (50.0f32 * (3.1415926535f32 / 180.0)).tan();
+        let mut tan_y = (50.0f32 * (std::f32::consts::PI / 180.0)).tan();
         if width > 1.0 && height > 1.0 {
             if let Some(window) = crate::eye_windows::overlay_window(width, height) {
                 tan_y = window.tan_y;

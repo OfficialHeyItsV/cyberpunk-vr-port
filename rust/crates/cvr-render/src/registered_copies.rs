@@ -258,8 +258,12 @@ pub struct Expected<'a> {
 }
 
 /// ObserveRegisteredCopy past the intent tracking.
+///
+/// # Safety
+/// The list and resources must stay alive through observation and the retention callback.
+/// A successful callback must keep both resources alive for the command list lifetime.
 #[allow(clippy::too_many_arguments)]
-pub fn observe_copy(
+pub unsafe fn observe_copy(
     counters: &Counters,
     list: *mut c_void,
     destination: *mut c_void,
@@ -813,7 +817,7 @@ pub unsafe extern "C-unwind" fn cvr_rc_observe_copy(
 ) {
     let bytes = if expected_bytes.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(expected_bytes, expected_len) } };
     let expected = Expected { destination: expected_destination, bytes };
-    observe_copy(unsafe { &*counters }, list, destination, offset, source, source_offset, size, legacy, &expected, keep);
+    unsafe { observe_copy(&*counters, list, destination, offset, source, source_offset, size, legacy, &expected, keep) };
 }
 /// # Safety
 /// The objects are live or null.
@@ -1108,8 +1112,10 @@ pub mod entries {
     }
     /// RegisteredUploadScope(destination, size, source): the upload's bytes read now (a guarded read), the scope pushed.
     /// False when it does not apply (no capture, an internal command, no destination, an empty or oversized upload).
+    /// # Safety
+    /// Keep the source readable for the requested byte count during capture. Pair success with scope_leave on this thread.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_scope_enter(destination: *mut c_void, size: u32, source: *const c_void) -> bool {
+    pub unsafe extern "C-unwind" fn cvr_rc2_scope_enter(destination: *mut c_void, size: u32, source: *const c_void) -> bool {
         use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows::Win32::System::Threading::GetCurrentProcess;
         if !capture_enabled() || internal() || destination.is_null() || source.is_null() || size == 0 || size > 65536 {
@@ -1126,8 +1132,10 @@ pub mod entries {
         true
     }
     /// RegisteredUploadScope(handle, bytes, source): the registered upload's destination (when capturing), then as above.
+    /// # Safety
+    /// Keep the source readable for the requested byte count during capture. Pair success with scope_leave on this thread.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_scope_enter_handle(handle: u32, bytes: u32, source: *const c_void) -> bool {
+    pub unsafe extern "C-unwind" fn cvr_rc2_scope_enter_handle(handle: u32, bytes: u32, source: *const c_void) -> bool {
         if !capture_enabled() {
             return false;
         }
@@ -1136,7 +1144,7 @@ pub mod entries {
             Some(h) => unsafe { (h.registered_source)(handle, bytes) },
             None => null_mut(),
         };
-        cvr_rc2_scope_enter(destination, bytes, source)
+        unsafe { cvr_rc2_scope_enter(destination, bytes, source) }
     }
     /// ~RegisteredUploadScope of an entered scope: the innermost popped.
     #[no_mangle]
@@ -1194,8 +1202,10 @@ pub mod entries {
 
     /// ObserveRegisteredCopy: the source intent's copy when configured (alone unless the legacy capture is on), then the
     /// ledger's, against the innermost upload scope's expected bytes.
+    /// # Safety
+    /// List and both non-null resources must be live D3D12 objects throughout the copy callbacks.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_observe_copy(list: *mut c_void, destination: *mut c_void, offset: u64, source: *mut c_void, source_offset: u64, size: u64) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_observe_copy(list: *mut c_void, destination: *mut c_void, offset: u64, source: *mut c_void, source_offset: u64, size: u64) {
         let Some(h) = host() else { return };
         if internal() || destination.is_null() || source.is_null() {
             return;
@@ -1218,8 +1228,10 @@ pub mod entries {
     }
     /// ObserveRegisteredResourceCopy: compatible whole buffers become one full-span observed copy; anything else
     /// invalidates the destination.
+    /// # Safety
+    /// List and both non-null resources must be live D3D12 objects throughout descriptor lookup and callbacks.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_observe_resource_copy(list: *mut c_void, destination: *mut c_void, source: *mut c_void) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_observe_resource_copy(list: *mut c_void, destination: *mut c_void, source: *mut c_void) {
         if internal() || destination.is_null() {
             return;
         }
@@ -1230,14 +1242,16 @@ pub mod entries {
         if !source.is_null() {
             let bytes = copy_resource_buffer_bytes(&desc(destination), &desc(source));
             if bytes != 0 {
-                cvr_rc2_observe_copy(list, destination, 0, source, 0, bytes);
+                unsafe { cvr_rc2_observe_copy(list, destination, 0, source, 0, bytes) };
                 return;
             }
         }
-        cvr_rc2_invalidate(list, destination);
+        unsafe { cvr_rc2_invalidate(list, destination) };
     }
+    /// # Safety
+    /// Supply the live recording list and its destination resource, or null for a discarded destination.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_invalidate(list: *mut c_void, destination: *mut c_void) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_invalidate(list: *mut c_void, destination: *mut c_void) {
         let Some(h) = host() else { return };
         if internal() || destination.is_null() {
             return;
@@ -1290,8 +1304,10 @@ pub mod entries {
         // SAFETY: the caller's barriers.
         unsafe { cvr_rc_barriers(list, count_of, barriers) };
     }
+    /// # Safety
+    /// Pass the live command list whose reset just succeeded.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_reset(list: *mut c_void) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_reset(list: *mut c_void) {
         if have_copies() {
             // SAFETY: the live list.
             unsafe { cvr_rc_reset(list) };
@@ -1338,8 +1354,10 @@ pub mod entries {
         !expected.is_null() && bytes != 0 && unsafe { cvr_rc_validate(counters(h), receipt, list, address, expected.cast(), bytes) }
     }
     /// MarkRegisteredRead (a reader): the read's position, the probe's draw capacity its bound.
+    /// # Safety
+    /// Use the current live recording list, or null for an untracked read.
     #[no_mangle]
-    pub extern "C" fn cvr_rc2_mark_read(list: *mut c_void) -> u64 {
+    pub unsafe extern "C" fn cvr_rc2_mark_read(list: *mut c_void) -> u64 {
         if list.is_null() || !capture_enabled() {
             return 0;
         }
@@ -1363,29 +1381,37 @@ pub mod entries {
     pub extern "C-unwind" fn cvr_rc2_tracking() -> bool {
         tracking()
     }
+    /// # Safety
+    /// The non-null pointer must refer to a live D3D12 fence.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_register_fence(fence: *mut c_void) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_register_fence(fence: *mut c_void) {
         if !fence.is_null() && tracking() {
             // SAFETY: a live fence.
             unsafe { cvr_rc_register_fence(fence) };
         }
     }
+    /// # Safety
+    /// Queue and fence must be the live objects from the observed D3D12 signal.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_signal(queue: *mut c_void, fence: *mut c_void, value: u64) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_signal(queue: *mut c_void, fence: *mut c_void, value: u64) {
         if let Some(h) = host().filter(|_| tracking()) {
             // SAFETY: the table and the live queue and fence.
             unsafe { cvr_rc_queue_fence(counters(h), false, queue, fence, value) };
         }
     }
+    /// # Safety
+    /// Queue and fence must be the live objects from the observed D3D12 wait.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_wait(queue: *mut c_void, fence: *mut c_void, value: u64) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_wait(queue: *mut c_void, fence: *mut c_void, value: u64) {
         if let Some(h) = host().filter(|_| tracking()) {
             // SAFETY: as above.
             unsafe { cvr_rc_queue_fence(counters(h), true, queue, fence, value) };
         }
     }
+    /// # Safety
+    /// Pass the live D3D12 fence from the observed CPU signal.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_rc2_cpu_signal(fence: *mut c_void, value: u64, caller: u64, nested: u32) {
+    pub unsafe extern "C-unwind" fn cvr_rc2_cpu_signal(fence: *mut c_void, value: u64, caller: u64, nested: u32) {
         if let Some(h) = host().filter(|_| tracking()) {
             // SAFETY: the table and the live fence.
             unsafe { cvr_rc_cpu_signal(counters(h), fence, value, caller, nested) };

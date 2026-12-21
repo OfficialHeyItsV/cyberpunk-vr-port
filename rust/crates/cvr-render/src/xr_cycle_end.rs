@@ -190,7 +190,7 @@ unsafe fn cycle_end(c: &CycleEndIn, fence: *mut c_void, depth: &crate::depth_lay
                 (&mut layer_quad.pose as *mut xr::Posef).cast(),
             );
             let mut quad_width =
-                2.0f32 * 1.5f32 * tanf(GetMenuFov() * 3.14159f32 / 180.0f32 * 0.5f32);
+                2.0f32 * 1.5f32 * tanf(GetMenuFov() * std::f32::consts::PI / 180.0f32 * 0.5f32);
             let mut quad_height = quad_width;
             if crate::engine_stereo::cvr_engine_stereo_enabled() && c.eye_height != 0 {
                 let window_w = 2.0f32 * c.eye_width as f32;

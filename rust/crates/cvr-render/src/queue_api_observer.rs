@@ -262,14 +262,14 @@ unsafe fn registered_tracking() -> bool {
     crate::registered_copies::entries::cvr_rc2_tracking()
 }
 unsafe fn register_fence(fence: Fence) {
-    crate::registered_copies::entries::cvr_rc2_register_fence(fence);
+    unsafe { crate::registered_copies::entries::cvr_rc2_register_fence(fence) };
 }
 unsafe fn registered_cpu_signal(fence: Fence, value: u64, caller: u64, nested: u32) {
-    crate::registered_copies::entries::cvr_rc2_cpu_signal(fence, value, caller, nested);
+    unsafe { crate::registered_copies::entries::cvr_rc2_cpu_signal(fence, value, caller, nested) };
 }
 unsafe fn registered_signal(queue: Queue, fence: Fence, value: u64) {
-    crate::registered_copies::entries::cvr_rc2_signal(queue, fence, value);
+    unsafe { crate::registered_copies::entries::cvr_rc2_signal(queue, fence, value) };
 }
 unsafe fn registered_wait(queue: Queue, fence: Fence, value: u64) {
-    crate::registered_copies::entries::cvr_rc2_wait(queue, fence, value);
+    unsafe { crate::registered_copies::entries::cvr_rc2_wait(queue, fence, value) };
 }

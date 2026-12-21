@@ -136,7 +136,7 @@ fn precision_stem(shape: i32, half: &V3, ends: i32, part: bool) -> bool {
     pinch && part && ends == 0 && shape == K_CYLINDER && max(half[0], half[1]) <= 0.01
 }
 const SLOTS: usize = 19;
-const K_PI: f32 = 3.141_592_65;
+const K_PI: f32 = std::f32::consts::PI;
 const K_DEG: f32 = K_PI / 180.0;
 /// the palm's skin over the plane of the hand's bones (m)
 const PALM_SKIN: f32 = 0.014;

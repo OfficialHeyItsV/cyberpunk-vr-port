@@ -666,7 +666,7 @@ unsafe fn grasp_shape(actor: P, points: Option<&mut [f32]>) -> Option<(i32, [f32
             }
         }
     }
-    let r = 0.707_106_78f32;
+    let r = std::f32::consts::FRAC_1_SQRT_2;
     let mut turn = [0.0, 0.0, 0.0, 1.0];
     if axis == 0 {
         // its Z onto the actor's X: a quarter turn about Y

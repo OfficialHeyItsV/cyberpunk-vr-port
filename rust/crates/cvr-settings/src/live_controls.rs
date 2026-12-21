@@ -1336,56 +1336,93 @@ pub unsafe fn parse_line(line: *const c_char, v: &mut LiveControlsValues, s: *mu
                 v.xrMeleePierceDrop = intValue;
                 break 'line;
             }
-            if ((scan(line, c"xr_wheel_radius2=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_wheel_radius2 = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrWheelRadius = value;
-                break 'line;
+            if !parse_vehicle_line(line, v) {
+                // Preserve unknown keys on the next save.
+                crate::kept_keys::unmatched();
             }
-            if ((scan(line, c"xr_wheel_steer_max_deg=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_wheel_steer_max_deg = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrWheelSteerMaxDeg = value;
-                break 'line;
-            }
-            if ((scan(line, c"xr_bike_bar_lock_deg=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_bike_bar_lock_deg = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrBikeBarLockDeg = value;
-                break 'line;
-            }
-            if ((scan(line, c"xr_bike_body_lean=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_bike_body_lean = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrBikeBodyLean = value;
-                break 'line;
-            }
-            if ((scan(line, c"xr_wheel_steer_dead_deg=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_wheel_steer_dead_deg = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrWheelSteerDeadDeg = (if (((value - 1.5f32)).abs() < 0.0001f32) { 0.0f32 } else { value });
-                break 'line;
-            }
-            if ((scan(line, c"xr_wheel_prediction=%d", &[ptr(&mut intValue)]) == 1i32) || (scan(line, c"xr_wheel_prediction = %d", &[ptr(&mut intValue)]) == 1i32)) {
-                v.xrWheelPrediction = intValue;
-                break 'line;
-            }
-            if ((scan(line, c"xr_wheel_prediction_ms=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_wheel_prediction_ms = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrWheelPredictionMs = value;
-                break 'line;
-            }
-            // xr_wheel_horn2 (2026-11-24): the horn sounds through the car's own ToggleHorn now, on by default; the
-            // old xr_wheel_horn (off in every saved ini, while the horn had no button) is no longer read
-            if ((scan(line, c"xr_wheel_horn2=%d", &[ptr(&mut intValue)]) == 1i32) || (scan(line, c"xr_wheel_horn2 = %d", &[ptr(&mut intValue)]) == 1i32)) {
-                v.xrWheelHorn = intValue;
-                break 'line;
-            }
-            if ((scan(line, c"xr_wheel_horn_radius=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_wheel_horn_radius = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrWheelHornRadius = value;
-                break 'line;
-            }
-            if ((scan(line, c"xr_vehicle_gun_trigger=%d", &[ptr(&mut intValue)]) == 1i32) || (scan(line, c"xr_vehicle_gun_trigger = %d", &[ptr(&mut intValue)]) == 1i32)) {
-                v.xrVehicleGunTrigger = intValue;
-                break 'line;
-            }
-            if ((scan(line, c"xr_vehicle_throttle_trim=%f", &[ptr(&mut value)]) == 1i32) || (scan(line, c"xr_vehicle_throttle_trim = %f", &[ptr(&mut value)]) == 1i32)) {
-                v.xrVehicleThrottleTrim = value;
-                break 'line;
-            }
-            // r59: no key of this build took the line: kept_keys writes it back at the next save.
-            crate::kept_keys::unmatched();
         }
     }
+}
+
+/// Last group before unmatched-key preservation. Do not recognize the legacy
+/// xr_wheel_horn switch, whose old default would disable the new control.
+///
+/// # Safety
+/// The line must remain a readable NUL-terminated string for the CRT scans.
+unsafe fn parse_vehicle_line(line: *const c_char, v: &mut LiveControlsValues) -> bool {
+    let mut value = 0.0f32;
+    let mut int_value = 0i32;
+    // SAFETY: %f receives f32 and %d receives i32. Keep both spellings in the original order.
+    unsafe {
+        if scan(line, c"xr_wheel_radius2=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_wheel_radius2 = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrWheelRadius = value;
+            return true;
+        }
+        if scan(line, c"xr_wheel_steer_max_deg=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_wheel_steer_max_deg = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrWheelSteerMaxDeg = value;
+            return true;
+        }
+        if scan(line, c"xr_bike_bar_lock_deg=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_bike_bar_lock_deg = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrBikeBarLockDeg = value;
+            return true;
+        }
+        if scan(line, c"xr_bike_body_lean=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_bike_body_lean = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrBikeBodyLean = value;
+            return true;
+        }
+        if scan(line, c"xr_wheel_steer_dead_deg=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_wheel_steer_dead_deg = %f", &[ptr(&mut value)]) == 1
+        {
+            // Migrate the legacy 1.5 degree default to zero.
+            v.xrWheelSteerDeadDeg = if (value - 1.5).abs() < 0.0001 { 0.0 } else { value };
+            return true;
+        }
+        if scan(line, c"xr_wheel_prediction=%d", &[ptr(&mut int_value)]) == 1
+            || scan(line, c"xr_wheel_prediction = %d", &[ptr(&mut int_value)]) == 1
+        {
+            v.xrWheelPrediction = int_value;
+            return true;
+        }
+        if scan(line, c"xr_wheel_prediction_ms=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_wheel_prediction_ms = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrWheelPredictionMs = value;
+            return true;
+        }
+        if scan(line, c"xr_wheel_horn2=%d", &[ptr(&mut int_value)]) == 1
+            || scan(line, c"xr_wheel_horn2 = %d", &[ptr(&mut int_value)]) == 1
+        {
+            v.xrWheelHorn = int_value;
+            return true;
+        }
+        if scan(line, c"xr_wheel_horn_radius=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_wheel_horn_radius = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrWheelHornRadius = value;
+            return true;
+        }
+        if scan(line, c"xr_vehicle_gun_trigger=%d", &[ptr(&mut int_value)]) == 1
+            || scan(line, c"xr_vehicle_gun_trigger = %d", &[ptr(&mut int_value)]) == 1
+        {
+            v.xrVehicleGunTrigger = int_value;
+            return true;
+        }
+        if scan(line, c"xr_vehicle_throttle_trim=%f", &[ptr(&mut value)]) == 1
+            || scan(line, c"xr_vehicle_throttle_trim = %f", &[ptr(&mut value)]) == 1
+        {
+            v.xrVehicleThrottleTrim = value;
+            return true;
+        }
+    }
+    false
 }
 
 /// The revision of the submit chain's / defaults an ini has (matches `kSubmitChainRev` in C++).
@@ -1481,6 +1518,27 @@ mod migration_tests {
         assert_eq!(v.xrDeferPresent, 1);
         assert_eq!(v.nvidiaReflex, 0);
         assert!((v.xrPhysicalCrouchDepth - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vehicle_keys_keep_legacy_spacing_migration_and_precedence() {
+        let mut v = zeroed_values();
+        for line in [
+            c"xr_wheel_radius2=0.18", c"xr_wheel_steer_max_deg = 145",
+            c"xr_bike_bar_lock_deg=41", c"xr_bike_body_lean = 0.6",
+            c"xr_wheel_steer_dead_deg=1.5", c"xr_wheel_prediction_ms = 16.5",
+            c"xr_wheel_prediction=1", c"xr_wheel_horn2 = 1", c"xr_wheel_horn=0",
+            c"xr_wheel_horn_radius=0.08", c"xr_vehicle_gun_trigger = 1",
+            c"xr_vehicle_throttle_trim=-0.3", c"xr_bike_body_lean=invalid",
+        ] {
+            // SAFETY: static NUL-terminated lines and the stubbed subsystem parser.
+            unsafe { parse_line(line.as_ptr(), &mut v, core::ptr::null_mut()) };
+        }
+        assert_eq!([v.xrWheelRadius, v.xrWheelSteerMaxDeg, v.xrWheelSteerDeadDeg], [0.18, 145., 0.]);
+        assert_eq!([v.xrBikeBarLockDeg, v.xrBikeBodyLean], [41., 0.6]);
+        assert_eq!((v.xrWheelPrediction, v.xrWheelPredictionMs), (1, 16.5));
+        assert_eq!((v.xrWheelHorn, v.xrWheelHornRadius), (1, 0.08));
+        assert_eq!((v.xrVehicleGunTrigger, v.xrVehicleThrottleTrim), (1, -0.3));
     }
 
     #[test]

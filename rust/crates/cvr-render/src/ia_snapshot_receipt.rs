@@ -1137,9 +1137,16 @@ unsafe extern "system" fn receipt_release(this: *mut c_void) -> u32 {
 /// A receipt reference this module holds.
 struct Held(*mut Receipt);
 impl Held {
-    fn get(&self) -> &mut Receipt {
-        // SAFETY: a live receipt (the C++ half used it without locking: one recording thread at a time).
+    /// # Safety
+    /// Hold the only access to the receipt until this borrow ends.
+    /// The COM reference keeps the allocation live but does not serialize recording.
+    unsafe fn get_mut(&mut self) -> &mut Receipt {
+        // SAFETY: the caller establishes exclusivity as described above.
         unsafe { &mut *self.0 }
+    }
+    fn get(&self) -> &Receipt {
+        // SAFETY: this holder keeps the receipt live for the borrow.
+        unsafe { &*self.0 }
     }
     fn raw(&self) -> *mut c_void {
         self.0.cast()
@@ -1163,9 +1170,9 @@ fn owner(proof: &PreparedCopies) -> Option<Held> {
     }
     (!out.is_null()).then(|| Held(out.cast()))
 }
-fn arena_of(owner: &Receipt) -> &mut Storage {
+fn arena_of(owner: &Receipt) -> &Storage {
     // SAFETY: the receipt owns a storage reference.
-    unsafe { &mut *owner.arena.cast::<Storage>() }
+    unsafe { &*owner.arena.cast::<Storage>() }
 }
 fn public_proof(proof: &PreparedCopies, owner: &Receipt) -> bool {
     !owner.arena.is_null()
@@ -1592,7 +1599,7 @@ fn prepare(
         set_failure(failure::EXCEPTION);
         return false;
     }
-    let held = Held(Box::into_raw(Box::new(Receipt {
+    let mut held = Held(Box::into_raw(Box::new(Receipt {
         vtbl: &RECEIPT_VTBL,
         references: AtomicU32::new(1),
         stage: AtomicU32::new(stage::PREPARED),
@@ -1615,10 +1622,10 @@ fn prepare(
         base: image(),
         copied: 0,
     })));
-    let o = held.get();
+    // SAFETY: the new receipt is still private to this producer.
+    let o = unsafe { held.get_mut() };
     o.views.reserve(o.entries.len());
-    // SAFETY: the receipt's own storage reference (a separate object from the receipt).
-    let arena = unsafe { &mut *o.arena.cast::<Storage>() };
+    let arena = storage_ref;
     let mut cursor = arena.cursor;
     let ranges: Vec<CopyRange> = o
         .entries
@@ -1742,11 +1749,16 @@ fn prepare(
         return false;
     }
     set_failure(failure::RETENTION);
+    // End the exclusive preparation borrow before the COM retain.
+    let o = held.get();
     let keep = [held.raw(), o.arena];
     // SAFETY: a live list; both objects are COM objects this receipt owns.
     if !unsafe { cvr_gpu_keep_command_resources(list, keep.as_ptr(), keep.len()) } {
         return false;
     }
+    // SAFETY: validation and resource retention have returned. Only the
+    // recording thread advances this live arena before publication.
+    let arena = unsafe { &mut *o.arena.cast::<Storage>() };
     arena.recording = OwnedRecording::copy(recording);
     let context = o.entries[0].context;
     arena.context = UploadContext { context: context.address, state: context.state, list: context.list };
@@ -1870,7 +1882,7 @@ fn record_at_call(
     }
     set_failure(failure::ARGUMENTS);
     *held = owner(proof);
-    let h = held.as_ref()?;
+    let h = held.as_mut()?;
     let o = h.get();
     if !public_proof(proof, o) || !output_empty {
         return None;
@@ -1884,6 +1896,9 @@ fn record_at_call(
         return None;
     }
     *recording = true;
+    // SAFETY: validation has released its shared receipt. Only the thread
+    // that claimed PREPARED -> RECORDING can now update the copy.
+    let o = unsafe { h.get_mut() };
     let mut ok = true;
     for i in 0..o.entries.len() {
         let duplicate = (0..i).any(|j| same_native(o.entries[i].native(), o.entries[j].native()));

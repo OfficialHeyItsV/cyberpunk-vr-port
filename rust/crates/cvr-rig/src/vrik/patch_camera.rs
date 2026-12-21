@@ -406,11 +406,11 @@ fn is_main_self_readback(quat: &[f32; 4], last_written: &[f32; 4], last_native: 
 }
 
 fn wrap_pi(mut a: f32) -> f32 {
-    while a > 3.141_592_65 {
-        a -= 6.283_185_31;
+    while a > std::f32::consts::PI {
+        a -= std::f32::consts::TAU;
     }
-    while a < -3.141_592_65 {
-        a += 6.283_185_31;
+    while a < -std::f32::consts::PI {
+        a += std::f32::consts::TAU;
     }
     a
 }
@@ -528,11 +528,11 @@ impl Compose {
         if let Some((off, from)) = self.taken {
             if from == origin {
                 let mut new_off = off - delta;
-                while new_off > 3.141_592_65 {
-                    new_off -= 6.283_185_31;
+                while new_off > std::f32::consts::PI {
+                    new_off -= std::f32::consts::TAU;
                 }
-                while new_off < -3.141_592_65 {
-                    new_off += 6.283_185_31;
+                while new_off < -std::f32::consts::PI {
+                    new_off += std::f32::consts::TAU;
                 }
                 self.taken = Some((new_off, from));
                 hold_resume(Some((player, from, new_off)));
@@ -577,11 +577,11 @@ impl Compose {
                 ax = 0.0; // the same dead zone the pad has
             }
             self.scene_yaw -= ax * dps * 0.017_453_292_52 * dt; // stick right turns the view right
-            while self.scene_yaw > 6.283_185_31 {
-                self.scene_yaw -= 6.283_185_31;
+            while self.scene_yaw > std::f32::consts::TAU {
+                self.scene_yaw -= std::f32::consts::TAU;
             }
-            while self.scene_yaw < -6.283_185_31 {
-                self.scene_yaw += 6.283_185_31;
+            while self.scene_yaw < -std::f32::consts::TAU {
+                self.scene_yaw += std::f32::consts::TAU;
             }
             CyberpunkVR_DebugSceneStickYawDeg = self.scene_yaw * 57.295_779_51;
             self.scene_yaw
@@ -872,7 +872,7 @@ unsafe fn patch(camera_state: *mut f32, owner: usize) {
                         driven_surveillance = true;
                         surveillance_pitch = super::surveillance_body::view_pitch(lens, lens_owner, origin).unwrap_or(0.0);
                         device_heading.changed |= !c.surveillance_render_yaw_valid
-                            || cvr_body::cmath::remainder(view_yaw - c.surveillance_render_yaw, 2.0 * 3.141_592_653_589_793_238_46).abs() > 1e-6
+                            || cvr_body::cmath::remainder(view_yaw - c.surveillance_render_yaw, std::f32::consts::TAU).abs() > 1e-6
                             || (surveillance_pitch - c.surveillance_render_pitch).abs() > 1e-6;
                         device_heading.yaw = view_yaw;
                         c.surveillance_render_yaw = view_yaw;
@@ -884,7 +884,7 @@ unsafe fn patch(camera_state: *mut f32, owner: usize) {
                     let cur_pitch = if g_devCamAimPitch.is_finite() { g_devCamAimPitch } else { 0.0 };
                     let cur_yaw = if cam_kind == 3 && g_devCamAimYaw.is_finite() { g_devCamAimYaw } else { device_heading.yaw };
                     device_heading.changed |= !c.takeover_render_valid
-                        || cvr_body::cmath::remainder(cur_yaw - c.takeover_render_yaw, 2.0 * 3.141_592_653_589_793_238_46).abs() > 1e-6
+                        || cvr_body::cmath::remainder(cur_yaw - c.takeover_render_yaw, std::f32::consts::TAU).abs() > 1e-6
                         || (cur_pitch - c.takeover_render_pitch).abs() > 1e-6;
                     device_heading.yaw = cur_yaw;
                     c.takeover_render_yaw = cur_yaw;
@@ -996,11 +996,11 @@ unsafe fn patch(camera_state: *mut f32, owner: usize) {
                             // NO LEAD, NO KNOB: the step is kept as a census of the turn rate.
                             if c.prev_yaw_valid {
                                 let mut d_yaw = yaw - c.prev_yaw;
-                                while d_yaw > 3.141_592_65 {
-                                    d_yaw -= 6.283_185_31;
+                                while d_yaw > std::f32::consts::PI {
+                                    d_yaw -= std::f32::consts::TAU;
                                 }
-                                while d_yaw < -3.141_592_65 {
-                                    d_yaw += 6.283_185_31;
+                                while d_yaw < -std::f32::consts::PI {
+                                    d_yaw += std::f32::consts::TAU;
                                 }
                                 let degs = d_yaw.abs() * 57.295_779_5;
                                 if degs > CyberpunkVR_DebugHeadingStepDeg {
@@ -1324,7 +1324,7 @@ unsafe fn patch(camera_state: *mut f32, owner: usize) {
                 let k_fp = 1.0f32 / 131072.0;
                 let h = CyberpunkVR_BodyYawFinalRad;
                 let a_heading = cvr_body_heading_offset();
-                let a_sweep = cvr_body::cmath::remainder(h - cvr_body_centre_yaw(h), 2.0 * 3.141_592_653_589_793_238_46);
+                let a_sweep = cvr_body::cmath::remainder(h - cvr_body_centre_yaw(h), std::f32::consts::TAU);
                 let rx = p[0] as f32 * k_fp - CyberpunkVR_PlayerEntityPos[0];
                 let ry = p[1] as f32 * k_fp - CyberpunkVR_PlayerEntityPos[1];
                 let r2 = rx * rx + ry * ry;

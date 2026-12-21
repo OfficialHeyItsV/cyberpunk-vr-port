@@ -128,11 +128,21 @@ impl Runtime {
     fn boundary_failure(&self) -> &AtomicU32 {
         unsafe { &*self.boundary_failure }
     }
-    fn stats(&self) -> &mut [u64; 16] {
-        unsafe { &mut *self.stats }
+    // Keep borrows of the exported counters local to each operation
+    // under the owner mutex. No mutable reference escapes the runtime.
+    fn count(&self, index: usize) {
+        unsafe { (*self.stats)[index] += 1 };
     }
-    fn details(&self) -> &mut [u64; 16] {
-        unsafe { &mut *self.details }
+    fn set_details(&self, values: [u64; 16]) {
+        unsafe { *self.details = values };
+    }
+    fn reset_counters(&self) {
+        unsafe { *self.stats = [0; 16] };
+        self.set_details([0; 16]);
+    }
+    #[cfg(test)]
+    fn stats(&self) -> [u64; 16] {
+        unsafe { *self.stats }
     }
     fn counts(&self) -> (u32, u32, u32) {
         unsafe { (*self.range_count, *self.slot_count, *self.submit_count) }
@@ -274,7 +284,7 @@ fn reject(rt: &Runtime, reason: u32) {
     rt.failure().store(reason, SeqCst);
     if reason == CAPACITY {
         rt.state().store(4, SeqCst);
-        rt.stats()[14] += 1;
+        rt.count(14);
     } else {
         rt.state().store(3, SeqCst);
     }
@@ -302,7 +312,7 @@ fn begin(rt: &Runtime, header: u64, control: u64, end: u32, fences: u64, mode: u
             return u32::MAX;
         }
         publish_addresses(rt, &store);
-        rt.stats()[0] += 1;
+        rt.count(0);
         if rt.counts().0 >= MAX_RANGES || store.next_invocation == u64::MAX {
             reject(rt, CAPACITY);
             return u32::MAX;
@@ -404,14 +414,14 @@ fn begin(rt: &Runtime, header: u64, control: u64, end: u32, fences: u64, mode: u
         if identity.status != 0 { u64::MAX } else { identity.sync_handle },
         identity.fingerprint,
     ];
-    *rt.details() = [base, 0, 0, 0, caller, header, range.table, u64::from(range.begin), u64::from(end), u64::from(mode), u64::from(identity.status), identity.context, identity.definition, thread, invocation, u64::from(failure)];
+    rt.set_details([base, 0, 0, 0, caller, header, range.table, u64::from(range.begin), u64::from(end), u64::from(mode), u64::from(identity.status), identity.context, identity.definition, thread, invocation, u64::from(failure)]);
     if !ok {
-        rt.stats()[2] += 1;
+        rt.count(2);
         reject(rt, failure);
         return index;
     }
-    rt.stats()[1] += 1;
-    rt.stats()[if identity.status != 0 { 8 } else { 7 }] += 1;
+    rt.count(1);
+    rt.count(if identity.status != 0 { 8 } else { 7 });
     for value in values {
         let (_, slots_now, submits_now) = rt.counts();
         let slot_index = slots_now;
@@ -446,15 +456,15 @@ fn begin(rt: &Runtime, header: u64, control: u64, end: u32, fences: u64, mode: u
             name,
             context.residency,
         ];
-        let stats = rt.stats();
-        stats[3] += 1;
+
+        rt.count(3);
         if context.address != 0 {
-            stats[4] += 1;
+            rt.count(4);
         }
         if token != 0 {
-            stats[5] += 1;
+            rt.count(5);
         } else if context.address != 0 {
-            stats[6] += 1;
+            rt.count(6);
         }
         if context.address != 0 && context.list != 0 {
             let ledger_index = store.ledger.count;
@@ -528,7 +538,7 @@ pub fn install(rt: &Runtime) -> bool {
     if !valid {
         let _store = lock();
         let _write = Write::new(rt.seq());
-        *rt.details() = diagnostic;
+        rt.set_details(diagnostic);
         rt.installed().store(2, SeqCst);
         reject(rt, CODE);
         return false;
@@ -581,8 +591,7 @@ pub fn reset(rt: &Runtime) -> bool {
     store.next_batch = 0;
     store.latest = NO_LATEST;
     rt.set_counts(0, 0, 0);
-    *rt.stats() = [0; 16];
-    *rt.details() = [0; 16];
+    rt.reset_counters();
     rt.state().store(0, SeqCst);
     rt.failure().store(0, SeqCst);
     rt.boundary_failure().store(0, SeqCst);
@@ -623,7 +632,7 @@ pub fn observe_submit(rt: &Runtime, queue: u64, count: u32, lists: u64, internal
     }
     store.next_batch += 1;
     let batch = store.next_batch;
-    rt.stats()[9] += 1;
+    rt.count(9);
     let first = submits;
     let thread = thread();
     let epoch = store.admissions.epoch;
@@ -651,12 +660,12 @@ pub fn observe_submit(rt: &Runtime, queue: u64, count: u32, lists: u64, internal
             row[14] = source[15];
             row[15] = source[16];
         }
-        let stats = rt.stats();
+
         match found.kind {
-            matches::MATCHED | matches::MATCHED_UNKNOWN_GRAPH => stats[10] += 1,
-            matches::UNKNOWN_LIST => stats[11] += 1,
-            matches::REPLAY => stats[13] += 1,
-            _ => stats[12] += 1,
+            matches::MATCHED | matches::MATCHED_UNKNOWN_GRAPH => rt.count(10),
+            matches::UNKNOWN_LIST => rt.count(11),
+            matches::REPLAY => rt.count(13),
+            _ => rt.count(12),
         }
     }
     store.latest.first = first;

@@ -518,8 +518,10 @@ pub fn read_state(
 
 // ---- the C ABI (the header's inline functions in the Rust build)
 
+/// # Safety
+/// When non-null, the caller must supply a writable aligned u32.
 #[no_mangle]
-pub extern "C" fn cvr_tr_copy_read_mask(before: State, required: *mut u32) -> bool {
+pub unsafe extern "C" fn cvr_tr_copy_read_mask(before: State, required: *mut u32) -> bool {
     let r = copy_read_mask(before);
     if !required.is_null() {
         // SAFETY: the caller's output.

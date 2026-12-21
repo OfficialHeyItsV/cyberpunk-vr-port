@@ -125,7 +125,7 @@ const SHOWN_TAU: f32 = 0.015;
 // The pad's miss, m: the finger is on the trigger in full up to the first, not at all from the second.
 const REACH_ALL: f32 = 0.004;
 const REACH_NONE: f32 = 0.010;
-const TO_DEG: f32 = 180.0 / 3.14159265;
+const TO_DEG: f32 = 180.0 / std::f32::consts::PI;
 // The finger coming on and off the trigger is told this many times a session (always with trace=1).
 const LIFT_TOLD: i32 = 24;
 // A whole hand's pose kept off a hand that holds a gun is told this many times a session, no more often than this, ms.

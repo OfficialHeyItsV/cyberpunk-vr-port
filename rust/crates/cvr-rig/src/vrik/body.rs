@@ -498,7 +498,7 @@ unsafe fn symmetric_stance(legs: &mut NativeLegs) {
     let along = (legs.foot[0][1] + legs.foot[1][1]) * 0.5;
     for side in 0..2 {
         let sign = if side == 0 { 1.0f32 } else { -1.0 };
-        let phi = remainder(angle[side] - sign * turn_out, 6.28318531) * w; // CCW about the vertical
+        let phi = remainder(angle[side] - sign * turn_out, std::f32::consts::TAU) * w; // CCW about the vertical
         let (c, s) = (cos(phi), sin(phi));
         let turn = |v: &mut [f32]| {
             let (x, y) = (v[0], v[1]);
@@ -562,7 +562,7 @@ unsafe fn apply_body_bend(
     angle = clamp(angle, 0.0, MAX_BEND);
     limit_weight = smooth_range(if limit_weight.is_finite() { limit_weight } else { 1.0 }, 0.0, 1.0);
     // Keep the floor-reaching range, but do not amplify the onset of a bend.
-    let gain = 1.0 + 0.2 * smooth_range(angle, 0.52359878, 1.04719755);
+    let gain = 1.0 + 0.2 * smooth_range(angle, std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_3);
     let flexion = min(1.30899694, angle * gain);
     let (hips, head) = (g_VRHipsIdx, g_VRHeadBoneIdx);
     if hips < 0 || hips >= VRIK_FKCount() || !s_referenceValid[hips as usize] {

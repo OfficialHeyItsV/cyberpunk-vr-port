@@ -386,7 +386,7 @@ unsafe fn adjust_hold(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], mut 
         hp.on = true;
         hp.at = a.at;
     }
-    let on = (read_hold.is_some() || hp.on) && hp.on && tick_ms().wrapping_sub(hp.at) < 200 && (hp.p[0] + hp.p[1] + hp.p[2] + hp.q[0] + hp.q[1] + hp.q[2] + hp.q[3]).is_finite();
+    let on = hp.on && tick_ms().wrapping_sub(hp.at) < 200 && (hp.p[0] + hp.p[1] + hp.p[2] + hp.q[0] + hp.q[1] + hp.q[2] + hp.q[3]).is_finite();
     let now = now_s();
     let dt = (now - d.hold_at[side]).clamp(0.0, 0.1);
     if now - d.hold_at[side] > 0.004 {

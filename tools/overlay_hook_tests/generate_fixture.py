@@ -1,11 +1,11 @@
-"""Compile the actual production vtable installer without the renderer's unrelated dependencies."""
+"""Compile the fallback C++ vtable installer without the renderer's unrelated dependencies."""
 from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[2]
 source = (root / 'src/Hooks/DepthCapture.cpp').read_text(encoding='utf-8')
 start = source.index('bool PatchVtableMethod(')
-end = source.index('\nstatic void RecordEclQueue', start)
+end = source.index('\n}\n', start) + len('\n}\n')
 preamble = '''#include <windows.h>
 #include <cstdint>
 #include <mutex>

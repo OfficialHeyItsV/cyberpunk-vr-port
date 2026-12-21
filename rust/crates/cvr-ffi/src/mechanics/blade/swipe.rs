@@ -121,6 +121,15 @@ pub(super) struct Turn {
     since: f64,
 }
 
+/// Only the reversal signal of an already verified controller path.
+/// Keep the same 1 cm rounding margin below the single-tick limit at
+/// short intervals too. Never shorten the sweep, impulse or thrust.
+pub(in crate::mechanics) fn direction_sample(motion: V4, translation: f64, seconds: f64) -> V4 {
+    if !(0.004..=0.100).contains(&seconds) { return motion; }
+    let limit = (tracked_limit(seconds) - 0.01).max(0.45);
+    if translation > limit { mul(&motion, (limit / translation) as f32) } else { motion }
+}
+
 impl Turn {
     // A hit on the arm and a second contact on the chest a frame later
     // belong to one pass. A crossed and cleared return needs no time gate.
@@ -281,4 +290,22 @@ pub(super) fn surface_gap(point: &V4, a: &V4, b: &V4, c: &V4, d: &V4) -> f32 {
         gap = gap.min(dist(point, &super::closest(point, &root, &tip)));
     }
     gap
+}
+
+#[cfg(test)]
+mod reversal_tests {
+    use super::*;
+
+    #[test]
+    fn fast_return_rearms_only_after_the_tracking_check() {
+        let previous = [-0.35, 0., 0., 0.];
+        let delta = [0.88, 0., 0., 0.];
+        // An unverified jump that spans the whole arc must stay rejected.
+        assert!(!Turn::begin(previous, 0.).returned_sample(delta, 0.078, 0.008));
+        // This 8 ms game tick had a separate, verified intermediate grip.
+        let turn = direction_sample(delta, 0.88, 0.008);
+        assert!(!Turn::begin(previous, 0.).returned_sample(turn, 0.012, 0.008));
+        assert!(!Turn::begin(delta, 0.).returned_sample(turn, 0.078, 0.008));
+        assert!(Turn::begin(previous, 0.).returned_sample(turn, 0.078, 0.008));
+    }
 }

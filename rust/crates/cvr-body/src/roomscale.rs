@@ -362,6 +362,13 @@ impl Default for Movement {
     }
 }
 
+// The C++ test facade allocates this object and reads its prefix directly.
+// Check its trailing field too. Size alone would miss some layout changes.
+const _: () = {
+    assert!(std::mem::offset_of!(Movement, eye_from_neck) == 108);
+    assert!(std::mem::size_of::<Movement>() == 120);
+};
+
 impl Movement {
     pub const MAX_AGE_US: u64 = 250000;
     pub const MAX_STEP_METRES: f32 = 0.5;
@@ -410,7 +417,17 @@ impl Movement {
             step.reason = Reason::Stale;
             return step;
         }
+        // After a hitch the new head becomes the movement baseline without
+        // a capsule step. Rebase the camera by the same amount, preserving
+        // any pre-existing wall lead. A new origin or deliberate suspension
+        // has no continuous active walk to rebase.
+        if strict && allowed && self.active && gap {
+            self.consumed = self.consumed + (sample.head - self.previous);
+        }
         if !allowed || !dt.is_finite() || dt <= 0.000001 || dt > 0.25 {
+            // Rest neck is previous - consumed - pending. Retire refused
+            // motion once so it neither shifts the neck nor replays on resume.
+            self.consumed = self.consumed + self.pending;
             self.pending = Vec2::default();
             self.follow.reset();
             self.previous = sample.head;
@@ -625,4 +642,90 @@ pub fn physical_velocity(native: Vec2, physical: Vec2, resolved_velocity: Vec2, 
         accepted = physical - lost * clamp(dot(physical, lost) / lost2, 0.0, 1.0);
     }
     accepted * (1.0 / dt)
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    fn sample(t: u64, forward: f32) -> Sample {
+        Sample {
+            head: v2(0.0, forward),
+            stamp_us: t,
+            sequence: t,
+            valid: true,
+            origin: 1,
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn long_frame_does_not_leave_a_permanent_offset_or_walk_across_the_gap() {
+        for dt in [0.011, 0.351] {
+            let mut m = Movement::default();
+            let tick = |m: &mut Movement, s: Sample, dt| m.begin(&s, s.stamp_us, dt, 1., 0., true, 0., true);
+            tick(&mut m, sample(1000, 0.), 0.011);
+            let walk = tick(&mut m, sample(12000, 0.4772), 0.011);
+            m.complete_all(&walk);
+            assert!((m.consumed(1).y - 0.4772).abs() < 1e-5);
+
+            // A long frame while the user steps back. The lost motion
+            // must neither move the capsule nor shift the body at rest.
+            let resumed = tick(&mut m, sample(363000, 0.), dt);
+            assert_eq!(resumed.world, Vec2::default());
+            assert!(m.consumed(1).y.abs() < 1e-5);
+            assert!(m.rest_neck(1).unwrap().y.abs() < 1e-5);
+            tick(&mut m, sample(374000, 0.), 0.011);
+            let next = tick(&mut m, sample(385000, 0.05), 0.011);
+            assert!((next.raw.y - 0.05).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_hitch_preserves_wall_lead_and_explicit_suspension() {
+        let mut m = Movement::default();
+        let tick = |m: &mut Movement, s: Sample| m.begin(&s, s.stamp_us, 0.011, 1., 0., true, 0., true);
+        tick(&mut m, sample(1000, 0.));
+        let step = tick(&mut m, sample(12000, 0.15));
+        m.complete(&step, Vec2::default(), LeadLimit::default());
+        let lead = m.pending();
+        assert!(lead.y > 0.);
+        let resumed = tick(&mut m, sample(500000, 0.25));
+        assert_eq!(resumed.world, Vec2::default());
+        assert_eq!(m.pending(), lead);
+        let consumed = m.consumed(1);
+        m.suspend();
+        tick(&mut m, sample(900000, 0.));
+        assert_eq!(m.consumed(1), consumed);
+    }
+
+    #[test]
+    fn suspension_cancels_refused_motion_without_moving_the_rest_neck() {
+        let mut m = Movement::default();
+        let frame = |m: &mut Movement, s: Sample, allowed| m.begin(&s, s.stamp_us, 0.011, 1., 0., allowed, 0., true);
+        frame(&mut m, sample(1000, 0.), true);
+        let step = frame(&mut m, sample(12000, 0.092), true);
+        m.complete(&step, Vec2::default(), LeadLimit::default());
+        assert!(m.pending().y > 0.);
+        let before = m.rest_neck(1).unwrap().y;
+        frame(&mut m, sample(23000, 0.112), false);
+        assert_eq!(m.pending(), Vec2::default());
+        assert!((m.rest_neck(1).unwrap().y - before - 0.020).abs() < 1e-6);
+        frame(&mut m, sample(34000, 0.112), true);
+        let resumed = frame(&mut m, sample(45000, 0.112), true);
+        assert_eq!(resumed.world, Vec2::default());
+    }
+
+    #[test]
+    fn recenter_and_regular_walk_do_not_inherit_old_tracking() {
+        let mut m = Movement::default();
+        let tick = |m: &mut Movement, s: Sample| m.begin(&s, s.stamp_us, 0.011, 1., 0., true, 0., true);
+        tick(&mut m, sample(1000, 0.2));
+        let step = tick(&mut m, sample(12000, 0.32));
+        assert!((step.raw.y - 0.12).abs() < 1e-5);
+        m.complete_all(&step);
+        let origin = Sample { origin: 2, ..sample(500000, -0.15) };
+        assert_eq!(tick(&mut m, origin).reason, Reason::Baseline);
+        assert_eq!(m.consumed(2), Vec2::default());
+    }
 }

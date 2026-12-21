@@ -480,7 +480,15 @@ impl Ref {
     fn as_raw(&self) -> *mut c_void {
         self.0 as *mut c_void
     }
-    unsafe fn state(&self) -> &mut State {
+    // SAFETY: the caller holds the views lock and this is a State reference.
+    unsafe fn state(&self) -> &State {
+        match unsafe { &(*self.0).payload } {
+            Payload::State(c) => unsafe { &*c.get() },
+            _ => unreachable!(),
+        }
+    }
+    // SAFETY: the same lock must also exclude all reads through other COM references.
+    unsafe fn state_mut(&mut self) -> &mut State {
         match unsafe { &(*self.0).payload } {
             Payload::State(c) => unsafe { &mut *c.get() },
             _ => unreachable!(),
@@ -1218,8 +1226,8 @@ unsafe fn process(
     if in_flat_menu() || (crate::engine_stereo::enabled() && stereo_eye < 0) {
         // Keep private RR textures & NGX contexts resident across menu open/close (matching foveated_dlss.rs)
         // and only mark `first = true` so temporal history resets cleanly on return.
-        if let Some(v) = &g.views[eye] {
-            unsafe { v.state() }.first = true;
+        if let Some(v) = &mut g.views[eye] {
+            unsafe { v.state_mut() }.first = true;
         }
         g.native_reset[eye] = true;
         set_message("Native RR");
@@ -1244,16 +1252,16 @@ unsafe fn process(
     let mut out_fmt = DXGI_FORMAT(0);
     let mut config = RrFeatureConfig::default();
     if !unsafe { read_rr_source(params, &mut source, &mut output_origin, &mut in_fmts, &mut out_fmt, &mut config) } {
-        if let Some(v) = &g.views[eye] {
-            unsafe { v.state() }.first = true;
+        if let Some(v) = &mut g.views[eye] {
+            unsafe { v.state_mut() }.first = true;
         }
         set_message("Unsupported RR inputs; native rendering");
         return fallback_native(g, true);
     }
     if !g.game_features.find(handle as usize, params as usize, pose.view, &mut config) {
         if g.game_features.has_matching_config(&config) {
-            if let Some(v) = &g.views[eye] {
-                unsafe { v.state() }.first = true;
+            if let Some(v) = &mut g.views[eye] {
+                unsafe { v.state_mut() }.first = true;
             }
             set_message("Waiting for game RR configuration; native rendering");
             return fallback_native(g, false);
@@ -1298,10 +1306,10 @@ unsafe fn process(
         0
     };
     let periph_upscale = CyberpunkVR_FoveatedRrPeriphUpscale.load(Relaxed) != 0;
-    let stale = match &g.views[eye] {
+    let stale = match &mut g.views[eye] {
         None => true,
         Some(r) => {
-            let s = unsafe { r.state() };
+            let s = unsafe { r.state_mut() };
             let dims_or_cfg_changed = (device_raw != 0 && s.device_raw != device_raw)
                 || s.render_w != source.render_w
                 || s.render_h != source.render_h
@@ -1350,12 +1358,12 @@ unsafe fn process(
             HAS_VIEWS.store(true, Ordering::Release);
         }
     }
-    let Some(state_ref) = g.views[eye].clone().filter(|s| keep(l, s)) else {
+    let Some(mut state_ref) = g.views[eye].clone().filter(|s| keep(l, s)) else {
         set_message("Foveated RR resource init failed");
         return fallback_native(g, true);
     };
     let _private_commands = cvr_host::probe::Internal::new();
-    let state = unsafe { state_ref.state() };
+    let state = unsafe { state_ref.state_mut() };
     state.settings = settings;
     state.effective_offset = [eff_ox, eff_oy];
     let reset = state.first || unsafe { integer(params, c"Reset", 0) } != 0;

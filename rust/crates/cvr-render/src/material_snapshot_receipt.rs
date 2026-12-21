@@ -371,9 +371,16 @@ unsafe extern "system" fn receipt_release(this: *mut c_void) -> u32 {
 }
 struct Held(*mut Receipt);
 impl Held {
-    fn get(&self) -> &mut Receipt {
-        // SAFETY: a live receipt (one recording thread at a time, as the C++ used it).
+    /// # Safety
+    /// Hold the only access to the receipt until this borrow ends.
+    /// The COM reference keeps the allocation live but does not serialize recording.
+    unsafe fn get_mut(&mut self) -> &mut Receipt {
+        // SAFETY: the caller establishes exclusivity as described above.
         unsafe { &mut *self.0 }
+    }
+    fn get(&self) -> &Receipt {
+        // SAFETY: this holder keeps the receipt live for the borrow.
+        unsafe { &*self.0 }
     }
     fn raw(&self) -> *mut c_void {
         self.0.cast()
@@ -385,9 +392,9 @@ impl Drop for Held {
         unsafe { receipt_release(self.0.cast()) };
     }
 }
-fn arena_of<'a>(owner: &Receipt) -> &'a mut Storage {
+fn arena_of(owner: &Receipt) -> &Storage {
     // SAFETY: the receipt owns a storage reference (a separate object).
-    unsafe { &mut *owner.arena.cast::<Storage>() }
+    unsafe { &*owner.arena.cast::<Storage>() }
 }
 /// SameAllocation: both known and alike in every identity field.
 fn same_allocation(a: &Allocation, b: &Allocation) -> bool {
@@ -698,7 +705,7 @@ fn capture(list: *mut c_void, root: u64, source: &Backing, parent: &GraphParentR
     {
         return false;
     }
-    let held = Held(Box::into_raw(Box::new(Receipt {
+    let mut held = Held(Box::into_raw(Box::new(Receipt {
         vtbl: &RECEIPT_VTBL,
         references: AtomicU32::new(1),
         arena: add_ref(arena),
@@ -720,7 +727,8 @@ fn capture(list: *mut c_void, root: u64, source: &Backing, parent: &GraphParentR
         complete: false,
         queue: core::ptr::null_mut(),
     })));
-    let o = held.get();
+    // SAFETY: the new receipt is still private to this producer.
+    let o = unsafe { held.get_mut() };
     set_failure(failure::CREATION);
     match query_creation(source.binding.resource) {
         Some(creation) => o.creation = creation,
@@ -780,6 +788,8 @@ fn capture(list: *mut c_void, root: u64, source: &Backing, parent: &GraphParentR
         return false;
     };
     set_failure(failure::RETENTION);
+    // End the exclusive preparation borrow before the COM retain.
+    let o = held.get();
     let keep = [held.raw(), source.binding.resource, o.arena];
     // SAFETY: a live list; all three are live COM objects.
     if !unsafe { cvr_gpu_keep_command_resources(list, keep.as_ptr(), keep.len()) } {
@@ -801,7 +811,8 @@ fn capture(list: *mut c_void, root: u64, source: &Backing, parent: &GraphParentR
             unsafe { l.CopyBufferRegion(destination, start, from, source.source_offset, source.view_bytes) };
         }
     }
-    o.recorded = true;
+    // SAFETY: this producer still owns recording until the output is published.
+    unsafe { held.get_mut() }.recorded = true;
     s.bytes = start + padded;
     // SAFETY: the receipt; the output takes its own reference.
     unsafe { receipt_add_ref(held.raw()) };
@@ -825,10 +836,11 @@ pub unsafe extern "C-unwind" fn cvr_mbsn_validate_submission(copy: *const Copy, 
     // SAFETY: as documented.
     let copy = unsafe { &*copy };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(held) = owner(copy) else {
+        let Some(mut held) = owner(copy) else {
             return false;
         };
-        let o = held.get();
+        // SAFETY: the recording thread has exclusive access during this call.
+        let o = unsafe { held.get_mut() };
         let arena = arena_of(o);
         let source = &o.source.0;
         // SAFETY: the receipt's lease and a live queue.
@@ -872,10 +884,11 @@ pub unsafe extern "C-unwind" fn cvr_mbsn_ready(
 ) -> bool {
     // SAFETY: as documented.
     let (copy, recording) = unsafe { (&*copy, &*recording) };
-    let Some(held) = owner(copy) else {
+    let Some(mut held) = owner(copy) else {
         return false;
     };
-    let o = held.get();
+    // SAFETY: the recording thread has exclusive access during this call.
+    let o = unsafe { held.get_mut() };
     let arena = arena_of(o);
     if !o.validated
         || arena.failed

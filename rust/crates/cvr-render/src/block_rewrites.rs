@@ -1524,7 +1524,7 @@ pub unsafe extern "C" fn cvr_expo_env_write(
     {
         out[64 + 4 * k..68 + 4 * k].copy_from_slice(&v.to_ne_bytes());
     }
-    for (k, v) in [fade, gain, limit * 0.693_147_18].iter().enumerate() {
+    for (k, v) in [fade, gain, limit * std::f32::consts::LN_2].iter().enumerate() {
         out[80 + 4 * k..84 + 4 * k].copy_from_slice(&v.to_ne_bytes());
     }
     put_u32(out, 92, mode);

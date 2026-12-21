@@ -843,6 +843,48 @@ fn dot3(a: &V3, b: &V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Apply the head motion since capsule placement exactly once per fresh solve.
+/// The same dead-zone sample must govern the correction and the long-tick guard.
+///
+/// # Safety
+/// Called only by the pose writer with live tracking data. The caller owns the
+/// per-solve tick and bend offsets until the replay cache is published.
+unsafe fn align_body_orbit(orbit: &mut V3, recipe: &AnchorRecipe, yaw: f32, hmd: &V3) {
+    super::state::s_bodyTickOffset = [0.0; 2];
+    super::state::s_bodyBendOffset = [0.0; 2];
+    if orbit[0].is_nan() {
+        return;
+    }
+    let scale = cvr_camera::anchor::body_orbit_scale(recipe);
+    let to_model = |x: f32, y: f32| {
+        cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: x * scale, y: y * scale, z: 0.0 }, yaw)
+    };
+    let zones = super::roomscale_move::body_dead_zone_offset();
+    if let Some(zone) = &zones {
+        let d = to_model(zone.x, zone.y);
+        orbit[0] += d.x;
+        orbit[1] += d.y;
+    }
+    let Some((eye, bend)) = super::roomscale_move::strict_tick_eye_and_bend() else { return };
+    let dx = hmd[0] - eye.x;
+    let dy = -hmd[2] - eye.y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    // Above the ordinary 25 cm cutoff only a strict on-foot pair may bridge a long frame.
+    let paired = crate::body_place::paired_tick_valid(distance, cvr_cpp_vrik_fbt_body_active(), zones.is_some());
+    if distance.is_finite() && (distance < 0.25 || paired) {
+        let d = to_model(dx, dy);
+        orbit[0] += d.x;
+        orbit[1] += d.y;
+        super::state::s_bodyTickOffset = [d.x, d.y];
+    }
+    // Keep the independent 65 cm bend guard across a capsule rebase.
+    let length = (bend.x * bend.x + bend.y * bend.y).sqrt();
+    if length.is_finite() && length < 0.65 {
+        let d = to_model(bend.x, bend.y);
+        super::state::s_bodyBendOffset = [d.x, d.y];
+    }
+}
+
 /// THE FRESH SOLVE: the camera, the body under the HMD, the shoulders, both arms built in the view frame and solved,
 /// the holster distances, and the cache the rest of the batch replays.
 #[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
@@ -979,52 +1021,7 @@ unsafe fn fresh_solve(bone_buf: *mut u8, track_buf: usize, track_count: u32, pos
             if have_rest_neck { Some(&rest_neck_vector) } else { None });
         body_orbit_model_v[0] = orbit.x;
         body_orbit_model_v[1] = orbit.y;
-        // The visible body's dead zones (off by default): off the neck the orbit stands it under, tracking axes to model
-        // axes as the rest neck goes into the orbit.
-        if orbit.x == orbit.x {
-            if let Some(zones) = super::roomscale_move::body_dead_zone_offset() {
-                let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
-                let d = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: zones.x * s, y: zones.y * s, z: 0.0 },
-                    native_tracking_yaw - body_yaw);
-                body_orbit_model_v[0] += d.x;
-                body_orbit_model_v[1] += d.y;
-            }
-        }
-        // THE BODY UNDER THE RENDERED HEAD, EVERY FRAME (strict roomscale; main's 0.2.3: the body jerked while walking).
-        // The capsule is placed from the head sample its tick took; ticks and head samples do not pair one to one, so
-        // walking the capsule moved 0, 0, then 30 mm a tick while the camera -- this frame's head -- moved evenly. The body
-        // now stands under this frame's head: the capsule's place plus the head's motion since the sample it was placed
-        // from (this frame's residual less the eye's then), as BONELAB's body is pulled under the head every tick.
-        super::state::s_bodyTickOffset = [0.0; 2];
-        super::state::s_bodyBendOffset = [0.0; 2];
-        if orbit.x == orbit.x {
-            if let Some((tick_eye, tick_bend)) = super::roomscale_move::strict_tick_eye_and_bend() {
-                let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
-                let since = [hmd_pos_base[0] - tick_eye.x, -hmd_pos_base[2] - tick_eye.y];
-                let len = (since[0] * since[0] + since[1] * since[1]).sqrt();
-                // A stale delta across a capsule rebase must not be added
-                // to the absolute eye target. Reject the delta independently.
-                let valid_tick = crate::body_place::paired_tick_valid(
-                    len,
-                    cvr_cpp_vrik_fbt_body_active(),
-                    super::roomscale_move::body_dead_zone_offset().is_some(),
-                );
-                if len.is_finite() && (len < 0.25 || valid_tick) {
-                    let s = cvr_camera::anchor::body_orbit_scale(&hand_recipe);
-                    let d = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: since[0] * s, y: since[1] * s, z: 0.0 },
-                        native_tracking_yaw - body_yaw);
-                    body_orbit_model_v[0] += d.x;
-                    body_orbit_model_v[1] += d.y;
-                    super::state::s_bodyTickOffset = [d.x, d.y];
-                }
-                let blen = (tick_bend.x * tick_bend.x + tick_bend.y * tick_bend.y).sqrt();
-                if blen.is_finite() && blen < 0.65 {
-                    let bd = cvr_camera::anchor::rotate_anchor_yaw(AnchorVector { x: tick_bend.x * s, y: tick_bend.y * s, z: 0.0 },
-                        native_tracking_yaw - body_yaw);
-                    super::state::s_bodyBendOffset = [bd.x, bd.y];
-                }
-            }
-        }
+        align_body_orbit(&mut body_orbit_model_v, &hand_recipe, native_tracking_yaw - body_yaw, &hmd_pos_base);
         let base = AnchorVector { x: paired_body_base[0], y: paired_body_base[1], z: paired_body_base[2] };
         let head_q = Quat { x: hmd_rel[0], y: hmd_rel[1], z: hmd_rel[2], w: hmd_rel[3] };
         let pitch = Quat { x: g_headingPitchS, y: 0.0, z: 0.0, w: g_headingPitchC };

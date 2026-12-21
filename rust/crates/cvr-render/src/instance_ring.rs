@@ -96,17 +96,12 @@ const _: () = assert!(core::mem::size_of::<QueryOut>() == 192);
 
 // ---- the C ABI (the C++ face, include/Render/NativeInstanceRing.hpp) ----------------------------------------------
 
-fn ledger<'a>(p: *mut c_void) -> &'a mut Ledger {
-    // SAFETY: a ledger from cvr_instance_ring_new, used by its one caller at a time.
-    unsafe { &mut *(p as *mut Ledger) }
-}
-fn r<'a, T>(p: *const T) -> &'a T {
-    // SAFETY: the C++ face's live argument.
-    unsafe { &*p }
-}
+/// # Safety
+/// `limits` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_new(limits: *const Limits) -> *mut c_void {
-    let mut ledger = Ledger::new(*r(limits));
+pub unsafe extern "C" fn cvr_instance_ring_new(limits: *const Limits) -> *mut c_void {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    let mut ledger = Ledger::new(unsafe { *limits });
     ledger.set_presence_hook(presence_token);
     Box::into_raw(Box::new(ledger)).cast()
 }
@@ -119,37 +114,57 @@ pub unsafe extern "C" fn cvr_instance_ring_free(p: *mut c_void) {
         drop(unsafe { Box::from_raw(p as *mut Ledger) });
     }
 }
+/// # Safety
+/// `a` must be live and readable.
+/// The output must be writable and must not alias the inputs.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_range(
+pub unsafe extern "C" fn cvr_instance_ring_range(
     a: *const RingObservation,
     absolute: u64,
     first: u32,
     instances: u32,
     out: *mut Range,
 ) -> bool {
-    let range = instance_range(r(a), absolute, first, instances);
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    let range = instance_range(unsafe { &*a }, absolute, first, instances);
     // SAFETY: the caller's output.
     unsafe { *out = range.unwrap_or_default() };
     range.is_some()
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_observe(p: *mut c_void, a: *const RingObservation) -> Status {
-    ledger(p).observe(r(a))
+pub unsafe extern "C" fn cvr_instance_ring_observe(
+    p: *mut c_void,
+    a: *const RingObservation,
+) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.observe(unsafe { &*a })
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `scope` must be live and readable.
+/// The output must be writable and must not alias the inputs.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_begin(
+pub unsafe extern "C" fn cvr_instance_ring_begin(
     p: *mut c_void,
     a: *const RingObservation,
     scope: *const Scope,
     out: *mut WriterTicket,
 ) -> Status {
-    let (status, ticket) = ledger(p).begin(r(a), r(scope));
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    let (status, ticket) =
+        unsafe { &mut *p.cast::<Ledger>() }.begin(unsafe { &*a }, unsafe { &*scope });
     // SAFETY: the caller's output.
     unsafe { *out = ticket };
     status
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `ticket` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_qualify_write(
+pub unsafe extern "C" fn cvr_instance_ring_qualify_write(
     p: *mut c_void,
     a: *const RingObservation,
     ticket: *const WriterTicket,
@@ -157,43 +172,72 @@ pub extern "C" fn cvr_instance_ring_qualify_write(
     first: u32,
     instances: u32,
 ) -> Status {
-    ledger(p).qualify_write(r(a), r(ticket), absolute, first, instances)
-}
-#[no_mangle]
-pub extern "C" fn cvr_instance_ring_validate_write(
-    p: *mut c_void,
-    ticket: *const WriterTicket,
-) -> Status {
-    ledger(p).validate_write(r(ticket))
-}
-#[no_mangle]
-pub extern "C" fn cvr_instance_ring_discard_completed(
-    p: *mut c_void,
-    ticket: *const WriterTicket,
-) -> Status {
-    ledger(p).discard_completed(r(ticket))
-}
-#[no_mangle]
-pub extern "C" fn cvr_instance_ring_invalidate_physical(
-    p: *mut c_void,
-    a: *const RingObservation,
-    first: u32,
-    instances: u32,
-) -> Status {
-    ledger(p).invalidate_physical(r(a), first, instances)
-}
-#[no_mangle]
-pub extern "C" fn cvr_instance_ring_finish_unobserved(
-    p: *mut c_void,
-    a: *const RingObservation,
-    ticket: *const WriterTicket,
-    first: u32,
-    instances: u32,
-) -> Status {
-    ledger(p).finish_unobserved(r(a), r(ticket), first, instances)
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.qualify_write(
+        unsafe { &*a },
+        unsafe { &*ticket },
+        absolute,
+        first,
+        instances,
+    )
 }
 /// # Safety
-/// `bytes` holds `len` bytes.
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `ticket` must be live and readable.
+#[no_mangle]
+pub unsafe extern "C" fn cvr_instance_ring_validate_write(
+    p: *mut c_void,
+    ticket: *const WriterTicket,
+) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.validate_write(unsafe { &*ticket })
+}
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `ticket` must be live and readable.
+#[no_mangle]
+pub unsafe extern "C" fn cvr_instance_ring_discard_completed(
+    p: *mut c_void,
+    ticket: *const WriterTicket,
+) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.discard_completed(unsafe { &*ticket })
+}
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a` must be live and readable.
+#[no_mangle]
+pub unsafe extern "C" fn cvr_instance_ring_invalidate_physical(
+    p: *mut c_void,
+    a: *const RingObservation,
+    first: u32,
+    instances: u32,
+) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.invalidate_physical(unsafe { &*a }, first, instances)
+}
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `ticket` must be live and readable.
+#[no_mangle]
+pub unsafe extern "C" fn cvr_instance_ring_finish_unobserved(
+    p: *mut c_void,
+    a: *const RingObservation,
+    ticket: *const WriterTicket,
+    first: u32,
+    instances: u32,
+) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.finish_unobserved(
+        unsafe { &*a },
+        unsafe { &*ticket },
+        first,
+        instances,
+    )
+}
+/// # Safety
+/// Exclusive access to a live ledger, readable observation and completed writer.
+/// A non-null byte buffer must be readable for the supplied length.
 #[no_mangle]
 pub unsafe extern "C" fn cvr_instance_ring_complete(
     p: *mut c_void,
@@ -208,54 +252,84 @@ pub unsafe extern "C" fn cvr_instance_ring_complete(
     } else {
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
-    ledger(p).complete(r(a), r(completed), bytes)
+    // SAFETY: the ledger and inputs belong to this call.
+    unsafe { &mut *p.cast::<Ledger>() }.complete(unsafe { &*a }, unsafe { &*completed }, bytes)
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `publication` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_publish(
+pub unsafe extern "C" fn cvr_instance_ring_publish(
     p: *mut c_void,
     a: *const RingObservation,
     publication: *const Publication,
 ) -> Status {
-    ledger(p).publish(r(a), r(publication))
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.publish(unsafe { &*a }, unsafe { &*publication })
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_restart_observation(
+pub unsafe extern "C" fn cvr_instance_ring_restart_observation(
     p: *mut c_void,
     a: *const RingObservation,
 ) -> Status {
-    ledger(p).restart_observation(r(a))
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.restart_observation(unsafe { &*a })
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `active` must be readable when present. Only `active` may be null.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_reuse(
+pub unsafe extern "C" fn cvr_instance_ring_reuse(
     p: *mut c_void,
     a: *const RingObservation,
     absolute: u64,
     instances: u32,
     active: *const WriterTicket,
 ) -> Status {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
     // SAFETY: the caller's optional writer.
-    ledger(p).reuse(r(a), absolute, instances, unsafe { active.as_ref() })
+    unsafe { &mut *p.cast::<Ledger>() }.reuse(unsafe { &*a }, absolute, instances, unsafe {
+        active.as_ref()
+    })
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_unknown(p: *mut c_void, ring: u64) {
-    ledger(p).unknown(ring);
+pub unsafe extern "C" fn cvr_instance_ring_unknown(p: *mut c_void, ring: u64) {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.unknown(ring);
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_destroy(p: *mut c_void, ring: u64) {
-    ledger(p).destroy(ring);
+pub unsafe extern "C" fn cvr_instance_ring_destroy(p: *mut c_void, ring: u64) {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.destroy(ring);
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_reset(p: *mut c_void) {
-    ledger(p).reset();
+pub unsafe extern "C" fn cvr_instance_ring_reset(p: *mut c_void) {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.reset();
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `a`, `request` must be live and readable.
+/// The output must be writable and must not alias the inputs.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_query(
+pub unsafe extern "C" fn cvr_instance_ring_query(
     p: *mut c_void,
     a: *const RingObservation,
     request: *const ReadRequest,
     out: *mut QueryOut,
 ) -> Status {
-    let (status, candidate) = ledger(p).query(r(a), r(request));
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    let (status, candidate) =
+        unsafe { &mut *p.cast::<Ledger>() }.query(unsafe { &*a }, unsafe { &*request });
     let publication = *candidate.published();
     let (payload, offset, bytes) = candidate.into_payload();
     // SAFETY: the caller's output.
@@ -272,19 +346,26 @@ pub extern "C" fn cvr_instance_ring_query(
     };
     status
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
+/// `ticket` must be live and readable.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_presence(
+pub unsafe extern "C" fn cvr_instance_ring_presence(
     p: *mut c_void,
     ticket: *const WriterTicket,
 ) -> *mut c_void {
-    ledger(p)
-        .presence_token(r(ticket))
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }
+        .presence_token(unsafe { &*ticket })
         .and_then(|token| token.downcast_ref::<Presence>())
         .map_or(core::ptr::null_mut(), |presence| presence.0)
 }
+/// # Safety
+/// Exclusive access to a live ledger from `cvr_instance_ring_new`.
 #[no_mangle]
-pub extern "C" fn cvr_instance_ring_live_cpu_bytes(p: *mut c_void) -> usize {
-    ledger(p).live_cpu_bytes()
+pub unsafe extern "C" fn cvr_instance_ring_live_cpu_bytes(p: *mut c_void) -> usize {
+    // SAFETY: the caller guarantees the live, non-aliasing arguments.
+    unsafe { &mut *p.cast::<Ledger>() }.live_cpu_bytes()
 }
 /// One more reference to a payload.
 ///

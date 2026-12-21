@@ -38,7 +38,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // ---- the heading
 
 /// The intro's free-look cone (rad) either side of its heading.
-pub const FREE_LOOK_CONE: f32 = 1.5707963;
+pub const FREE_LOOK_CONE: f32 = std::f32::consts::FRAC_PI_2;
 
 /// A head pose that was located (SpaceQuad.hpp LocatedPose): the first frames of a session can be presented before any
 /// locate, with the zero pose.

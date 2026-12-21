@@ -178,11 +178,11 @@ pub unsafe extern "C" fn VRIK_LatchViewPacket() {
                     *sh.add(149) = ctr;
                     let d = *sh.add(146);
                     let mut pre = g_viewPkt[8] - *sh.add(148);
-                    while pre > 3.14159265 {
-                        pre -= 6.28318531;
+                    while pre > std::f32::consts::PI {
+                        pre -= std::f32::consts::TAU;
                     }
-                    while pre < -3.14159265 {
-                        pre += 6.28318531;
+                    while pre < -std::f32::consts::PI {
+                        pre += std::f32::consts::TAU;
                     }
                     let pkt_is_pre_snap = pre > -0.035 && pre < 0.035; // ~2deg
                     if (d > 1e-4 || d < -1e-4) && pkt_is_pre_snap {

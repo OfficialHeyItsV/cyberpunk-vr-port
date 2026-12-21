@@ -1,6 +1,6 @@
 # Engineering stabilization · 2.50
 
-Baseline `e76db1b8` on the isolated r170 checkout. Preserve the user's AGENTS.md, 2.50 compatibility, pinned toolchain, real runtime and loader guards. No source publication or production deployment. The isolated test profile has separate authorization for temporary validation only.
+The r173 review compares the isolated build against r172 (`b6897f1a`). See [the r173 checklist](#r173-checklist) for the current status. Earlier entries below record the original r170 maintenance pass at `e76db1b8` and its original deployment restrictions.
 
 Status uses [x] for verified work, [ ] for open work. Evidence paths are relative to the local validation folder described in TESTING.md. Recheck after changing an owner or a platform assumption.
 
@@ -48,3 +48,17 @@ Status uses [x] for verified work, [ ] for open work. Evidence paths are relativ
 - [ ] Native blockers remain. 28 projects do not build fully, including 15 with link errors. Sixteen failed names reproduce on the earlier clean baseline. The pose reference guard rejects the available image. Preserve the exclusion until an exact supported fixture is available.
 - [ ] Four Python fixtures (grip API, support points, old owner lookup, weapon balance) and the Lua world-stop fixture remain red. Check ownership and data provenance before changing expectations.
 - [ ] Headset acceptance and longer frame-time sampling remain open. See TESTING.md. Keep hands-on and simulator conclusions separate.
+
+## r173 checklist
+
+- [x] **World changes and finishers.** Tag spawn callbacks with the originating world before an ID can be reused. Check the delayed callback against an ID reused after detach. Move selected engine calls outside the finisher lock and preserve the two-tick impulse delay and FIFO order. Reuse contact storage in the common case. Preserve contacts queued during callbacks.
+- [x] **Room movement.** Reproduced displacement after a long frame and after pausing against a wall. Protected both cases. Corrected the movement ABI in the native test and fallback. Rust and C++ movement traces now agree.
+- [x] **Melee.** Validate real controller samples around a fast return stroke, including callbacks that arrive before the endpoint. Keep off-axis, tracking discontinuity and missing-sample controls. Review simultaneous Mantis pulses separately from sustained contact.
+- [x] **Rendering.** Claim completed replay state before reading. Narrow mutable access to the reservation in the affected owners. Document selected Rust pointer contracts without changing the native calling convention.
+- [x] **Maintenance.** Separate vehicle settings parsing, scanner button routing, magazine claims and body offsets. Keep their existing state owners. No new configuration, loader changes or runtime dependencies.
+- [x] **Test infrastructure.** Correct grip, Windows lookup, optics, weapon-cycle, overlay and startup fixtures. Restore capture identity test coverage. Check the shipped DLL against the packaged copy.
+- [ ] **Session lifecycle.** The world tag guards callbacks across detach. Verify engine registration re-entry and unusual cancellation order before changing registration or unregistering more aggressively.
+- [ ] **Contact and performance.** Investigate remaining intermittent contacts with simultaneous controller, hit-shape and effect data. Keep geometry checks intact. Measure longer hardware sessions and GPU completion before changing mirror retirement or pacing.
+- [ ] **Tooling.** Clippy errors fell from 143 to 83 in the workspace and 197 to 93 in the plugin configuration. The counts overlap. Review pointer contracts at both ends before changing more signatures. Release Rust warnings fell from 66 to 65. The same 1,067 files fail formatting. Standalone engine-enabled rig tests still need a host for 786 external symbols.
+- [ ] **Native fixtures.** 39 of 64 projects built fully. Of 1,201 registered cases, 664 passed, 14 failed, three were blocked by prerequisites and 520 lacked a runnable command. All 14 failures were also present in the earlier stabilization run. Retain the guards for incompatible binaries. Investigate camera and policy parity, floor reach, weapon rig, driving, launcher, story callback, sharpening, sRGB and foveation separately.
+- [ ] **Remaining validation.** All 169 selected Python drivers exited successfully, with three cases skipped for missing shader evidence. Nineteen of 20 Lua fixtures passed on current code. The legacy world-stop fixture passes only with its original solver. Retain manual acceptance in [TESTING.md](TESTING.md#manual-acceptance).

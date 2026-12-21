@@ -26,7 +26,6 @@ use super::menu_rt as r;
 use crate::script_call::Value;
 use crate::script_hooks::Call;
 use cvr_settings::melee_force as mf;
-use red4ext_abi::cname::CName;
 use red4ext_abi::handle::Handle;
 use std::sync::Mutex;
 

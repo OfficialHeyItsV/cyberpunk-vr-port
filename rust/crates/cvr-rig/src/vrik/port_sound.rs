@@ -265,7 +265,7 @@ fn make_loop(pcm: &mut Pcm, from: f32, to: f32, crossfade: f32) {
     let blend = (0.0f64.max(crossfade as f64 * rate as f64) as u32).min(begin).min(end - begin);
     for i in 0..blend {
         let t = (i as f64 + 0.5) / blend as f64;
-        let (fade_in, fade_out) = ((t * 1.5707963267948966).sin(), (t * 1.5707963267948966).cos());
+        let (fade_in, fade_out) = ((t * std::f64::consts::FRAC_PI_2).sin(), (t * std::f64::consts::FRAC_PI_2).cos());
         for c in 0..channels as usize {
             let tail = (end - blend + i) as usize * channels as usize + c;
             let lead = (begin - blend + i) as usize * channels as usize + c;
@@ -406,7 +406,7 @@ unsafe fn apply_filter(v: &Voice) {
         OneOverQ: 1.0,
     };
     if let (true, Some(pcm)) = (v.lowpass > 0.0, v.pcm.as_ref()) {
-        p.Frequency = XAUDIO2_MAX_FILTER_FREQUENCY.min((2.0 * (3.141592653589793 * v.lowpass as f64 / pcm.format.nSamplesPerSec as f64).sin()) as f32);
+        p.Frequency = XAUDIO2_MAX_FILTER_FREQUENCY.min((2.0 * (std::f64::consts::PI * v.lowpass as f64 / pcm.format.nSamplesPerSec as f64).sin()) as f32);
     }
     let _ = voice.SetFilterParameters(&p, 0);
 }

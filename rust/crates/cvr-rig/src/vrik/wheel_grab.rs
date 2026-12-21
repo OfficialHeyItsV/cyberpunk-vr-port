@@ -303,10 +303,10 @@ unsafe fn track_drawn_wheel() {
     let line = y.atan2(x);
     if WHEEL_LINE_VALID {
         let mut step = line - WHEEL_LINE;
-        if step > 3.141_592_65 {
-            step -= 6.283_185_3;
-        } else if step < -3.141_592_65 {
-            step += 6.283_185_3;
+        if step > std::f32::consts::PI {
+            step -= std::f32::consts::TAU;
+        } else if step < -std::f32::consts::PI {
+            step += std::f32::consts::TAU;
         }
         if step.abs() < WHEEL_JUMP {
             WHEEL_TURN += step;
@@ -948,7 +948,7 @@ pub unsafe extern "C" fn cvr_anim_wheel_blend_target(hand: i32, target: *mut f32
         let from_anim = anim_radial > SPAN * 0.25;
         let mut turn = if from_anim { w.rim_angle0 + (WHEEL_TURN - w.rim_wheel) - anim_angle } else { w.rim_turn + WHEEL_TURN - w.rim_wheel };
         if from_anim {
-            turn = cvr_body::cmath::remainder(turn, 6.283_185_3);
+            turn = cvr_body::cmath::remainder(turn, std::f32::consts::TAU);
         }
         let base = if from_anim { w.anim_pos } else { w.ref_pos };
         let (half_sin, half_cos) = ((turn * 0.5).sin(), (turn * 0.5).cos());

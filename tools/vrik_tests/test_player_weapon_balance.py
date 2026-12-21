@@ -87,7 +87,11 @@ def hand_test(records=None, manifest=None):
         frame(u,nil); assert(primary==1 and partner==0 and u.vrTapCycleScale==0)
         local old=zeros; setPlayer(false); frame(n,k); assert(zeros==old and primary==1 and partner==0)
         -- Exact type/audio matching, mode-specific cadence and documented exceptions.
-        for _,case in ipairs({{'ticon','HANDGUN',1.06,.75,'Burst'},{'grit','Handgun',.9,.8},
+        -- Ticon and Reed use the compact grip's 0.15 lever with a 0.58 accent
+        -- in both hand_kick.lua and cvr-body. Keep their 0.75 cycle separate.
+        local ticon = .58 * (1 + 2 * (.15 - .20))
+        for _,case in ipairs({{'ticon','HANDGUN',ticon,.75,'Burst'},
+            {'ticon_reed','Handgun',ticon,.75,'Burst'},{'grit','Handgun',.9,.8},
             {'liberty','Handgun',1.2,.185/.275},{'omaha','Handgun',.9,.155/.1777},
             {'nue','Handgun',1.32,.205/.350,'Burst'},{'achilles','PrecisionRifle',.72,.875,'Burst'},
             {'sor22','PrecisionRifle',.85,.5},{'kolac','PrecisionRifle',.95,.53},
@@ -278,6 +282,7 @@ def compiled_test(cli, bundle):
         out = Path(folder); src = out/'scripts'; src.mkdir()
         for file in (TRIGGER, TRIGGER.with_name('vrport_full_auto_release.reds'),
                      TRIGGER.parents[1]/'CyberpunkVRPort_DualWield/vrport_dual_wield.reds',
+                     TRIGGER.parents[1]/'CyberpunkVRPort_Engine/vrport_left_handed_shared.reds',
                      TRIGGER.parents[1]/'CyberpunkVRPort_LeftHanded/vrport_left_handed.reds'):
             shutil.copyfile(file, src/file.name)
         script = out/'result.redscripts'; code = out/'result.txt'

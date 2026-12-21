@@ -92,9 +92,9 @@ struct Shared(UnsafeCell<Surface>);
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 type SurfaceRef = Arc<Shared>;
-fn surface(r: &SurfaceRef) -> &mut Surface {
+fn surface(r: &SurfaceRef) -> &Surface {
     // SAFETY: only called with the STATE lock held, one borrow at a time.
-    unsafe { &mut *r.0.get() }
+    unsafe { &*r.0.get() }
 }
 
 #[derive(Default)]
@@ -234,6 +234,12 @@ unsafe fn invalidate(widget: usize) {
 }
 
 impl State {
+    // Only the locked state can update a surface. Tie the borrow to both
+    // the lock owner and the Arc keeping its allocation alive.
+    fn surface_mut<'a>(&'a mut self, r: &'a SurfaceRef) -> &'a mut Surface {
+        // SAFETY: STATE serializes access to map and recorded-list aliases.
+        unsafe { &mut *r.0.get() }
+    }
     fn prune(&mut self) {
         let recorded = &self.recorded;
         self.surfaces.retain(|_, r| {
@@ -322,7 +328,7 @@ unsafe extern "C" fn add(manager: *mut c_void, owner: *mut c_void) -> u8 {
     let texture = {
         let made = with_state(|state| {
             let r = state.get(&component);
-            let s = surface(&r);
+            let s = state.surface_mut(&r);
             if create(s, size) {
                 Some(s.texture.instance as usize)
             } else {
@@ -547,7 +553,7 @@ unsafe fn ready(component: &Handle, root: &Handle) -> bool {
         let Some(r) = state.surfaces.get(&(component.instance as usize)).cloned() else {
             return false;
         };
-        let s = surface(&r);
+        let s = state.surface_mut(&r);
         if s.component.lock().instance != component.instance {
             return false;
         }
@@ -677,7 +683,7 @@ pub unsafe extern "C" fn cvr_menu_surface_submitted(queue: *mut c_void, count: u
         for &list in lists {
             let Some(recorded) = state.recorded.remove(&(list as usize)) else { continue };
             for r in &recorded {
-                let s = surface(r);
+                let s = state.surface_mut(r);
                 if s.submitted != 0 {
                     continue;
                 }

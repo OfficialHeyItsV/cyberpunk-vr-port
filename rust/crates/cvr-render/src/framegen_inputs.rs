@@ -610,7 +610,7 @@ fn view_camera(view: usize) -> Option<CameraData> {
     }
     let degrees = f(0x20);
     let jitter_y = f(0x374);
-    c.vertical_fov = degrees * (3.14159265f32 / 180.0); // what FSR 3 is given too
+    c.vertical_fov = degrees * (std::f32::consts::PI / 180.0); // what FSR 3 is given too
     c.jitter = [f(0x370), -jitter_y];
     let base = code::image_base();
     c.motion_scale = [

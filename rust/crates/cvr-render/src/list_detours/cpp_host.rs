@@ -229,18 +229,18 @@ unsafe fn buffer_read_reset(list: List) {
 
 // constants::* (formerly src/Render/RegisteredConstantUpload.cpp's entry points): registered_copies.rs' entries.
 unsafe fn constants_observe_copy(list: List, destination: *mut c_void, offset: u64, source: *mut c_void, source_offset: u64, bytes: u64) {
-    crate::registered_copies::entries::cvr_rc2_observe_copy(list, destination, offset, source, source_offset, bytes);
+    unsafe { crate::registered_copies::entries::cvr_rc2_observe_copy(list, destination, offset, source, source_offset, bytes) };
 }
 unsafe fn constants_observe_resource_copy(list: List, destination: *mut c_void, source: *mut c_void) {
-    crate::registered_copies::entries::cvr_rc2_observe_resource_copy(list, destination, source);
+    unsafe { crate::registered_copies::entries::cvr_rc2_observe_resource_copy(list, destination, source) };
 }
 unsafe fn constants_invalidate(list: List, destination: *mut c_void) {
-    crate::registered_copies::entries::cvr_rc2_invalidate(list, destination);
+    unsafe { crate::registered_copies::entries::cvr_rc2_invalidate(list, destination) };
 }
 unsafe fn constants_barriers(list: List, count: u32, barriers: *const Barrier) {
     // SAFETY: the detour's barriers.
     unsafe { crate::registered_copies::entries::cvr_rc2_barriers(list, count, barriers.cast()) };
 }
 unsafe fn constants_reset_registered(list: List) {
-    crate::registered_copies::entries::cvr_rc2_reset(list);
+    unsafe { crate::registered_copies::entries::cvr_rc2_reset(list) };
 }

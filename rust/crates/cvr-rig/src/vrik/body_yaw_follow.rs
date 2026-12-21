@@ -362,7 +362,7 @@ pub unsafe extern "C" fn cvr_body_yaw_follow_step(observed_offset: f32) -> f32 {
     };
     if diagnostics() {
         CyberpunkVR_DebugBodyFollowErrDeg =
-            if head.yaw_defined { remainder(head.yaw - f.follower.offset(), 6.283_185_307_18) * 57.295_779_5 } else { 0.0 };
+            if head.yaw_defined { remainder(head.yaw - f.follower.offset(), std::f32::consts::TAU) * 57.295_779_5 } else { 0.0 };
     }
     let mut result = YawEstimate::default();
     if needs_body_tracking(f.mode) {

@@ -2413,8 +2413,10 @@ pub extern "C" fn cvr_engine_stereo_dlss_evaluating_eye() -> i32 {
 }
 
 /// The mirrors' sizes, for the C++ half's layout asserts.
+/// # Safety
+/// A non-null output must be aligned and writable for count elements.
 #[no_mangle]
-pub extern "C" fn cvr_streamline_sizes(out: *mut usize, count: usize) -> usize {
+pub unsafe extern "C" fn cvr_streamline_sizes(out: *mut usize, count: usize) -> usize {
     if !out.is_null() {
         for (i, s) in SIZES.iter().take(count).enumerate() {
             // SAFETY: the caller's array of `count`.

@@ -77,25 +77,24 @@ uintptr_t MakeVtableSlotKey(void** vtable, size_t slot) {
 bool PatchVtableMethod(void** vtable, size_t slot, void* hook) {
     if (!vtable || !hook) return false;
 
+    const uintptr_t key = MakeVtableSlotKey(vtable, slot);
+    std::lock_guard<std::mutex> lock(g_vtableMutex);
     void* methodSlot = vtable[slot];
     if (!methodSlot) return false;
 
-    const uintptr_t key = MakeVtableSlotKey(vtable, slot);
-    std::lock_guard<std::mutex> lock(g_vtableMutex);
-    if (methodSlot == hook) {
-        return g_originalVtableMethods.find(key) != g_originalVtableMethods.end();
-    }
+    // As in cvr-engine/vtable.rs, a newer overlay can already chain through
+    // our hook. Reinstalling would bypass it or create a forwarding cycle.
+    if (g_originalVtableMethods.find(key) != g_originalVtableMethods.end()) return true;
+    if (methodSlot == hook) return false;
 
     DWORD oldProtect = 0;
     if (!VirtualProtect(&vtable[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect)) {
         return false;
     }
 
-    if (g_originalVtableMethods.find(key) == g_originalVtableMethods.end()) {
-        g_originalVtableMethods[key] = methodSlot;
-    }
-    // Publish the map's value (first original wins) before the detour becomes reachable.
-    g_originalMethodTable.Publish(key, g_originalVtableMethods[key]);
+    g_originalVtableMethods.emplace(key, methodSlot);
+    // Publish the first original before making the detour reachable.
+    g_originalMethodTable.Publish(key, methodSlot);
     vtable[slot] = hook;
 
     DWORD restoreProtect = 0;

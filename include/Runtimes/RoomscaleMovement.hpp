@@ -345,7 +345,14 @@ public:
             step.reason = Reason::Stale;
             return step;
         }
+        // Match the strict Rust movement baseline after a tracking gap.
+        if (strict && allowed && m_active && gap)
+            m_consumed = m_consumed + (sample.head - m_previous);
         if (!allowed || !std::isfinite(dt) || dt <= 0.000001f || dt > 0.25f) {
+            // Retire pending motion without changing the rest-neck baseline.
+            m_consumed = m_consumed + m_pending;
+            m_pending = {};
+            m_follow.Reset();
             m_previous = sample.head;
             m_haveHead = true;
             m_sequence = sample.sequence;
@@ -497,6 +504,11 @@ private:
     uint64_t m_origin{}, m_sequence{}, m_tickUs{}, m_ticket{}, m_completed{};
     bool m_active{}, m_haveHead{};
     bool m_runtimeKnown{}, m_rebasingFilteredJump{};
+#if CVR_RUST_ROOM
+    // Movement::eye_from_neck. Rust writes this lever even when the
+    // caller only asks for the resting neck. See cvr-body/roomscale.rs.
+    Vec2 m_eyeFromNeck{};
+#endif
 };
 
 // Attribute the planar CCT response to the added physical displacement. In free
@@ -514,7 +526,7 @@ private:
 // measured 2026-11-04).
 #if CVR_RUST_ROOM
 static_assert(sizeof(BodyTranslationFollow) == 28 && sizeof(PhysicalWalkGate) == 16 && sizeof(Sample) == 72 &&
-              sizeof(Step) == 56 && sizeof(Movement::LeadLimit) == 12 && sizeof(Movement) == 112);
+              sizeof(Step) == 56 && sizeof(Movement::LeadLimit) == 12 && sizeof(Movement) == 120);
 inline Vec2 AcceptedDisplacement(Vec2 native, Vec2 physical, Vec2 resolved) {
     return FromC(cvr_room_accepted_displacement(ToC(native), ToC(physical), ToC(resolved)));
 }

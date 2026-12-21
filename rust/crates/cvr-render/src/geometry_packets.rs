@@ -173,9 +173,10 @@ impl Runtime {
     fn origin_stat(&self, i: usize) -> &AtomicU64 {
         unsafe { &*self.origin_stats.add(i) }
     }
-    fn packets(&self, offset: u32, count: usize) -> &mut [u8] {
+    fn read_packets(&self, address: u64, offset: u32, count: usize) -> bool {
         // SAFETY: inside the packets' array (offset + count <= PACKET_CAPACITY), written under the capture's mutex.
-        unsafe { core::slice::from_raw_parts_mut(self.data.add(offset as usize).cast::<u8>(), count * 16) }
+        let bytes = unsafe { core::slice::from_raw_parts_mut(self.data.add(offset as usize).cast::<u8>(), count * 16) };
+        read(address, bytes)
     }
     fn packet(&self, index: u32) -> Packet {
         unsafe { *self.data.add(index as usize) }
@@ -622,7 +623,7 @@ fn begin(rt: &Runtime, node: u32, side: i32, renderer: *const c_void, arguments:
                 } else if count > u64::from(PACKET_CAPACITY - offset) {
                     full = true;
                     TOO_LARGE
-                } else if read(row.begin, rt.packets(offset, count as usize)) {
+                } else if rt.read_packets(row.begin, offset, count as usize) {
                     row.count = count as u32;
                     COPIED
                 } else {

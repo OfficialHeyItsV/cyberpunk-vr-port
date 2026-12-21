@@ -44,8 +44,9 @@ extern "C" {
 
 // ---- the spawner events' listener (formerly SpawnSystem.cpp's, through the SDK's EntitySpawnerCallback)
 
-/// The spawner's event callback as Rust hands it over (unsafe extern "C" fn(kind, id)).
-type SpawnerEvent = unsafe extern "C" fn(kind: i32, id: u64);
+/// Private dispatch behind the unchanged RED4ext callback handler. Transient IDs
+/// can repeat after a reload, so carry the originating world in the inline target.
+type SpawnerEvent = unsafe extern "C" fn(kind: i32, id: u64, world: usize);
 /// RED4ext::CallbackHandler<void, EntitySpawnerEventType, EntityID, EntityID, EntityStub*>: the invoke takes the
 /// arguments by rvalue reference (pointers), then copy, move and destroy the inline target.
 #[repr(C)]
@@ -56,7 +57,7 @@ struct SpawnerHandler {
     destruct: unsafe extern "C" fn(target: *mut usize),
 }
 /// EntitySpawnerCallback = Callback<void (*)(EntitySpawnerEventType, EntityID, EntityID, EntityStub*), 32>: the
-/// inline target (here: the Rust callback in its first word) and the handler after it.
+/// inline target (here: the Rust callback and world) and the handler after it.
 #[repr(C)]
 struct SpawnerCallback {
     target: [usize; 4],
@@ -68,7 +69,7 @@ unsafe extern "C" fn spawner_invoke(target: *const usize, kind: *const i32, id: 
     // SAFETY: the target's first word is the callback listen stored; the engine's arguments.
     unsafe {
         let callback: SpawnerEvent = core::mem::transmute::<usize, SpawnerEvent>(*target);
-        callback(*kind, *id);
+        callback(*kind, *id, *target.add(1));
     }
 }
 unsafe extern "C" fn spawner_copy(dst: *mut usize, src: *const usize) {
@@ -85,12 +86,12 @@ static SPAWNER_HANDLER: SpawnerHandler =
 
 /// IEntitySpawnerEventsBroadcaster::RegisterListener(callback&&, "") (vtable +0x1B0): the listener's id, 0 without the
 /// broadcaster. The local callback is destroyed after the call, as the C++ temporary was.
-unsafe fn cvr_cpp_spawn_listen(callback: SpawnerEvent) -> u32 {
+unsafe fn cvr_cpp_spawn_listen(callback: SpawnerEvent, world: usize) -> u32 {
     let events = system("gameIEntitySpawnerEventsBroadcaster");
     if events.is_null() {
         return 0;
     }
-    let mut cb = SpawnerCallback { target: [callback as usize, 0, 0, 0], handler: &SPAWNER_HANDLER };
+    let mut cb = SpawnerCallback { target: [callback as usize, world, 0, 0], handler: &SPAWNER_HANDLER };
     type F = unsafe extern "C" fn(*mut c_void, *mut SpawnerCallback, *const c_char) -> u32;
     // SAFETY: the live broadcaster's virtual function over a callback of ours.
     unsafe {
@@ -114,7 +115,7 @@ unsafe fn cvr_cpp_spawn_unlisten(listener: u32) {
 // ---- the stub's creation (formerly SpawnSystem.cpp's cvr_cpp_spawn_create_stub)
 
 /// The Rust callback the stub system's answer reaches: the id, and the token (an EntityStubTokenPtr*).
-type StubMade = unsafe extern "C" fn(id: u64, token: *mut c_void);
+type StubMade = unsafe extern "C" fn(id: u64, token: *mut c_void, world: usize);
 /// RED4ext::CallbackHandler<void, SharedPtr<EntityStubToken>&>: the invoke takes the token by reference.
 #[repr(C)]
 struct StubHandler {
@@ -124,7 +125,7 @@ struct StubHandler {
     destruct: unsafe extern "C" fn(target: *mut usize),
 }
 /// EntityStubCallback = Callback<void (*)(EntityStubTokenPtr&), 128>: the inline target (here: the Rust callback and
-/// the id, as the C++ lambda captured them) and the handler at +0x80.
+/// the id and world) and the handler at +0x80.
 #[repr(C)]
 struct StubCallback {
     target: [usize; 16],
@@ -133,10 +134,10 @@ struct StubCallback {
 const _: () = assert!(core::mem::size_of::<StubCallback>() == 0x88);
 
 unsafe extern "C" fn stub_invoke(target: *const usize, token: *mut c_void) {
-    // SAFETY: the target create_stub stored: the callback, then the id.
+    // SAFETY: the target create_stub stored: the callback, id and world.
     unsafe {
         let made: StubMade = core::mem::transmute::<usize, StubMade>(*target);
-        made(*target.add(1) as u64, token);
+        made(*target.add(1) as u64, token, *target.add(2));
     }
 }
 unsafe extern "C" fn stub_copy(dst: *mut usize, src: *const usize) {
@@ -186,7 +187,7 @@ unsafe fn release_token(token: &mut [usize; 2]) {
 ///
 /// # Safety
 /// `position` and `orientation` hold four floats.
-unsafe fn cvr_cpp_spawn_create_stub(id: u64, position: *const [f32; 4], orientation: *const [f32; 4], record: u64, made: StubMade) {
+unsafe fn cvr_cpp_spawn_create_stub(id: u64, position: *const [f32; 4], orientation: *const [f32; 4], record: u64, made: StubMade, world: usize) {
     let stubs = system("gameIEntityStubSystem");
     if stubs.is_null() {
         return;
@@ -207,6 +208,7 @@ unsafe fn cvr_cpp_spawn_create_stub(id: u64, position: *const [f32; 4], orientat
     let mut target = [0usize; 16];
     target[0] = made as usize;
     target[1] = id as usize;
+    target[2] = world;
     let mut callback = StubCallback { target, handler: &STUB_HANDLER };
     let mut token = [0usize; 2];
     type F = unsafe extern "C" fn(*mut c_void, *mut [usize; 2], *mut u8, *mut StubCallback) -> *mut c_void;
@@ -432,6 +434,7 @@ struct Spawned {
 struct State {
     by_id: FastMap<u64, Spawned>,
     listener: u32,
+    world: usize,
 }
 // SAFETY: the engine objects held (a stub, two handles) are only handed back to the engine's own thread-safe systems.
 unsafe impl Send for State {}
@@ -460,13 +463,11 @@ fn record_text(record: u64) -> String {
 /// Listen: the spawner's events, once.
 #[no_mangle]
 pub extern "C" fn cvr_spawn_listen() {
-    if with(|s| s.listener) != 0 {
-        return;
-    }
+    let Some(world) = with(|s| (s.listener == 0).then_some(s.world)) else { return };
     // SAFETY: the broadcaster's RegisterListener, with a callback that only looks the id up.
-    let listener = unsafe { cvr_cpp_spawn_listen(on_spawner_event) };
+    let listener = unsafe { cvr_cpp_spawn_listen(on_spawner_event, world) };
     with(|s| {
-        if s.listener == 0 {
+        if s.world == world && s.listener == 0 {
             s.listener = listener;
         }
     });
@@ -485,7 +486,11 @@ pub extern "C" fn cvr_spawn_stop_listening() {
 /// The world went: its stubs and entities with it, and what the registry was told of them.
 #[no_mangle]
 pub extern "C" fn cvr_spawn_world_detached() {
-    let gone = with(|s| core::mem::take(&mut s.by_id));
+    let gone = with(|s| {
+        // Invalidate callbacks before releasing handles. Destruction may re-enter.
+        s.world = s.world.wrapping_add(1);
+        core::mem::take(&mut s.by_id)
+    });
     for (_, mut spawned) in gone {
         leave_registry(&mut spawned.entered, &mut spawned.registry);
         if !spawned.stub.is_null() {
@@ -530,8 +535,8 @@ fn registry() -> Handle {
     }
 }
 
-unsafe extern "C" fn on_spawner_event(kind: i32, id: u64) {
-    if !with(|s| s.by_id.contains_key(&id)) {
+unsafe extern "C" fn on_spawner_event(kind: i32, id: u64, world: usize) {
+    if !with(|s| s.world == world && s.by_id.contains_key(&id)) {
         return;
     }
     if kind == SPAWN_EVENT {
@@ -555,6 +560,7 @@ unsafe extern "C" fn on_spawner_event(kind: i32, id: u64) {
                         )
                     };
                     with(|s| {
+                        if s.world != world { return; }
                         if let Some(spawned) = s.by_id.get_mut(&id) {
                             spawned.entered = entity;
                             spawned.registry = registry;
@@ -566,6 +572,7 @@ unsafe extern "C" fn on_spawner_event(kind: i32, id: u64) {
         }
     } else if kind == DESPAWN_EVENT {
         let held = with(|s| {
+            if s.world != world { return None; }
             s.by_id.get_mut(&id).map(|sp| {
                 (
                     core::mem::take(&mut sp.entered),
@@ -577,7 +584,7 @@ unsafe extern "C" fn on_spawner_event(kind: i32, id: u64) {
             leave_registry(&mut entered, &mut registry);
         }
         with(|s| {
-            if s.by_id.get(&id).is_some_and(|sp| sp.deleted) {
+            if s.world == world && s.by_id.get(&id).is_some_and(|sp| sp.deleted) {
                 s.by_id.remove(&id);
             }
         });
@@ -640,31 +647,38 @@ fn record_exists(record: u64) -> bool {
 }
 
 /// The stub system's answer for `id`: kept and handed to the population system, or given back.
-unsafe extern "C" fn on_stub_made(id: u64, token: *mut c_void) {
+unsafe extern "C" fn on_stub_made(id: u64, token: *mut c_void, world: usize) {
     // SAFETY: the token the stub system passes its callback.
     let status = unsafe { cvr_cpp_stub_token_status(token) };
     let created = status == STUB_CREATED;
-    let mut appearance = None;
-    let mut record = 0;
-    if created {
-        with(|s| {
-            // Deleted while its stub was made: the stub goes back at once.
-            if let Some(spawned) = s.by_id.get_mut(&id).filter(|sp| !sp.deleted) {
-                // SAFETY: the token's stub, owned from here.
-                spawned.stub = unsafe { cvr_cpp_stub_token_extract(token) };
-                appearance = Some(spawned.appearance);
-                record = spawned.record;
-            }
-        });
-    }
-    let Some(appearance) = appearance else {
-        if !created {
-            log!("[spawn] the stub system made no stub (status {status})\n");
-        } else {
-            // SAFETY: the token's stub, back to the stub system.
-            unsafe { cvr_cpp_stub_delete(cvr_cpp_stub_token_extract(token)) };
+    // Claim the token or cancel the request in one critical section. An old
+    // world's stub must never be submitted to the next world's stub system.
+    let mut detached = false;
+    let request = with(|s| {
+        detached = s.world != world;
+        if detached {
+            return None;
         }
-        with(|s| s.by_id.remove(&id));
+        if !created {
+            s.by_id.remove(&id);
+            return None;
+        }
+        let spawned = s.by_id.get_mut(&id).filter(|sp| !sp.deleted)?;
+        // SAFETY: successful completion transfers the stub exactly once.
+        spawned.stub = unsafe { cvr_cpp_stub_token_extract(token) };
+        Some((spawned.appearance, spawned.record))
+    });
+    let Some((appearance, record)) = request else {
+        if created {
+            // SAFETY: the stub was not claimed. After detach use the same
+            // UniquePtr cleanup as cvr_spawn_world_detached.
+            unsafe {
+                let stub = cvr_cpp_stub_token_extract(token);
+                if detached { cvr_cpp_stub_free(stub) } else { cvr_cpp_stub_delete(stub) }
+            }
+        } else if !detached {
+            log!("[spawn] the stub system made no stub (status {status})\n");
+        }
         return;
     };
     // SAFETY: IPopulationSystem::RegisterEntity: always spawned (a place a kilometre wide: nothing of it streams out
@@ -710,7 +724,7 @@ fn spawn(
     if id == 0 {
         return 0;
     }
-    with(|s| {
+    let world = with(|s| {
         s.by_id.insert(
             id,
             Spawned {
@@ -722,10 +736,11 @@ fn spawn(
                 entered: Handle::null(),
                 registry: Handle::null(),
             },
-        )
+        );
+        s.world
     });
     // SAFETY: IEntityStubSystem::CreateStub for this id, transform and record; the callback runs once.
-    unsafe { cvr_cpp_spawn_create_stub(id, position, orientation, record, on_stub_made) };
+    unsafe { cvr_cpp_spawn_create_stub(id, position, orientation, record, on_stub_made, world) };
     id
 }
 
@@ -1025,5 +1040,42 @@ pub unsafe extern "C" fn VRSpawnTaggedIDs(
     let ids = unsafe { &mut *(out as *mut DynArray<u64>) };
     for id in tagged(tag) {
         ids.push(id);
+    }
+}
+
+#[cfg(test)]
+mod lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn delayed_despawn_does_not_erase_a_reused_id_after_world_detach() {
+        let id = 0xFB00_0000_0000_0087u64;
+        let old = [on_spawner_event as *const () as usize, with(|s| s.world), 0, 0];
+        cvr_spawn_world_detached();
+        with(|s| {
+            s.by_id.insert(id, Spawned {
+                record: 1, appearance: 0, tags: Vec::new(), stub: core::ptr::null_mut(),
+                deleted: true, entered: Handle::null(), registry: Handle::null(),
+            });
+        });
+        // SAFETY: real handler, live argument slots, and no engine-owned resources.
+        unsafe { spawner_invoke(old.as_ptr(), &DESPAWN_EVENT, &id, &0, &core::ptr::null_mut()) };
+        let mut stale = [0usize; 16];
+        stale[0] = on_stub_made as *const () as usize;
+        stale[1] = id as usize;
+        stale[2] = old[1];
+        let mut copied = [0usize; 16];
+        let mut token = [0usize; 2];
+        // SAFETY: distinct inline targets and an empty shared token (failed creation).
+        unsafe {
+            stub_copy(copied.as_mut_ptr(), stale.as_ptr());
+            stub_invoke(copied.as_ptr(), token.as_mut_ptr().cast());
+        }
+        let survived = with(|s| s.by_id.contains_key(&id));
+        let current = [old[0], with(|s| s.world), 0, 0];
+        // SAFETY: same valid slots, dispatching through the current listener.
+        unsafe { spawner_invoke(current.as_ptr(), &DESPAWN_EVENT, &id, &0, &core::ptr::null_mut()) };
+        assert!(!with(|s| s.by_id.contains_key(&id)));
+        assert!(survived, "late event removed the next world's entity");
     }
 }

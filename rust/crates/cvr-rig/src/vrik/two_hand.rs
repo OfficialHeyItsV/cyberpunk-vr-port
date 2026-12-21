@@ -817,7 +817,7 @@ unsafe fn update_support(targetR: *const f32, hm: *mut f32, wristR: *const f32, 
         if zeta > 1.5 {
             zeta = 1.5;
         }
-        let wn = 6.283_185_31 / (span * 0.001);
+        let wn = std::f32::consts::TAU / (span * 0.001);
         spring(&mut WEIGHT_X, &mut WEIGHT_V, goal, wn, zeta, dt);
         if WEIGHT_X < 0.0 {
             WEIGHT_X = 0.0;
@@ -1126,7 +1126,7 @@ unsafe fn update_support(targetR: *const f32, hm: *mut f32, wristR: *const f32, 
         if zeta > 1.5 {
             zeta = 1.5;
         }
-        let wn = 6.283_185_31 / (span * 0.001);
+        let wn = std::f32::consts::TAU / (span * 0.001);
         spring(&mut AIM_X, &mut AIM_V, goal, wn, zeta, dt);
         if AIM_X < 0.0 {
             AIM_X = 0.0;
@@ -1479,7 +1479,7 @@ pub unsafe extern "C" fn CarryLeftBlend(handRot: *mut f32) {
     if zeta > 1.5 {
         zeta = 1.5;
     }
-    let wn = 6.283_185_31 / total;
+    let wn = std::f32::consts::TAU / total;
     let mut w = released_spring(zeta, wn, t);
     if w < 0.0 && w > -0.0005 {
         w = 0.0;
@@ -1611,7 +1611,7 @@ pub unsafe extern "C" fn CarryReturnRight(target: *mut f32, hm: *mut f32, wristR
         if gz > 1.5 {
             gz = 1.5;
         }
-        let gwn = 6.283_185_31 / (span * 0.001);
+        let gwn = std::f32::consts::TAU / (span * 0.001);
         spring(&mut GRIP_G, &mut GRIP_GV, goal, gwn, gz, dt);
         if GRIP_G < 0.0 {
             GRIP_G = 0.0;
@@ -1643,7 +1643,7 @@ pub unsafe extern "C" fn CarryReturnRight(target: *mut f32, hm: *mut f32, wristR
     if zeta > 1.5 {
         zeta = 1.5;
     }
-    let wn = 6.283_185_31 / total;
+    let wn = std::f32::consts::TAU / total;
     let mut w = released_spring(zeta, wn, t);
     if w > 1.2 {
         w = 1.2;

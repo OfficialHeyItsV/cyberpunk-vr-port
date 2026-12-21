@@ -800,7 +800,12 @@ mod tests {
             encode_depth(f32::NAN) == 0.0 && encode_depth(-1.0) == 0.0,
             "invalid marker depth accepted"
         );
-        let yaw = [0.0f32, 0.0, 0.707_106_78, 0.707_106_78];
+        let yaw = [
+            0.0f32,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
         assert!(
             (forward_depth(&[-1835.0, -2354.0, 31.0], &eye, &yaw) - 5.0).abs() < 1e-5,
             "rotated camera depth"
@@ -904,7 +909,12 @@ mod tests {
         );
 
         let mut native = [0u8; 1024];
-        let q = [0.0f32, 0.0, 0.707_106_78, 0.707_106_78];
+        let q = [
+            0.0f32,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
         let mut p = [0.0f32; 16];
         p[0] = 0.9;
         p[5] = 0.835;

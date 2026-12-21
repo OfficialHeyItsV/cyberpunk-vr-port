@@ -1288,7 +1288,8 @@ bool OpenXRManager::CaptureMonoPresentedFrame(ID3D12Resource* backBuffer, const 
             const auto slot=(m_vrcamEyeSlot+step)%kVrcamEyeSlots;
             if(m_vrcamEyePoolSerial[slot]==m_monoCapturedFrame.serial && m_monoCapturedFrame.serial)continue;
             auto* candidate=m_vrcamEyePool[slot];
-            if(m_captureLeases.BeginWrite(reinterpret_cast<uintptr_t>(candidate))) {
+            if(m_captureLeases.BeginWrite(reinterpret_cast<uintptr_t>(candidate),
+                                          m_vrcamEyePoolSerial[slot], m_vrcamEyeLabels[slot])) {
                 m_vrcamEyeSlot=slot;writeResources[1]=reinterpret_cast<uintptr_t>(candidate);
                 return candidate;
             }

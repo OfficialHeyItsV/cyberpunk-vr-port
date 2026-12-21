@@ -14,6 +14,16 @@ public:
         if(value.readers || value.writing)return false;
         value.writing=true;return true;
     }
+    // A queued GPU write can outlive a recenter that cancels publication.
+    // Match xr_capture_state.rs: retire the old pixel metadata only once
+    // this writer owns the slot. A failed reservation must leave it intact.
+    template<class Label>
+    bool BeginWrite(uintptr_t resource, uint64_t& serial, Label& label) {
+        if (!BeginWrite(resource)) return false;
+        serial = 0;
+        label = {};
+        return true;
+    }
     void EndWrite(uintptr_t resource) {
         const auto found=m_uses.find(resource);
         if(found==m_uses.end())return;

@@ -59,7 +59,7 @@ extern "C" {
 
 static HITS: AtomicU64 = AtomicU64::new(0);
 static FOV_LOG: AtomicU64 = AtomicU64::new(0);
-const D2R: f32 = 3.141_592_653_5_f32 / 180.0;
+const D2R: f32 = std::f32::consts::PI / 180.0;
 
 fn f(v: f32, precision: &core::ffi::CStr) -> String {
     cformat(precision, &[Arg::F(v as f64)]).to_str().unwrap_or("").to_string()
