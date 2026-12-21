@@ -27,9 +27,9 @@ pub struct BarrelRuntime {
     engine_stereo: extern "C" fn() -> bool,
     one_picture: extern "C" fn() -> bool,
     /// projection::Active() && OpenXRManager::GetAsymmetricEyeWindows.
-    asym_windows: extern "C" fn(*mut [EyeWindow; 2]) -> bool,
+    asym_windows: unsafe extern "C" fn(*mut [EyeWindow; 2]) -> bool,
     /// ProjectHeadSpacePointToScreen.
-    project: extern "C" fn(f32, f32, f32, f32, f32, *mut [f32; 2]) -> bool,
+    project: unsafe extern "C" fn(f32, f32, f32, f32, f32, *mut [f32; 2]) -> bool,
 }
 // SAFETY: the table holds plain functions and addresses of statics.
 unsafe impl Sync for BarrelRuntime {}
@@ -141,7 +141,8 @@ pub extern "C" fn cvr_overlay_left_barrel_dot() {
     let dot_for_eye = |sign: f32| -> Option<[f32; 2]> {
         let local = eye_ray(mp, mf, distance, hc, rgt, half, sign, bf.cam_quat);
         let mut out = [0.0f32; 2];
-        (r.project)(local[0], local[2], -local[1], display[0], display[1], &mut out).then_some(out)
+        // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+        unsafe { (r.project)(local[0], local[2], -local[1], display[0], display[1], &mut out) }.then_some(out)
     };
     let s_main = main_sign(engine_stereo, main_is_right, eye_sign);
     let Some(sc) = dot_for_eye(s_main) else { return };
@@ -154,7 +155,8 @@ pub extern "C" fn cvr_overlay_left_barrel_dot() {
     let main_eye = usize::from(main_is_right);
     let [mut x2, mut y2] = ndc(sc_second, display);
     let mut windows = [EyeWindow::default(); 2];
-    if (r.asym_windows)(&mut windows) {
+    // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+    if unsafe { (r.asym_windows)(&mut windows) } {
         x2 = map_ndc_x(x2, &windows[main_eye], &windows[1 - main_eye]);
         y2 = map_ndc_y(y2, &windows[main_eye], &windows[1 - main_eye]);
     }

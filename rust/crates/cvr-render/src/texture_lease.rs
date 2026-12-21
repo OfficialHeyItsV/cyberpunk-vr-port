@@ -308,13 +308,14 @@ fn acquire(list: *mut c_void, resource_ptr: *mut c_void, out: &mut Lease) -> boo
     let Some(native) = resolve_native(r) else {
         return false;
     };
-    let state = read_state(
+    // SAFETY: The validated texture or allocation and its read callbacks share this operation's lifetime.
+    let state = unsafe { read_state(
         &native,
         context.context,
         context.list,
         READ,
         core::ptr::null_mut(),
-    );
+    ) };
     if state.status == 8 {
         fail(50);
         if !fixed_compatible() {

@@ -27,6 +27,7 @@
 #include "Hooks/Hook.hpp"
 #include <MinHook.h>
 #include "Anim/WeaponRig.hpp"
+#include "Anim/RigPoseWrites.hpp"
 #include "Anim/RigTrackMapping.hpp"
 
 extern uintptr_t g_gameModuleBase;   // src/Core/VrCore.cpp, filled by InitGameModuleInfo at startup
@@ -54,11 +55,9 @@ static uint32_t RigTrackCount(const uint8_t* rig, uintptr_t trackBuf) {
 // misclassified: bone COUNT, call FREQUENCY, buffer SIZE and arrival ORDER. Names are the only thing
 // that separates two rigs that differ in nothing else.
 //
-// NO VirtualQuery ON THIS PATH. VRIK_IsReadable calls it, and three of those per pass on a function the
-// engine invokes ~10k times a second took the game to 4 fps. The CALLER'S __try is the guard -- SEH is
-// dynamic, so the detour's __except covers everything called from inside it, including this function in
-// another translation unit. That is why this extraction needed no __try of its own.
-void WeaponRigIdentifyAndWrite(void** a1, void** a2, unsigned int a4, void* poseDesc,
+// The caller handles engine access faults. Release the script writer lock
+// even when SEH unwinds through this translation unit.
+static void IdentifyAndWriteLocked(void** a1, void** a2, unsigned int a4, void* poseDesc,
                                uint8_t* boneBuf, uintptr_t trackBuf) {
                 int which = -1;
                 // Track addresses and bone counts can be reused by another gun.
@@ -190,44 +189,47 @@ void WeaponRigIdentifyAndWrite(void** a1, void** a2, unsigned int a4, void* pose
                         g_RigWriteSlot[k]=dst;
                         if(a4==0 && dst>=0)g_RigWritePin[k]=dst; // diagnostics only
                         if (dst < 0 || static_cast<uint32_t>(dst) >= slots) continue;
-                        float* t = reinterpret_cast<float*>(boneBuf + dst * 48 + VRIK_TRANS_OFF);
-                        // Capture the rest value the first time this bone is seen, BEFORE writing it. The pose copy
-                        // re-establishes this slot from the source every pass (it IS in the remap now), so on first
-                        // sight t holds the game's rest local pose. From then on t = base + offset every pass: it
-                        // overrides the animation with our controlled pose, is idempotent and bounded, and offset 0
-                        // returns the part to rest by itself.
-                        if (!g_RigWriteHaveBase[k] && !g_RigWriteAbs[k]) {
-                            // BASE SANITY: a weapon part's parent-local translation is centimetres (back_slider
-                            // rest is 0.22 m). A magnitude beyond 0.6 m means the slot held a WORLD-stage value
-                            // when we looked (see the no-fallback note above) -- latching it would poison every
-                            // later write, so wait for a pass where the slot is freshly local.
-                            const float bm2 = t[0]*t[0] + t[1]*t[1] + t[2]*t[2];
-                            if (!std::isfinite(bm2) || bm2 > 0.36f) continue;
-                            g_RigWriteBase[k][0] = t[0];
-                            g_RigWriteBase[k][1] = t[1];
-                            g_RigWriteBase[k][2] = t[2];
-                            g_RigWriteHaveBase[k] = 1;
+                        // Scale and rotation can animate independently of translation.
+            if (rigWriteTranslation[k]) {
+                float* t = reinterpret_cast<float*>(boneBuf + dst * 48 + VRIK_TRANS_OFF);
+                            // Capture the rest value the first time this bone is seen, BEFORE writing it. The pose copy
+                            // re-establishes this slot from the source every pass (it IS in the remap now), so on first
+                            // sight t holds the game's rest local pose. From then on t = base + offset every pass: it
+                            // overrides the animation with our controlled pose, is idempotent and bounded, and offset 0
+                            // returns the part to rest by itself.
+                            if (!g_RigWriteHaveBase[k] && !g_RigWriteAbs[k]) {
+                                // BASE SANITY: a weapon part's parent-local translation is centimetres (back_slider
+                                // rest is 0.22 m). A magnitude beyond 0.6 m means the slot held a WORLD-stage value
+                                // when we looked (see the no-fallback note above) -- latching it would poison every
+                                // later write, so wait for a pass where the slot is freshly local.
+                                const float bm2 = t[0]*t[0] + t[1]*t[1] + t[2]*t[2];
+                                if (!std::isfinite(bm2) || bm2 > 0.36f) continue;
+                                g_RigWriteBase[k][0] = t[0];
+                                g_RigWriteBase[k][1] = t[1];
+                                g_RigWriteBase[k][2] = t[2];
+                                g_RigWriteHaveBase[k] = 1;
+                            }
+                            float ox = g_RigWriteOff[k][0];
+                            float oy = g_RigWriteOff[k][1];
+                            float oz = g_RigWriteOff[k][2];
+                            if (ox >  VRRIG_OFF_MAX) ox =  VRRIG_OFF_MAX;
+                            if (ox < -VRRIG_OFF_MAX) ox = -VRRIG_OFF_MAX;
+                            if (oy >  VRRIG_OFF_MAX) oy =  VRRIG_OFF_MAX;
+                            if (oy < -VRRIG_OFF_MAX) oy = -VRRIG_OFF_MAX;
+                            if (oz >  VRRIG_OFF_MAX) oz =  VRRIG_OFF_MAX;
+                            if (oz < -VRRIG_OFF_MAX) oz = -VRRIG_OFF_MAX;
+                            if (g_RigWriteAbs[k]) {
+                                // replay: the offset fields carry the game's own local values, write them as they are
+                                t[0] = g_RigWriteOff[k][0];
+                                t[1] = g_RigWriteOff[k][1];
+                                t[2] = g_RigWriteOff[k][2];
+                            } else {
+                                t[0] = g_RigWriteBase[k][0] + ox;
+                                t[1] = g_RigWriteBase[k][1] + oy;
+                                t[2] = g_RigWriteBase[k][2] + oz;
+                            }
                         }
-                        float ox = g_RigWriteOff[k][0];
-                        float oy = g_RigWriteOff[k][1];
-                        float oz = g_RigWriteOff[k][2];
-                        if (ox >  VRRIG_OFF_MAX) ox =  VRRIG_OFF_MAX;
-                        if (ox < -VRRIG_OFF_MAX) ox = -VRRIG_OFF_MAX;
-                        if (oy >  VRRIG_OFF_MAX) oy =  VRRIG_OFF_MAX;
-                        if (oy < -VRRIG_OFF_MAX) oy = -VRRIG_OFF_MAX;
-                        if (oz >  VRRIG_OFF_MAX) oz =  VRRIG_OFF_MAX;
-                        if (oz < -VRRIG_OFF_MAX) oz = -VRRIG_OFF_MAX;
-                        if (g_RigWriteAbs[k]) {
-                            // replay: the offset fields carry the game's own local values, write them as they are
-                            t[0] = g_RigWriteOff[k][0];
-                            t[1] = g_RigWriteOff[k][1];
-                            t[2] = g_RigWriteOff[k][2];
-                        } else {
-                            t[0] = g_RigWriteBase[k][0] + ox;
-                            t[1] = g_RigWriteBase[k][1] + oy;
-                            t[2] = g_RigWriteBase[k][2] + oz;
-                        }
-                        ++g_RigWriteApplied[k];
+            ++g_RigWriteApplied[k];
 
                         // absolute ROTATION, same reason
                         if (g_RigWriteQuatOn[k]) {
@@ -267,6 +269,16 @@ void WeaponRigIdentifyAndWrite(void** a1, void** a2, unsigned int a4, void* pose
                         }
                     }
                 }
+}
+
+void WeaponRigIdentifyAndWrite(void** a1, void** a2, unsigned int a4, void* poseDesc,
+                               uint8_t* boneBuf, uintptr_t trackBuf) {
+                LockRigPoseState();
+    __try {
+        IdentifyAndWriteLocked(a1, a2, a4, poseDesc, boneBuf, trackBuf);
+    } __finally {
+        UnlockRigPoseState();
+    }
 }
 
 // THE CENSUS -- the abandoned statistical route to rig identification, left gated off.

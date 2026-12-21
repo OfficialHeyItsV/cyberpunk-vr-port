@@ -48,8 +48,8 @@ int main(int argc,char** argv)try{
     cvr::foveated::FoveatedGpu gpu;
     Check(gpu.Initialize(device.Get(),{16,48,64,48,32,24,8,24},{0,0,32,24,32,24,0,0}),"shader/resource initialization");
     Check(gpu.Prepare(list.Get(),source,true),"center preparation");Check(gpu.Prepare(list.Get(),source,false),"periphery preparation");
-    struct Readback{ComPtr<ID3D12Resource> buffer;D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;};
-    auto read=[&](ID3D12Resource* image){const auto d=image->GetDesc();Readback r{};UINT64 bytes{};device->GetCopyableFootprints(&d,0,1,0,&r.fp,nullptr,nullptr,&bytes);
+    struct Readback{ComPtr<ID3D12Resource> buffer;D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;UINT64 rowBytes;};
+    auto read=[&](ID3D12Resource* image){const auto d=image->GetDesc();Readback r{};UINT64 bytes{};device->GetCopyableFootprints(&d,0,1,0,&r.fp,nullptr,&r.rowBytes,&bytes);
         r.buffer=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);Barrier(list.Get(),image,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);
         D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=image;to.pResource=r.buffer.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=r.fp;
         list->CopyTextureRegion(&to,0,0,0,&from,nullptr);Barrier(list.Get(),image,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);return r;};
@@ -77,7 +77,10 @@ int main(int argc,char** argv)try{
     for(auto* r:{&centerDepth,&centerMotion,&peripheralMotion,&centerColor,&composite}){
         void* p{};Hr(r->buffer->Map(0,nullptr,&p));const auto& f=r->fp.Footprint;
         for(unsigned y=0;y<f.Height;++y){const auto* row=static_cast<const uint8_t*>(p)+y*f.RowPitch;
-            for(unsigned i=0;i<f.RowPitch;++i){hash^=row[i];hash*=1099511628211ull;}}
+            // D3D12 copies the pixels, not the row padding. The last row has no
+            // guaranteed trailing allocation. Include every logical pixel byte.
+            Check(r->rowBytes && r->rowBytes<=f.RowPitch,"invalid readback footprint");
+            for(UINT64 i=0;i<r->rowBytes;++i){hash^=row[i];hash*=1099511628211ull;}}
         r->buffer->Unmap(0,nullptr);
     }
     for(auto* r:{&centerDepth,&centerMotion,&peripheralMotion,&centerColor}){
@@ -92,7 +95,8 @@ int main(int argc,char** argv)try{
     void* composed{};Hr(composite.buffer->Map(0,nullptr,&composed));
     for(unsigned y=0;y<96;++y)for(unsigned x=0;x<128;++x) {
         const auto* p=reinterpret_cast<const float*>(static_cast<const char*>(composed)+y*composite.fp.Footprint.RowPitch)+x*4;
-        if(x>=24 && x<72 && y>=56 && y<88)Check(p[0]==1 && p[2]==0,"shifted center composite not preserved");
+        // The crop ends at the bottom of the eye. Only internal edges need a blend.
+        if(x>=24 && x<72 && y>=56)Check(p[0]==1 && p[2]==0,"shifted center composite not preserved");
         if(x<16 || x>=80 || y<48)Check(p[0]==0 && p[2]==1,"peripheral composite not preserved");
         Check(std::isfinite(p[0]) && p[3]==1,"invalid composite pixel");
     }

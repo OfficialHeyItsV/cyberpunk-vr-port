@@ -143,7 +143,7 @@ pub struct Runtime {
     /// The view-data write epoch the hole filler keys on.
     vd_write_epoch: *const AtomicU64,
     /// The stereo log (Utils/StereoLog.hpp log: the switch and the rate limit, "[stereo] " in front).
-    stereo_log: extern "C" fn(*const core::ffi::c_char),
+    stereo_log: unsafe extern "C" fn(*const core::ffi::c_char),
     /// g_main_block_v5: MAIN's draw-block list for the light-volume lend (nothing writes it any more).
     main_block_v5: *const *mut c_void,
 }
@@ -164,7 +164,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 
 static OPTICS_FEED: LazyLock<u64> =

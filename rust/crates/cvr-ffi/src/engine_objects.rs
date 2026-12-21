@@ -273,6 +273,24 @@ pub unsafe extern "C" fn VREntityComponents(
     }
 }
 
+/// The exact transform component attached by VRAttachToSlot. Reloading
+/// requires this even when several placed components have no parent.
+pub(crate) fn transform_root(entity: &Handle) -> Handle {
+    if entity.is_null() {
+        return Handle::null();
+    }
+    // SAFETY: the live entity handle spans the lookup. Only use the result
+    // for identity comparison and return a retained handle from this entity.
+    let root = unsafe { cvr_rig::vrik::entity_attach::root_component(entity.instance) };
+    if root == 0 {
+        return Handle::null();
+    }
+    entity_components(entity)
+        .into_iter()
+        .find(|c| c.instance as usize == root)
+        .unwrap_or_else(Handle::null)
+}
+
 /// Game.VREntityComponents(entity) for Rust: the entity's components, each held.
 pub(crate) fn entity_components(entity: &Handle) -> Vec<Handle> {
     if entity.is_null() {

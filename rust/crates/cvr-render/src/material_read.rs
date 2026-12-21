@@ -271,7 +271,11 @@ fn snapshot_identity(lease: &Lease) -> bool {
     source_shape(source, true, Some(D3D12_HEAP_TYPE_DEFAULT.0 as u32))
 }
 /// material_read::CopySnapshot: the 292 bytes into a default-heap buffer at `offset`, through a buffer read receipt.
-pub fn copy_snapshot(list_raw: *mut c_void, lease: &Lease, destination_raw: *mut c_void, offset: u64, proof: &mut Proof) -> bool {
+///
+/// # Safety
+/// The recording list and destination must be live on the lease device and cover the
+/// requested copy.
+pub unsafe fn copy_snapshot(list_raw: *mut c_void, lease: &Lease, destination_raw: *mut c_void, offset: u64, proof: &mut Proof) -> bool {
     // SAFETY: plain data.
     *proof = unsafe { core::mem::zeroed() };
     fail(1);
@@ -331,7 +335,11 @@ type RegisterRead = unsafe extern "C" fn(*mut c_void, u32, u32);
 type Flush = unsafe extern "C" fn(*mut c_void);
 /// material_read::Copy: the 292 bytes into a readback buffer at `offset`; a buffer the native recording tracks gets its
 /// read state registered first (and recovered when the registration did not hold).
-pub fn copy(list_raw: *mut c_void, lease: &mut Lease, destination_raw: *mut c_void, offset: u64) -> bool {
+///
+/// # Safety
+/// The recording list and destination must be live on the lease device and cover the
+/// requested copy.
+pub unsafe fn copy(list_raw: *mut c_void, lease: &mut Lease, destination_raw: *mut c_void, offset: u64) -> bool {
     // SAFETY: plain data.
     lease.read_proof = unsafe { core::mem::zeroed() };
     fail(1);
@@ -494,7 +502,8 @@ pub unsafe extern "C" fn cvr_mread_validate_submission(lease: *const Lease, queu
 pub unsafe extern "C" fn cvr_mread_copy_snapshot(list: *mut c_void, lease: *const Lease, destination: *mut c_void, offset: u64, proof: *mut Proof) -> bool {
     // SAFETY: the caller's lease and proof.
     match unsafe { (lease.as_ref(), proof.as_mut()) } {
-        (Some(l), Some(p)) => copy_snapshot(list, l, destination, offset, p),
+        // SAFETY: The hook forwards the native event's arguments synchronously while its resources are live.
+        (Some(l), Some(p)) => unsafe { copy_snapshot(list, l, destination, offset, p) },
         _ => false,
     }
 }
@@ -513,7 +522,7 @@ pub unsafe extern "C" fn cvr_mread_validate_snapshot_submission(lease: *const Le
 #[no_mangle]
 pub unsafe extern "C" fn cvr_mread_copy(list: *mut c_void, lease: *mut Lease, destination: *mut c_void, offset: u64) -> bool {
     // SAFETY: the caller's lease.
-    unsafe { lease.as_mut() }.is_some_and(|l| copy(list, l, destination, offset))
+    unsafe { lease.as_mut() }.is_some_and(|l| unsafe { copy(list, l, destination, offset) })
 }
 
 #[cfg(test)]
@@ -525,9 +534,11 @@ mod tests {
         // SAFETY: plain data.
         let mut lease: Lease = unsafe { core::mem::zeroed() };
         let mut proof: Proof = unsafe { core::mem::zeroed() };
-        assert!(!copy_snapshot(core::ptr::null_mut(), &lease, core::ptr::null_mut(), 0, &mut proof));
+        // SAFETY: The fixture supplies local storage or null sentinels on the guarded no-resource path.
+        assert!(!unsafe { copy_snapshot(core::ptr::null_mut(), &lease, core::ptr::null_mut(), 0, &mut proof) });
         assert_eq!(cvr_mread_last_failure(), 1);
-        assert!(!copy(core::ptr::null_mut(), &mut lease, core::ptr::null_mut(), 0));
+        // SAFETY: The fixture supplies local storage or null sentinels on the guarded no-resource path.
+        assert!(!unsafe { copy(core::ptr::null_mut(), &mut lease, core::ptr::null_mut(), 0) });
         assert_eq!(cvr_mread_last_failure(), 1);
         assert!(!validate(core::ptr::null_mut(), &lease));
         assert!(!validate_submission(&lease, core::ptr::null_mut()));

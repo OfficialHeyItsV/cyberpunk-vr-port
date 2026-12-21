@@ -100,7 +100,11 @@ impl Identity {
         Identity { value: core::mem::ManuallyDrop::new(value), data, captured: Some(captured) }
     }
     /// CaptureWritableIdentity.
-    pub fn capture(list: *mut c_void, resource: *mut c_void, expected: u32) -> Option<Identity> {
+    ///
+    /// # Safety
+    /// The recording list and writable resource must remain live on the same device during
+    /// capture.
+    pub unsafe fn capture(list: *mut c_void, resource: *mut c_void, expected: u32) -> Option<Identity> {
         // SAFETY: plain data, all zeroes (None interfaces, a null token) first.
         let mut next: WritableIdentity = unsafe { core::mem::zeroed() };
         // SAFETY: the live list and resource (or null); a zeroed output.
@@ -118,7 +122,10 @@ impl Identity {
         &*self.value
     }
     /// ValidateWritableIdentity.
-    pub fn validate(&self, queue: *mut c_void) -> bool {
+    ///
+    /// # Safety
+    /// A non-null queue must be live and belong to the captured resource device.
+    pub unsafe fn validate(&self, queue: *mut c_void) -> bool {
         let captured = self.captured.as_ref().map_or(core::ptr::null(), |c| &c.0 as *const WritableIdentity);
         // SAFETY: the identity and its authenticated copy; a live queue or null.
         unsafe { crate::texture_writable::cvr_tr_validate_writable_identity(self.raw(), captured, queue) }
@@ -159,7 +166,10 @@ struct BorrowProof {
 pub struct BorrowedScope(Option<Arc<BorrowProof>>);
 impl BorrowedScope {
     /// target_lifetime::Bind of the lease within the queue's residency scope (its Rust proof).
-    pub fn bind(lease: &LifetimeLease, queue: *mut c_void, scope: Option<&IUnknown>) -> Option<BorrowedScope> {
+    ///
+    /// # Safety
+    /// The queue must be live on the lease device for the duration of the bind operation.
+    pub unsafe fn bind(lease: &LifetimeLease, queue: *mut c_void, scope: Option<&IUnknown>) -> Option<BorrowedScope> {
         let captured = lease.0.as_ref();
         // SAFETY: plain data, all zeroes first.
         let mut bound: crate::target_lifetime::Snapshot = unsafe { core::mem::zeroed() };
@@ -181,7 +191,10 @@ impl BorrowedScope {
         unsafe { crate::target_lifetime::cvr_tl_validate(identity, source, scope, bound) }
     }
     /// target_lifetime::GetBorrowedPageable of `expected` through this scope: the pageable, the scope's identity.
-    pub fn pageable(&self, device: *mut c_void, expected: &Identity) -> Option<(IUnknown, Identity)> {
+    ///
+    /// # Safety
+    /// The device must be live and compatible with the expected resource identity.
+    pub unsafe fn pageable(&self, device: *mut c_void, expected: &Identity) -> Option<(IUnknown, Identity)> {
         let p = self.0.as_ref()?;
         let scope = p.scope.as_ref().map_or(core::ptr::null_mut(), |s| s.as_raw());
         let mut out = core::ptr::null_mut();
@@ -244,7 +257,10 @@ struct RawSource {
 }
 const _: () = assert!(core::mem::size_of::<RawTarget>() == 448 && core::mem::size_of::<RawSource>() == 1840);
 /// target_handoff::SnapshotSources: both sources' frozen targets, each identity authenticated.
-pub fn snapshot_sources(queue: *mut c_void, frame: u32) -> Option<[SourceSnapshot; 2]> {
+///
+/// # Safety
+/// The queue must be live for the duration of the frame snapshot.
+pub unsafe fn snapshot_sources(queue: *mut c_void, frame: u32) -> Option<[SourceSnapshot; 2]> {
     // SAFETY: plain data, all zeroes first.
     let mut raw: [RawSource; 2] = unsafe { core::mem::zeroed() };
     // SAFETY: a live queue (or null) and the zeroed records the observer fills.
@@ -264,7 +280,11 @@ pub fn snapshot_sources(queue: *mut c_void, frame: u32) -> Option<[SourceSnapsho
     Some([own(a), own(b)])
 }
 /// target_handoff::Begin.
-pub fn handoff_begin(list: *mut c_void, recording: &Lease, frame: u32, side: u32, targets: *const c_void) -> bool {
+///
+/// # Safety
+/// The command list must belong to this recording lease and targets must describe a readable
+/// native target set.
+pub unsafe fn handoff_begin(list: *mut c_void, recording: &Lease, frame: u32, side: u32, targets: *const c_void) -> bool {
     // SAFETY: the live list, the recording and the draw's scene_state::GeometryTargets.
     unsafe { crate::target_handoff_observer::cvr_th2_begin(list, recording, frame, side, targets.cast()) }
 }
@@ -401,10 +421,14 @@ unsafe extern "C-unwind" fn validate_target(ctx: *mut c_void, side: u32, target:
     let c = unsafe { &*ctx.cast::<QueryContext>() };
     // SAFETY: as above.
     let sources = unsafe { &*c.sources };
-    sources[side as usize].targets[target as usize].identity.validate(c.queue)
+    // SAFETY: Validate the selected snapshot while its submission callback holds the queue.
+    unsafe { sources[side as usize].targets[target as usize].identity.validate(c.queue) }
 }
 /// target_access::Query (the access window's check of both sources' targets at the boundary).
-pub fn query(queue: *mut c_void, sources: &[SourceSnapshot; 2], boundary: &crate::target_access::Boundary) -> bool {
+///
+/// # Safety
+/// The queue must remain live through access validation for these source snapshots.
+pub unsafe fn query(queue: *mut c_void, sources: &[SourceSnapshot; 2], boundary: &crate::target_access::Boundary) -> bool {
     if !observing() && !unavailable() {
         return false;
     }
@@ -470,7 +494,8 @@ impl Receipt {
         if current != self.invocation || !receipt_boundary(&self.boundary, &current, &source_lists(&self.sources)) {
             return false;
         }
-        if !self.sources.iter().all(|s| s.targets.iter().all(|t| t.identity.validate(core::ptr::null_mut()))) {
+        // SAFETY: This local identity check permits a null queue and does not submit work.
+        if !self.sources.iter().all(|s| s.targets.iter().all(|t| unsafe { t.identity.validate(core::ptr::null_mut()) })) {
             return false;
         }
         // SAFETY: the scope's proof.
@@ -491,7 +516,9 @@ impl Receipt {
 }
 /// target_access::Query with a receipt: the access window checked between two authenticated snapshots of the same
 /// invocation within the queue's residency scope.
-pub fn query_receipt(queue: *mut c_void, supplied: &[SourceSnapshot; 2], boundary: &crate::target_access::Boundary, scope: &IUnknown) -> Option<Receipt> {
+/// # Safety
+/// The queue must stay live on the scope device across both snapshots and validation.
+pub unsafe fn query_receipt(queue: *mut c_void, supplied: &[SourceSnapshot; 2], boundary: &crate::target_access::Boundary, scope: &IUnknown) -> Option<Receipt> {
     let frame = supplied[0].frame;
     if queue.is_null() || frame == 0 || supplied[1].frame != frame {
         return None;
@@ -500,7 +527,8 @@ pub fn query_receipt(queue: *mut c_void, supplied: &[SourceSnapshot; 2], boundar
     if invocation.queue != queue as u64 || invocation.thread != thread_id() || !receipt_boundary(boundary, &invocation, &source_lists(supplied)) {
         return None;
     }
-    let authenticated = snapshot_sources(queue, frame)?;
+    // SAFETY: Borrow the supplied live queue throughout the two-snapshot check.
+    let authenticated = unsafe { snapshot_sources(queue, frame) }?;
     if !same_sources(supplied, &authenticated) || !authenticated.iter().all(|s| contains_recording(scope, &s.recording.0)) {
         return None;
     }
@@ -512,13 +540,15 @@ pub fn query_receipt(queue: *mut c_void, supplied: &[SourceSnapshot; 2], boundar
         }
         state.key
     };
-    if !query(queue, &authenticated, boundary) {
+    // SAFETY: The supplied queue stays live and the authenticated snapshots are local.
+    if !unsafe { query(queue, &authenticated, boundary) } {
         return None;
     }
     if describe_invocation(scope).as_ref() != Some(&invocation) {
         return None;
     }
-    let confirmed = snapshot_sources(queue, frame)?;
+    // SAFETY: Re-read the same live queue before issuing the receipt.
+    let confirmed = unsafe { snapshot_sources(queue, frame) }?;
     if !same_sources(&authenticated, &confirmed) || !confirmed.iter().all(|s| contains_recording(scope, &s.recording.0)) {
         return None;
     }

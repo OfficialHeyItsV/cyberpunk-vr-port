@@ -180,7 +180,11 @@ unsafe extern "system" fn copy_descriptors_simple(device: *mut c_void, n: u32, d
 
 /// InstallDepthCaptureHooks: the audit's view hooks (when the audit is on, after its initialisation), the copies, the
 /// command signatures and the depth-stencil view hook.
-pub fn install(device: *mut c_void) {
+///
+/// # Safety
+/// The device must be live with its original descriptor method table available throughout
+/// hook installation.
+pub unsafe fn install(device: *mut c_void) {
     if device.is_null() {
         return;
     }
@@ -218,9 +222,12 @@ pub fn ready(device: *mut c_void) -> bool {
         && ours(COPY_SIMPLE, copy_descriptors_simple as *mut c_void)
 }
 
+/// # Safety
+/// The device must stay live with a valid method table throughout installation.
 #[no_mangle]
-pub extern "C" fn cvr_dh_install_descriptor_hooks(device: *mut c_void) {
-    install(device)
+pub unsafe extern "C" fn cvr_dh_install_descriptor_hooks(device: *mut c_void) {
+    // SAFETY: The native graphics callback retains its device objects until it returns.
+    unsafe { install(device) }
 }
 #[no_mangle]
 pub extern "C" fn cvr_dh_descriptor_hooks_ready(device: *mut c_void) -> bool {

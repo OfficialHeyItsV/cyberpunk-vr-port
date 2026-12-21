@@ -431,9 +431,18 @@ struct Spawned {
 }
 
 #[derive(Default)]
+enum Listener {
+    #[default]
+    Idle,
+    Registering,
+    Active(u32),
+    Detaching,
+}
+
+#[derive(Default)]
 struct State {
     by_id: FastMap<u64, Spawned>,
-    listener: u32,
+    listener: Listener,
     world: usize,
 }
 // SAFETY: the engine objects held (a stub, two handles) are only handed back to the engine's own thread-safe systems.
@@ -463,21 +472,49 @@ fn record_text(record: u64) -> String {
 /// Listen: the spawner's events, once.
 #[no_mangle]
 pub extern "C" fn cvr_spawn_listen() {
-    let Some(world) = with(|s| (s.listener == 0).then_some(s.world)) else { return };
-    // SAFETY: the broadcaster's RegisterListener, with a callback that only looks the id up.
-    let listener = unsafe { cvr_cpp_spawn_listen(on_spawner_event, world) };
-    with(|s| {
-        if s.world == world && s.listener == 0 {
-            s.listener = listener;
-        }
+    listen_with(|world| {
+        // SAFETY: register the game-thread callback with this world's broadcaster.
+        unsafe { cvr_cpp_spawn_listen(on_spawner_event, world) }
+    }, |id| {
+        // SAFETY: an unclaimed registration in this same world.
+        unsafe { cvr_cpp_spawn_unlisten(id) }
     });
+}
+
+fn listen_with(register: impl FnOnce(usize) -> u32, cancel: impl FnOnce(u32)) {
+    // RegisterListener may call back synchronously. Reserve the world
+    // before entering the engine and never hold STATE across either call.
+    let Some(world) = with(|s| {
+        if !matches!(s.listener, Listener::Idle) {
+            return None;
+        }
+        s.listener = Listener::Registering;
+        Some(s.world)
+    }) else { return };
+
+    let id = register(world);
+    let unused = with(|s| {
+        // An id belongs to its original broadcaster. Never unregister
+        // it on a replacement world that can reuse the same number.
+        if s.world != world {
+            return false;
+        }
+        if matches!(s.listener, Listener::Detaching) {
+            return id != 0;
+        }
+        s.listener = if id == 0 { Listener::Idle } else { Listener::Active(id) };
+        false
+    });
+    if unused {
+        cancel(id);
+    }
 }
 
 /// StopListening (the world goes).
 #[no_mangle]
 pub extern "C" fn cvr_spawn_stop_listening() {
-    let listener = with(|s| core::mem::take(&mut s.listener));
-    if listener != 0 {
+    let old = with(|s| core::mem::replace(&mut s.listener, Listener::Detaching));
+    if let Listener::Active(listener) = old {
         // SAFETY: the id RegisterListener gave.
         unsafe { cvr_cpp_spawn_unlisten(listener) };
     }
@@ -489,6 +526,7 @@ pub extern "C" fn cvr_spawn_world_detached() {
     let gone = with(|s| {
         // Invalidate callbacks before releasing handles. Destruction may re-enter.
         s.world = s.world.wrapping_add(1);
+        s.listener = Listener::Idle;
         core::mem::take(&mut s.by_id)
     });
     for (_, mut spawned) in gone {
@@ -1047,8 +1085,55 @@ pub unsafe extern "C" fn VRSpawnTaggedIDs(
 mod lifetime_tests {
     use super::*;
 
+    // Each test simulates transitions on the same process-wide engine state.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn registration_is_exclusive_even_inside_the_engine_callback() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let nested = core::cell::Cell::new(false);
+        listen_with(|_| {
+            listen_with(|_| { nested.set(true); 3 }, |_| unreachable!());
+            4
+        }, |_| {});
+        with(|s| s.listener = Default::default());
+        assert!(!nested.get());
+    }
+
+    #[test]
+    fn registration_cancelled_before_detach_returns_the_unused_id() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancelled = None;
+        listen_with(|_| {
+            cvr_spawn_stop_listening();
+            12
+        }, |id| cancelled = Some(id));
+        with(|s| s.listener = Default::default());
+        cvr_spawn_world_detached();
+        assert_eq!(cancelled, Some(12));
+    }
+
+    #[test]
+    fn registration_retries_on_absence_and_never_cancels_a_new_worlds_id() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        listen_with(|_| 0, |_| unreachable!());
+        listen_with(|world| {
+            cvr_spawn_stop_listening();
+            listen_with(|_| panic!("registered during detach"), |_| unreachable!());
+            cvr_spawn_world_detached();
+            listen_with(|next| {
+                assert_ne!(next, world);
+                7
+            }, |_| unreachable!());
+            7
+        }, |_| panic!("cancelled on a different broadcaster"));
+        let registered = with(|s| core::mem::take(&mut s.listener));
+        assert!(matches!(registered, Listener::Active(7)));
+    }
+
     #[test]
     fn delayed_despawn_does_not_erase_a_reused_id_after_world_detach() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let id = 0xFB00_0000_0000_0087u64;
         let old = [on_spawner_event as *const () as usize, with(|s| s.world), 0, 0];
         cvr_spawn_world_detached();

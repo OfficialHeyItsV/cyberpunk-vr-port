@@ -597,7 +597,10 @@ pub fn find_rendered_text_end(text: &CStr) -> *const c_char {
     unsafe { cvr_imgui_find_rendered_text_end(text.as_ptr()) }
 }
 /// ImGui::CalcTextSize(text, end, hide_text_after_double_hash, wrap_width).
-pub fn calc_text_size_ex(
+///
+/// # Safety
+/// Text must be readable up to end in the same allocation or NUL terminated when end is null.
+pub unsafe fn calc_text_size_ex(
     text: *const c_char,
     end: *const c_char,
     hide_after_double_hash: bool,
@@ -721,9 +724,9 @@ pub fn end_combo() {
     // SAFETY: a plain call.
     unsafe { cvr_imgui_end_combo() }
 }
-pub fn selectable(label: *const c_char, selected: bool, flags: i32, size: Vec2) -> bool {
+pub fn selectable(label: &CStr, selected: bool, flags: i32, size: Vec2) -> bool {
     // SAFETY: the caller's C string.
-    unsafe { cvr_imgui_selectable(label, selected, flags, size[0], size[1]) }
+    unsafe { cvr_imgui_selectable(label.as_ptr(), selected, flags, size[0], size[1]) }
 }
 pub fn set_item_default_focus() {
     // SAFETY: a plain call.
@@ -762,7 +765,11 @@ impl DrawList {
         }
     }
     /// ImDrawList::AddText(font, size, pos, color, begin, end, wrap_width); `end` may be null.
-    pub fn text(
+    ///
+    /// # Safety
+    /// The draw list and font must be valid this frame. Supply a readable string range or a
+    /// NUL-terminated string with null end.
+    pub unsafe fn text(
         self,
         font: Font,
         size: f32,
@@ -1152,7 +1159,10 @@ pub fn background_draw_list() -> *mut c_void {
     // SAFETY: a plain call.
     unsafe { cvr_imgui_background_draw_list() }
 }
-pub fn win32_init(hwnd: *mut c_void) -> bool {
+/// # Safety
+/// The handle must identify the live window whose UI backend is being initialized on its
+/// owning thread.
+pub unsafe fn win32_init(hwnd: *mut c_void) -> bool {
     // SAFETY: the caller's window.
     unsafe { cvr_imgui_win32_init(hwnd) }
 }
@@ -1165,7 +1175,11 @@ pub fn win32_new_frame() {
     unsafe { cvr_imgui_win32_new_frame() }
 }
 /// ImGui_ImplWin32_WndProcHandler: non-zero when ImGui took the message.
-pub fn win32_wndproc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
+///
+/// # Safety
+/// The handle and message parameters must be valid for the active backend throughout
+/// dispatch.
+pub unsafe fn win32_wndproc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: the window procedure's own arguments.
     unsafe { cvr_imgui_win32_wndproc(hwnd, msg, wparam, lparam) }
 }

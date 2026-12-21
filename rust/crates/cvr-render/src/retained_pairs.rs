@@ -30,7 +30,7 @@ fn recording_copy(r: &Recording) -> crate::native_recording::Lease {
 /// The pass-depth checkpoint (formerly the host's PassDepth): 0, or 2 (Create) / 3 (Capture) as the .cpp's.
 pub(super) fn pass_depth(w: &WorkScalars, list: *mut c_void, side: u32, targets: &Targets) -> u32 {
     // SAFETY: layout-equal targets (raw_targets).
-    match Checkpoint::capture(device_raw(w), list, unsafe { &*raw_targets(targets) }) {
+    match unsafe { Checkpoint::capture(device_raw(w), list, &*raw_targets(targets)) } {
         Ok(checkpoint) => {
             eye_rust(side).pass_depth = Some(checkpoint);
             0
@@ -46,7 +46,7 @@ pub(super) fn pass_depth(w: &WorkScalars, list: *mut c_void, side: u32, targets:
 pub unsafe extern "C-unwind" fn cvr_nrg2_tail_checkpoint(list: *mut c_void, side: u32, targets: *const Targets) -> bool {
     let Some(w) = work() else { return false };
     // SAFETY: as documented (layout-equal targets).
-    match Checkpoint::capture(device_raw(w), list, unsafe { &*raw_targets(&*targets) }) {
+    match unsafe { Checkpoint::capture(device_raw(w), list, &*raw_targets(&*targets)) } {
         Ok(checkpoint) => {
             eye_rust(side).tail_baseline = Some(checkpoint);
             true
@@ -72,7 +72,8 @@ pub unsafe extern "C-unwind" fn cvr_nrg2_capture_vrs(list: *mut c_void, source: 
     // SAFETY: the source being appended.
     let image = geometry_state(unsafe { &*source }).rate.image as *mut c_void;
     if w.source_ia_snapshots && !image.is_null() {
-        cap.vrs = Vrs::capture(device_raw(w), list, image);
+        // SAFETY: The captured shading-rate image is borrowed from this eye's recording device.
+        cap.vrs = unsafe { Vrs::capture(device_raw(w), list, image) };
     }
 }
 /// The source's geometry state (its command's DrawResources' DrawState).
@@ -610,13 +611,15 @@ pub(super) fn tail(w: &mut WorkScalars, list: *mut c_void, side: u32, targets: &
         tail[6] += allocation.SizeInBytes;
     }
     let lease = recording_copy(&value.recording);
-    crate::targets::handoff_begin(list, &lease, w.frame, side, raw_targets(targets).cast());
+    // SAFETY: The lease covers this list and the native target set stays borrowed for begin.
+    unsafe { crate::targets::handoff_begin(list, &lease, w.frame, side, raw_targets(targets).cast()) };
     crate::targets::mark_source(list, &lease, w.frame, side);
     for (index, slot) in TARGET_SLOTS.into_iter().enumerate() {
         let row = &mut ex!(CyberpunkVR_RetainedTargetLifetime)[(side as usize * 4 + index) * 16..(side as usize * 4 + index) * 16 + 16];
         row[0] = u64::from(side);
         row[1] = u64::from(slot);
-        match crate::targets::Identity::capture(list, raw_of(&targets.resources[slot as usize]), target_state(slot)) {
+        // SAFETY: The target slot retains the resource while its identity is copied.
+        match unsafe { crate::targets::Identity::capture(list, raw_of(&targets.resources[slot as usize]), target_state(slot)) } {
             Some(identity) => {
                 let lease = crate::targets::LifetimeLease::capture(&identity);
                 row[2] = u64::from(lease.is_some());
@@ -727,7 +730,8 @@ pub fn current_boundary(queue: *mut c_void, count: u32, lists: *const *mut c_voi
         stats[15] = 2500 + u64::from(crate::submission_frontier_owner::cvr_sfo_last_boundary_failure());
         return infix_failure(Some(w));
     }
-    let snapshots = crate::targets::snapshot_sources(queue, w.frame);
+    // SAFETY: Snapshot the current frame while the queue is still held for submission.
+    let snapshots = unsafe { crate::targets::snapshot_sources(queue, w.frame) };
     let mut proof = null_mut();
     // SAFETY: the queue, its lists and a local output (the proof's reference handed over).
     let scope_valid = unsafe { crate::queue_residency::cvr_qr_capture(queue, count, lists as u64, &mut proof) } && !proof.is_null();
@@ -738,9 +742,11 @@ pub fn current_boundary(queue: *mut c_void, count: u32, lists: *const *mut c_voi
     let mut receipt = None;
     if let Some(snapshots) = &snapshots {
         match (&scope, scope_valid) {
-            (Some(scope), true) => receipt = crate::targets::query_receipt(queue, snapshots, &boundary, scope),
+            // SAFETY: The submission retains the queue during receipt validation.
+            (Some(scope), true) => receipt = unsafe { crate::targets::query_receipt(queue, snapshots, &boundary, scope) },
             _ => {
-                crate::targets::query(queue, snapshots, &boundary);
+                // SAFETY: The queue, boundary and snapshots belong to the same submission.
+                unsafe { crate::targets::query(queue, snapshots, &boundary) };
             }
         }
     }
@@ -754,7 +760,8 @@ pub fn current_boundary(queue: *mut c_void, count: u32, lists: *const *mut c_voi
                 row[5] = 400 + u64::from(crate::queue_residency::cvr_qr_last_failure());
                 continue;
             }
-            let bound = crate::targets::BorrowedScope::bind(&eye_rust(side).target_lifetimes[i], queue, scope.as_ref());
+            // SAFETY: The lifetime lease and queue are borrowed from this submission.
+            let bound = unsafe { crate::targets::BorrowedScope::bind(&eye_rust(side).target_lifetimes[i], queue, scope.as_ref()) };
             row[3] = u64::from(bound.is_some());
             eye_rust(side).borrowed_targets[i] = bound.unwrap_or_default();
             if row[3] == 0 {

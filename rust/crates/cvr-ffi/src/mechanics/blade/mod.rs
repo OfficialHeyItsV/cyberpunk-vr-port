@@ -89,10 +89,7 @@ pub(super) fn p4(a: &V3, w: f32) -> V4 {
 }
 /// VrCyberwareContactMath.Closest: the closest point of the segment a..b to p.
 pub(super) fn closest(p: &V4, a: &V4, b: &V4) -> V4 {
-    let ab = sub(b, a);
-    let d = dot(&ab, &ab);
-    let t = if d > 0.000_000_1 { (dot(&sub(p, a), &ab) / d).clamp(0.0, 1.0) } else { 0.0 };
-    add(a, &mul(&ab, t))
+    lerp(a, b, swipe::closest_fraction(p, a, b))
 }
 /// The Hamilton product (RED4ext's Quaternion operator*).
 pub(super) fn qmul(a: &V4, b: &V4) -> V4 {
@@ -1123,7 +1120,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
     }
     let prev_start = lerp(old_a, old_b, start_fraction);
     let sq = queries();
-    if katana && std::env::var("CVR_MELEE_TRACE").is_ok_and(|v| v == "1") {
+    if katana && super::melee::melee_trace_on() {
         cvr_host::log!("[melee-trace] segment {prev_start:?} {old_b:?} {cur_start:?} {b_:?}\n");
     }
     let arc = swipe::Arc::new(prev_start, *old_b, cur_start, *b_, katana);
@@ -1180,7 +1177,18 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
         if crossing.is_some() || (step == 0 && turning && !last.is_null()) {
             let t = crossing.unwrap_or(0.0);
             let npc = if crossing.is_some() { trace.entity() } else { last.clone() };
-            if exiting != 0 && eid(&npc) == exiting {
+            // A grazing first probe may be rejected by the game after
+            // the next frame. Let an unclaimed slash finish its crossing
+            // against the same NPC, using the original one-shot entry.
+            let leaving = exiting != 0 && eid(&npc) == exiting;
+            let retry_exit = leaving && katana && previous.as_ref().is_some_and(|p| {
+                let p = p.borrow();
+                !p.thrust && !p.cancelled && p.target == exiting && p.entry.as_ref().is_some_and(|e| {
+                    let e = e.borrow();
+                    !e.claimed && !e.expired
+                })
+            });
+            if leaving && !retry_exit {
                 why("same pass leaving the previous shape");
                 continue;
             }
@@ -1252,7 +1260,7 @@ pub(super) fn sweep(pl: &Handle, w: &Handle, old_a: &V4, old_b: &V4, a: &V4, b_:
                     continue;
                 }
                 let retry = pending && previous.as_ref().is_some_and(|p| p.borrow().target == npc_id)
-                    && (!separated || ongoing.is_some());
+                    && (!separated || retry_exit || ongoing.is_some());
                 if pending && !retry && !separated {
                     why("a pending probe");
                     return 0;

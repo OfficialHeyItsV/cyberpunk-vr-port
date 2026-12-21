@@ -1,7 +1,6 @@
 #include "Overlay/VrOverlay.hpp"
 #include "Core/LiveControls.hpp"
 LiveControls g_liveControls{};
-namespace cvr::fingergrip { bool GripFromFingers(){return false;} }
 #include <stdexcept>
 #include <iostream>
 #include <cstdio>

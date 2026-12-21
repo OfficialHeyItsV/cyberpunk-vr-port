@@ -81,7 +81,7 @@ pub struct Runtime {
     exe_base: *const usize,
     main_view_ctx: *const AtomicUsize,
     vrcam_ctx_seen: *const AtomicUsize,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -137,7 +137,8 @@ pub extern "C" fn cvr_cull_lod_thresh_report() {
             ],
         )
     };
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 /// The shared gather context's build (sub_142286CC0(ctx, view, cull query, flag)): ctx + 0x28 is the detail threshold.
 /// Observed per view, and overwritten for the views in CyberpunkVR_LodThreshApplyMask (b0 MAIN, b1 the second view,

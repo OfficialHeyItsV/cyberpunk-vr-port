@@ -101,7 +101,8 @@ pub extern "C" fn cvr_overlay_debug_view() {
     let main_eye = usize::from(main_is_right);
     let s_main = main_sign(engine_stereo, main_is_right, eye_sign);
     let mut windows = [EyeWindow::default(); 2];
-    let mapped = engine_stereo && ew::asym_windows(&mut windows);
+    // SAFETY: The local windows array holds both eyes.
+    let mapped = engine_stereo && unsafe { ew::asym_windows(&mut windows) };
     let inverse = [-q[0], -q[1], -q[2], q[3]];
     let eyes: Vec<usize> = if engine_stereo { vec![0, 1] } else { vec![main_eye] };
     for eye in eyes {
@@ -111,7 +112,8 @@ pub extern "C" fn cvr_overlay_debug_view() {
         dl.push_clip_rect([left, 0.0], [left + display[0], display[1]], true);
         let to_screen = |l: [f32; 3]| -> Option<[f32; 2]> {
             let mut sc = [0.0f32; 2];
-            if !ew::project(l[0], l[2], -l[1], display[0], display[1], &mut sc) {
+            // SAFETY: The local screen point has room for both coordinates.
+            if !unsafe { ew::project(l[0], l[2], -l[1], display[0], display[1], &mut sc) } {
                 return None;
             }
             if mapped && eye != main_eye {

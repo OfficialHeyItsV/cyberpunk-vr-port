@@ -9,7 +9,7 @@ extern void Log(const char* fmt, ...);
 
 namespace {
 using Microsoft::WRL::ComPtr;
-constexpr uint32_t kDescriptorCount = 6; // Three submit command lists, two eyes each.
+constexpr uint32_t kDescriptorCount = 12; // cvr_gpu::SUBMIT_RING command lists, two eyes each.
 
 constexpr char kVertexShader[] = R"(
 struct VSOut {

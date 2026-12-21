@@ -97,8 +97,11 @@ int main(int argc, char** argv) try {
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
         auto b = Transition(source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &b);
-        Check(pass.Record(list.Get(), source.Get(), target.Get(), 3), "record failed");
-        Check(!pass.Record(list.Get(), source.Get(), target.Get(), 6), "descriptor slot 6 accepted");
+        // Six in-flight submissions, one descriptor per eye. Check both
+        // sides of the old three-frame boundary and the final valid slot.
+        for(uint32_t slot : {3u, 5u, 6u, 11u})
+            Check(pass.Record(list.Get(), source.Get(), target.Get(), slot), "valid eye slot rejected");
+        Check(!pass.Record(list.Get(), source.Get(), target.Get(), 12), "first out-of-range descriptor accepted");
         b = Transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->ResourceBarrier(1, &b);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT out{}; out.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, W, H, 1, pitch};

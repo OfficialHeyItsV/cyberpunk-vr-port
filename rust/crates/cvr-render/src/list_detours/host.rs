@@ -178,7 +178,8 @@ pub(crate) unsafe fn cvr_lh_target_bound(op: u32, list: List, target: *mut c_voi
 /// The resource's width, 0 for null or a fault.
 pub(crate) unsafe fn cvr_lh_resource_width(resource: *mut c_void) -> u64 {
     let mut desc = Default::default();
-    if !resource.is_null() && s::get_desc(resource, &mut desc) {
+    // SAFETY: The native graphics callback retains its device objects until it returns.
+    if !resource.is_null() && unsafe { s::get_desc(resource, &mut desc) } {
         desc.Width
     } else {
         0

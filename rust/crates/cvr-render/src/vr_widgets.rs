@@ -57,21 +57,25 @@ fn outline(draw: DrawList, a: Vec2, b: Vec2, color: u32, fill: bool) {
 }
 /// A text centred in a box, shrunk to fit its width.
 fn center_text(draw: DrawList, a: Vec2, b: Vec2, text: *const c_char, color: u32) {
-    let size = imgui::calc_text_size_ex(text, core::ptr::null(), false, -1.0);
+    // SAFETY: The formatted value remains NUL terminated while measured.
+    let size = unsafe { imgui::calc_text_size_ex(text, core::ptr::null(), false, -1.0) };
     let fit = min(1.0, max(1.0, b[0] - a[0] - 12.0) / max(1.0, size[0]));
     draw.push_clip_rect(a, b, true);
-    draw.text(
-        imgui::font(),
-        imgui::font_size() * fit,
-        [
-            a[0] + max(4.0, (b[0] - a[0] - size[0] * fit) * 0.5),
-            a[1] + (b[1] - a[1] - size[1] * fit) * 0.5,
-        ],
-        color,
-        text,
-        core::ptr::null(),
-        0.0,
-    );
+    // SAFETY: The same label and draw list are still live for this frame.
+    unsafe {
+        draw.text(
+            imgui::font(),
+            imgui::font_size() * fit,
+            [
+                a[0] + max(4.0, (b[0] - a[0] - size[0] * fit) * 0.5),
+                a[1] + (b[1] - a[1] - size[1] * fit) * 0.5,
+            ],
+            color,
+            text,
+            core::ptr::null(),
+            0.0,
+        )
+    };
     draw.pop_clip_rect();
 }
 
@@ -99,7 +103,10 @@ impl Field {
             0.0
         };
         let size = if named {
-            imgui::calc_text_size_ex(label.as_ptr(), end, false, max(1.0, label_width - 8.0))
+            // SAFETY: The label owns the bytes up to the visible end marker.
+            unsafe {
+                imgui::calc_text_size_ex(label.as_ptr(), end, false, max(1.0, label_width - 8.0))
+            }
         } else {
             [0.0, 0.0]
         };
@@ -107,15 +114,18 @@ impl Field {
         let row_height = max(height, size[1] + 8.0);
         let draw = imgui::window_draw_list();
         if named {
-            draw.text(
-                imgui::font(),
-                imgui::font_size(),
-                [start[0], start[1] + (row_height - size[1]) * 0.5],
-                imgui::get_color_u32(RED),
-                label.as_ptr(),
-                end,
-                label_width - 8.0,
-            );
+            // SAFETY: The label and its visible range outlive this draw command.
+            unsafe {
+                draw.text(
+                    imgui::font(),
+                    imgui::font_size(),
+                    [start[0], start[1] + (row_height - size[1]) * 0.5],
+                    imgui::get_color_u32(RED),
+                    label.as_ptr(),
+                    end,
+                    label_width - 8.0,
+                )
+            };
         }
         imgui::dummy([label_width, row_height]);
         let a = [
@@ -279,7 +289,8 @@ fn slider<T: SliderValue>(
         )
     };
     let width = |text: &[c_char; 96]| {
-        imgui::calc_text_size_ex(text.as_ptr(), core::ptr::null(), false, -1.0)[0]
+        // SAFETY: The formatter terminates each local 96-byte buffer.
+        (unsafe { imgui::calc_text_size_ex(text.as_ptr(), core::ptr::null(), false, -1.0) })[0]
     };
     let grab = min(
         max(width(&low), width(&high)) + 24.0,
@@ -409,7 +420,7 @@ pub fn slider_int(
     slider(label, value, minimum, maximum, format, 0)
 }
 /// widgets::Combo: the selected item's text in the field, arrows step through the list, a click opens it.
-pub fn combo(label: &CStr, selected: &mut i32, items: &[*const c_char]) -> bool {
+pub fn combo(label: &CStr, selected: &mut i32, items: &[&CStr]) -> bool {
     let count = items.len() as i32;
     if recording() {
         return ui_rec::combo(label, selected, items);
@@ -445,7 +456,7 @@ pub fn combo(label: &CStr, selected: &mut i32, items: &[*const c_char]) -> bool 
             imgui::push_id_int(i);
             imgui::push_style_color(imgui::COL_TEXT, if i == *selected { YELLOW } else { CYAN });
             if imgui::selectable(
-                *item,
+                item,
                 i == *selected,
                 0,
                 [0.0, max(44.0, imgui::frame_height())],
@@ -462,7 +473,7 @@ pub fn combo(label: &CStr, selected: &mut i32, items: &[*const c_char]) -> bool 
         imgui::end_combo();
     }
     let shown = if *selected >= 0 && *selected < count {
-        items[*selected as usize]
+        items[*selected as usize].as_ptr()
     } else {
         c"--".as_ptr()
     };
@@ -483,8 +494,9 @@ pub unsafe fn combo_z(label: &CStr, selected: &mut i32, list: *const c_char) -> 
     // SAFETY: walking the caller's list item by item.
     unsafe {
         while *p != 0 {
-            items.push(p);
-            p = p.add(CStr::from_ptr(p).to_bytes().len() + 1);
+            let option = CStr::from_ptr(p);
+            items.push(option);
+            p = p.add(option.to_bytes_with_nul().len());
         }
     }
     combo(label, selected, &items)

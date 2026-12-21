@@ -144,25 +144,13 @@ fn in_cylinder(c: &Case) -> (V3, Q) {
     let sl = c.slide * c.lsign;
     ([0, 1, 2].map(|k| c.chamber[k] - mm[k] + c.local_axis[k] * sl), c.mrot)
 }
-/// The entity's root component as a handle: the one VRAttachToSlot attaches (entEntity::transformComponent), as
-/// reload_mag.rs finds it for a magazine riding its well.
-fn transform_root(e: &Handle) -> Handle {
-    if e.is_null() {
-        return Handle::null();
-    }
-    let rc = cvr_rig::vrik::entity_attach::root_component(e.instance);
-    if rc == 0 {
-        return Handle::null();
-    }
-    super::belt::components(e).into_iter().find(|c| c.instance as usize == rc).unwrap_or_else(Handle::null)
-}
 fn ride(c: &mut Case, slots: &Handle, slot: &str) -> bool {
     if c.ride_off || slots.is_null() {
         return false;
     }
     let Some(id) = c.id else { return false };
     let Ok(e) = super::find_entity(id) else { return false };
-    let root = transform_root(&e);
+    let root = crate::engine_objects::transform_root(&e);
     if root.is_null() {
         return false;
     }

@@ -349,7 +349,9 @@ void BodyCentreOrbit() {
         Near(same.x,both.x,1e-6f,"the assumed neck through the ledger moved the body X");
         Near(same.y,both.y,1e-6f,"the assumed neck through the ledger moved the body Y");
         // Far from the assumed neck is no neck: clamped to kOrbitRestNeckReach.
-        const AnchorVector distant{1.f,-kOrbitEyeAheadOfNeck,0};
+        const AnchorVector paused{.35f,-kOrbitEyeAheadOfNeck,0};
+        Near(BodyOrbitNeckLever(recipe,&paused).x,-.35f,1e-6f,"paused head motion clipped");
+        const AnchorVector distant{2.f,-kOrbitEyeAheadOfNeck,0};
         const auto clamped=BodyOrbitModel(recipe,angle,0,&distant);
         const auto clampedNeck=RotateAnchorYaw({pivot.x+clamped.x,pivot.y+clamped.y,0},angle);
         Near(clampedNeck.x,pivot.x+kOrbitRestNeckReach,1e-6f,"a far ledger neck was not clamped");

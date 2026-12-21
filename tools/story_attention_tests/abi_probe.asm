@@ -5,15 +5,16 @@ EXTERN StoryWrites:DWORD
 ALIGN 16
 Seed DWORD 012345678h,0abcdef01h,0fedcba98h,076543210h
 .code
+; Cyberpunk 2.50, RVA 2F262D. The two replayed instructions use the caller frame.
 NativeStoryReplay PROC
-    mov rax, [rbp-50h]
-    lea rdx, [rsp+58h]
+    mov rax, [rbp-70h]
+    lea rdx, [rbp-10h]
     ret
 NativeStoryReplay ENDP
 CvrStoryAttentionAfter PROC
     cmp rcx, 12345678h
     jne BadCallback
-    lea rax, [rbp-50h]
+    lea rax, [rbp-70h]
     cmp rax, rdx
     jne BadCallback
     mov rax, rsp
@@ -57,10 +58,10 @@ ProbeStory PROC FRAME
     mov [rsp+30h], rcx
     mov [rsp+38h], rdx
     mov rax, 0102030405060708h
-    mov [rbp-50h], rax
-    mov QWORD PTR [rbp-48h], 0
-    mov QWORD PTR [rbp-40h], 0
-    mov QWORD PTR [rbp-38h], 0
+    mov [rbp-70h], rax
+    mov QWORD PTR [rbp-68h], 0
+    mov QWORD PTR [rbp-60h], 0
+    mov QWORD PTR [rbp-58h], 0
     mov rax, 01010101h
     mov rbx, 12345678h
     mov rcx, 01020304h
@@ -99,7 +100,7 @@ ProbeStory PROC FRAME
     movdqu [r11+90h], xmm5
     cmp StoryWrites, 0
     je Done
-    cmp DWORD PTR [rbp-40h], 03f800000h
+    cmp DWORD PTR [rbp-60h], 03f800000h
     je Done
     mov StoryAbiError, 2
 Done:

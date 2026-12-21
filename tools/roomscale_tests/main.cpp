@@ -330,6 +330,14 @@ void VehicleTurnInput() {
     turn=RouteTurn(.4f,false,armed,30,.9f,.5f);
     Near(turn.axis,.4f,"ordinary smooth look was modified");
     Check(turn.clearPending,"turn-mode change retained a pending snap");
+    armed=0;
+    Near(RouteTurn(.8f,true,armed,30,0,.5f).snapDegrees,-30,"default snap threshold excluded");
+    Near(RouteTurn(NAN,true,armed,30,.8f,.5f).snapDegrees,0,"invalid stick produced a snap");
+    Check(armed==1,"invalid stick sample rearmed a held snap");
+    RouteTurn(.5f,true,armed,30,.8f,.5f);
+    Near(RouteTurn(-.8f,true,armed,INFINITY,.8f,.5f).snapDegrees,30,"invalid angle or missed negative threshold");
+    Near(RouteTurn(INFINITY,false,armed,30,.8f,.5f).axis,0,"nonfinite native turn");
+    Check(armed==-1,"tracking dropout consumed the stick");
 }
 void VehicleReloadInput() {
     using namespace cvr::input;
@@ -501,6 +509,13 @@ void FloorReachTracking() {
     std::cout<<"floor reach: peak "<<peak*180/pi<<" deg, past the squat's depth "<<atSquat*180/pi<<" deg, largest step "
              <<worstStep*180/pi<<" deg per 4.4 mm\n";
     Check(peak>50*pi/180,"a low reach did not bend");
+    for(float depth:{.15f,.18f,.35f,.40f,.55f}) {
+        cvr::body::BendTracker low;
+        low.SetSquatDepth(depth);
+        low.Update({0,0,0},{0,0,0,1},1);
+        const auto upright=low.Update({0,-depth,0},{0,0,0,1},1);
+        Check(upright.angle==0,"looking forward during a squat became a bend");
+    }
     Check(atSquat<.01f,"the inferred hinge stayed past the squat's depth");
     Check(worstStep<3*pi/180,"the reach handed over to the squat in a step");
     Near(LookDownFreeLookCone(65,20,45,60*pi/180),60,"deep floor reach lost sixty-degree cone");

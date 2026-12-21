@@ -1,6 +1,6 @@
 # Feature register
 
-The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r173](RELEASE-173.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
+The first 176 entries come from the r123 native build checklist. Later entries include the script bridge and item changes through r150. See [r174](RELEASE-174.md) for current changes, [r170](RELEASE-170.md) for movement and finishers and [r160](RELEASE-160.md) for leap targeting, directional gestures, overhead climbing, sights and alignment, [r159](RELEASE-159.md) for climbing changes, [r158](RELEASE-158.md) for optics, scanner and Blade Protocol integration, and [r149–r157](RELEASE-157.md) for earlier updates. A recorded feature or a binary marker is not evidence of a headset test.
 
 | Feature | Introduced or revised | Behaviour |
 | --- | --- | --- |
@@ -273,3 +273,10 @@ See the [release notes, downloads and known limitations](RELEASE-166.md).
 - A long frame during physical movement updates the body baseline. Pausing against a wall retires unspent motion without pushing the player forward on resume.
 - Fast katana return swings can use matching tracked samples when the game tick is shorter than the actual motion. The contact and target checks remain in force.
 - [Session cleanup and rendering safeguards](RELEASE-173.md#engineering) protect against late callbacks, interrupted executions and reuse of a capture still being read.
+
+## Changes in r174
+
+- A fast katana swing can finish a glancing cut if the first contact did not land. A successful cut still consumes that swing’s claim on the target.
+- Physical hand blending counts elapsed time once across closely spaced animation updates. Motion along a wall is kept separate from pushing into it.
+- Turning off the in-game VR menu frees the two stick clicks for gameplay. Closing the separate settings panel still waits for the controls to return to neutral.
+- World registration handles callbacks during setup. The photo and save-thumbnail hook preserves the processor flags returned by the game.

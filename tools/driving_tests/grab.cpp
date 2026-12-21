@@ -21,7 +21,11 @@ extern "C" int g_VRSmokeFingerIdx[32]{},g_VRSmokeFingerIdxL[32]{};
 // Boundaries unused by this ownership test must never silently emulate tracking.
 OpenXRManager& OpenXRManager::Get(){std::abort();}
 bool OpenXRManager::GetGestureHandFrame(OpenXRHeadPose*,OpenXRHeadPose*,uint64_t*,uint64_t*,bool)const{std::abort();}
-extern "C" void VRIK_QuatNorm(float*){std::abort();}
+extern "C" void VRIK_QuatNorm(float* q){
+    const float n = std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+    if (!(n>0.f) || !std::isfinite(n)) std::abort();
+    for(int i=0;i<4;++i) q[i]/=n;
+}
 namespace cvr::anim { bool WeaponInLeftHand(){return false;} }
 extern "C" float SharedPose(int index) {return slots[index];}
 bool OverlayIsVisible(){return false;}

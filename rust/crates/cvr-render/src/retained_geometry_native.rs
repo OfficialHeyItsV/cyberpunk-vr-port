@@ -1614,7 +1614,8 @@ fn submit_eye(w: &mut WorkScalars, side: u32, queue: *mut c_void) {
     value.submission_certified = !w.failed;
     for row in rows_mut::<16>(w, NATIVE_TABLE_ROWS) {
         if row[1] == s && row[2] != 0 {
-            row[15] = u64::from(rust_side().native_tables.get(&(row[0] as usize)).is_some_and(|tables| crate::native_descriptor_arena::validate_submission(tables, queue)));
+            // SAFETY: The side table retains this recording through validation on its submission queue.
+            row[15] = u64::from(rust_side().native_tables.get(&(row[0] as usize)).is_some_and(|tables| unsafe { crate::native_descriptor_arena::validate_submission(tables, queue) }));
             if row[15] == 0 {
                 fail(2312);
                 value.submission_certified = false;
@@ -3927,7 +3928,8 @@ fn bind_native_source_tables(list: *mut c_void) -> bool {
     // SAFETY: the work's journal.
     let journal = unsafe { &mut *journal };
     let mut bound = false;
-    match arena::copy_tables(list, &source.bindings, sources::tables_of(ordinal), ordinal as u64, &mut rust_side().eyes[side].descriptor_cache) {
+    // SAFETY: The current source owns these bindings until the table copy returns.
+    match unsafe { arena::copy_tables(list, &source.bindings, sources::tables_of(ordinal), ordinal as u64, &mut rust_side().eyes[side].descriptor_cache) } {
         Some(native) => {
             row[2] = if native.ring[2] != 0 { 2 } else { 1 };
             row[4] = u64::from(native.descriptors);
@@ -3938,7 +3940,8 @@ fn bind_native_source_tables(list: *mut c_void) -> bool {
             row[9] = u64::from(native.range.before);
             row[10] = u64::from(native.range.after);
             row[13] = native.borrowed_mask;
-            bound = arena::bind(list, &native);
+            // SAFETY: The newly captured native tables belong to this recording list.
+            bound = unsafe { arena::bind(list, &native) };
             row[14] = u64::from(bound);
             if !bound {
                 fail(2300);
@@ -5438,7 +5441,8 @@ fn capture_fixed_assets(
         refused(w, 1);
         return;
     }
-    let Some(captured) = crate::borrowed_sources::capture_fixed(list, eye_lease(w, side), ranges, range_index) else {
+    // SAFETY: The eye lease and source witness retain this range across capture.
+    let Some(captured) = (unsafe { crate::borrowed_sources::capture_fixed(list, eye_lease(w, side), ranges, range_index) }) else {
         refused(w, 100 + borrowed_last().0);
         return;
     };
@@ -5551,7 +5555,8 @@ pub unsafe extern "C-unwind" fn cvr_nrg2_capture_borrowed(list: *mut c_void, sid
         fail(w, 7);
         return;
     }
-    let Some(ranges) = crate::borrowed_sources::capture(list, eye_lease(w, side), &source.bindings) else {
+    // SAFETY: The eye lease authenticates the recording that supplied these bindings.
+    let Some(ranges) = (unsafe { crate::borrowed_sources::capture(list, eye_lease(w, side), &source.bindings) }) else {
         fail(w, 100 + borrowed_last().0);
         return;
     };

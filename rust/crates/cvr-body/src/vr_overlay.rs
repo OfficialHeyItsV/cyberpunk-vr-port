@@ -394,6 +394,15 @@ const NO_VIEW: View = View {
     dragging: false,
 };
 
+// Disabling the in-game menu cancels its chord, but the separate
+// settings panel must still wait for neutral controls after closing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Release {
+    None,
+    Menu,
+    Settings,
+}
+
 struct State {
     settings: Settings,
     placement: Placement,
@@ -403,7 +412,7 @@ struct State {
     wanted: bool,
     button_down: bool,
     trigger_armed: bool,
-    release_pending: bool,
+    release: Release,
     grip_held: [bool; 2],
     menu_summon: bool,
     bridge_stamp: u64,
@@ -431,7 +440,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         wanted: false,
         button_down: false,
         trigger_armed: false,
-        release_pending: false,
+        release: Release::None,
         grip_held: [false; 2],
         menu_summon: false,
         bridge_stamp: 0,
@@ -462,11 +471,11 @@ impl State {
         self.request_stamp = now();
         VISIBLE.store(false, SeqCst);
         CAPTURE.store(true, SeqCst);
-        self.release_pending = true;
+        self.release = Release::Settings;
         self.placement.reset();
         self.release_pointer();
     }
-    fn update_tracking(&mut self, t: &Tracking, grip_from_fingers: bool) {
+    fn update_tracking(&mut self, t: &Tracking, grip_from_fingers: bool, menu_enabled: bool) {
         self.clock.step(t.time);
         let elapsed = self.clock.elapsed;
         let both = t.valid
@@ -474,10 +483,18 @@ impl State {
             && t.hands[1].valid
             && t.hands[0].stick_click
             && t.hands[1].stick_click;
-        // The sticks are held back from the game until they are let go, as after a panel toggle.
-        if self.chord.update(both, elapsed) {
+        let menu_chord = menu_enabled && both;
+        if !menu_enabled {
+            self.menu_summon = false;
+            if self.release == Release::Menu {
+                self.release = Release::None;
+            }
+        }
+        if self.chord.update(menu_chord, elapsed) {
             self.menu_summon = true;
-            self.release_pending = true;
+            if self.release == Release::None {
+                self.release = Release::Menu;
+            }
         }
         let now = now();
         // The idle Lua bridge only polls commands, so its last acknowledgement may be arbitrarily old while closed:
@@ -490,7 +507,7 @@ impl State {
             VISIBLE.store(false, SeqCst);
             self.release_pointer();
         }
-        if !self.release_pending {
+        if self.release == Release::None {
             self.pending_since = 0;
         } else if self.pending_since == 0 {
             self.pending_since = now;
@@ -498,16 +515,16 @@ impl State {
         let grips_free = grip_from_fingers
             || (t.hands[0].grip < 0.5 && t.hands[1].grip < 0.5)
             || (self.pending_since != 0 && now.wrapping_sub(self.pending_since) > 1500);
-        if self.release_pending
+        if self.release != Release::None
             && !both
             && t.hands[0].trigger < 0.3
             && t.hands[1].trigger < 0.3
             && grips_free
         {
-            self.release_pending = false;
+            self.release = Release::None;
         }
         CAPTURE.store(
-            visible() || self.wanted || both || self.release_pending,
+            visible() || self.wanted || menu_chord || self.release != Release::None,
             SeqCst,
         );
         self.view.hold = self.chord.held as f32;
@@ -646,7 +663,7 @@ pub extern "C" fn cvr_vrui_close(resume: bool) {
         s.wanted = false;
         VISIBLE.store(false, SeqCst);
         CAPTURE.store(true, SeqCst);
-        s.release_pending = true;
+        s.release = Release::Settings;
         if resume {
             s.command = 2;
         }
@@ -675,7 +692,7 @@ pub extern "C" fn cvr_vrui_select_menu_item(i: u32) {
         s.wanted = false;
         VISIBLE.store(false, SeqCst);
         CAPTURE.store(true, SeqCst);
-        s.release_pending = true;
+        s.release = Release::Settings;
         s.release_pointer();
     });
 }
@@ -754,8 +771,15 @@ pub unsafe extern "C" fn cvr_vrui_get_view(out: *mut View) {
 /// `t` points to a cvr::vrui::Tracking.
 #[no_mangle]
 pub unsafe extern "C" fn cvr_vrui_update_tracking(t: *const Tracking, grip_from_fingers: bool) {
-    let t = *t;
-    with(|s| s.update_tracking(&t, grip_from_fingers));
+    // SAFETY: the legacy facade supplies a live sample and assumes the menu is enabled.
+    if let Some(t) = unsafe { t.as_ref() } {
+        update_tracking(t, grip_from_fingers, true);
+    }
+}
+
+/// The OpenXR input owner supplies the same menu setting used to route stick clicks.
+pub fn update_tracking(t: &Tracking, grip_from_fingers: bool, menu_enabled: bool) {
+    with(|s| s.update_tracking(t, grip_from_fingers, menu_enabled));
 }
 
 /// The ini's overlay keys (" = " matches any spacing, as sscanf's whitespace does).
@@ -826,6 +850,56 @@ pub unsafe extern "C" fn cvr_vrui_write_settings(file: *mut c_void, s: *const Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_menu_does_not_swallow_clicks_or_drop_the_settings_release() {
+        let hand = Hand {
+            aim: IDENTITY_POSE,
+            valid: true,
+            stick_click: true,
+            trigger: 0.0,
+            grip: 0.0,
+            stick_y: 0.0,
+        };
+        let mut t = Tracking {
+            head: IDENTITY_POSE,
+            hands: [hand; 2],
+            valid: true,
+            origin: 1,
+            time: 1_000_000_000,
+        };
+        let step = |t: &mut Tracking, enabled: bool| {
+            t.time += 11_111_111;
+            update_tracking(t, false, enabled);
+        };
+        for _ in 0..70 {
+            step(&mut t, false);
+        }
+        assert!(!cvr_vrui_captures_input());
+        assert!(!cvr_vrui_consume_menu_summon());
+        for _ in 0..50 {
+            step(&mut t, true);
+        }
+        assert!(cvr_vrui_captures_input());
+        assert!(cvr_vrui_consume_menu_summon());
+        t.hands[0].trigger = 1.0;
+        step(&mut t, false);
+        assert!(!cvr_vrui_captures_input());
+        cvr_vrui_toggle();
+        assert_eq!(cvr_vrui_poll_command(), 1);
+        cvr_vrui_close(true);
+        assert_eq!(cvr_vrui_poll_command(), 2);
+        step(&mut t, false);
+        assert!(cvr_vrui_captures_input());
+        t.hands[0].trigger = 0.0;
+        step(&mut t, false);
+        assert!(cvr_vrui_captures_input());
+        for hand in &mut t.hands {
+            hand.stick_click = false;
+        }
+        step(&mut t, false);
+        assert!(!cvr_vrui_captures_input());
+    }
 
     #[test]
     fn a_ray_ahead_hits_the_centre() {

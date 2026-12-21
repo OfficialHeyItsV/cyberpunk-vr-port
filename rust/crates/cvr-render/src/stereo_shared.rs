@@ -237,12 +237,17 @@ extern "C" {
     static CyberpunkVR_MirrorOutput: AtomicU32;
     static CyberpunkVR_StereoEyeCapture: AtomicI32;
 }
-pub extern "C" fn stereo_log(text: *const c_char) {
+/// # Safety
+/// The caller must supply a readable NUL-terminated log message.
+pub unsafe extern "C" fn stereo_log(text: *const c_char) {
     // SAFETY: a NUL-terminated string from the caller.
     unsafe { cvr_cpp_stereo_log(text) }
 }
 /// `Log("%s", text)`: the plugin's main log, where [eyefin] has always gone.
-pub extern "C" fn plain_log(text: *const c_char) {
+///
+/// # Safety
+/// A non-null message must be readable through its terminating NUL.
+pub unsafe extern "C" fn plain_log(text: *const c_char) {
     if text.is_null() {
         return;
     }
@@ -251,7 +256,11 @@ pub extern "C" fn plain_log(text: *const c_char) {
 }
 /// The stable snapshot's image pose: the given pose, or this render thread's node pose (formerly Capture.cpp's
 /// cvr_cpp_record_stable_pose over camera::RecordImagePose).
-pub extern "C" fn record_stable_pose(list: *mut c_void, stable: *mut c_void, pose: *const c_void) {
+///
+/// # Safety
+/// The command list and image must be live and pose must refer to a readable native
+/// PoseIdentity.
+pub unsafe extern "C" fn record_stable_pose(list: *mut c_void, stable: *mut c_void, pose: *const c_void) {
     /// cvr::camera::PoseIdentity's storage (136 bytes).
     #[repr(C, align(8))]
     struct Pose([u8; 136]);
@@ -272,7 +281,10 @@ pub extern "C" fn capture_wanted() -> bool {
     unsafe { CyberpunkVR_MirrorOutput.load(Relaxed) != 0 || CyberpunkVR_StereoEyeCapture.load(Relaxed) != 0 }
 }
 /// The finished-frame slot (the render thread's final_res / final_state / final_list): read, or cleared.
-pub extern "C" fn final_slot(clear: bool, res: *mut *mut c_void, state: *mut u32, list: *mut *mut c_void) {
+///
+/// # Safety
+/// Reading requires three disjoint, aligned and writable outputs. Clearing ignores them.
+pub unsafe extern "C" fn final_slot(clear: bool, res: *mut *mut c_void, state: *mut u32, list: *mut *mut c_void) {
     // SAFETY: this thread's block; the out pointers are the caller's locals.
     unsafe {
         let t = &mut *crate::render_tls::cvr_render_tls();
@@ -298,7 +310,11 @@ unsafe extern "C" fn read_desc(resource: *mut c_void, out: *mut c_void, _: *mut 
     true
 }
 /// mirror_get_resource_desc: the resource's description, read under SEH (false for null or a fault).
-pub extern "C" fn get_desc(resource: *mut c_void, out: *mut D3D12_RESOURCE_DESC) -> bool {
+///
+/// # Safety
+/// The resource must be live and the output writable for one complete native resource
+/// descriptor.
+pub unsafe extern "C" fn get_desc(resource: *mut c_void, out: *mut D3D12_RESOURCE_DESC) -> bool {
     if resource.is_null() || out.is_null() {
         return false;
     }
@@ -312,7 +328,10 @@ pub static TM_INPUTS: crate::publication::TmInputs = crate::publication::TmInput
 pub use crate::publication::TmEntry;
 
 /// command_queue_original_execute(queue): the queue's own ExecuteCommandLists, past our hook.
-pub extern "C" fn queue_original_execute(queue: *mut c_void) -> usize {
+///
+/// # Safety
+/// The queue must be a live command queue while its original dispatch entry is looked up.
+pub unsafe extern "C" fn queue_original_execute(queue: *mut c_void) -> usize {
     // SAFETY: the caller's live queue.
     unsafe { crate::queue_dispatch::cvr_ecl_original(queue) }
 }

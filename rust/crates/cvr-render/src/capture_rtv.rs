@@ -38,13 +38,13 @@ fn diagnostics() -> bool {
 #[repr(C)]
 pub struct Runtime {
     /// mirror_get_resource_desc (SEH-guarded GetDesc).
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     /// g_rtv_dim_count, g_rtv_dim_wrapped_logged (the HUD's composite report reads them).
     rtv_dim_count: *const AtomicU32,
     rtv_dim_wrapped_logged: *const AtomicBool,
     /// g_mirror_rtv_candidate_count (the mirror's starvation line reads it).
     candidate_count: *const AtomicU32,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -62,11 +62,13 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn get_desc(res: *mut c_void) -> Option<D3D12_RESOURCE_DESC> {
     let mut d = D3D12_RESOURCE_DESC::default();
-    (!res.is_null() && (rt().get_desc)(res, &mut d)).then_some(d)
+    // SAFETY: The capture holds the resource while the callback writes to the local descriptor.
+    (!res.is_null() && unsafe { (rt().get_desc)(res, &mut d) }).then_some(d)
 }
 
 // ---- resources owned by US, not by the engine

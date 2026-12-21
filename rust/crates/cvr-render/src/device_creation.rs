@@ -1149,7 +1149,8 @@ unsafe fn try_recycle_committed(
     {
         return None;
     }
-    if !StreamingHeapCache::is_desc_eligible(hp, hf, d, st, cv, session, riid) {
+    // SAFETY: The creation hook borrows the same descriptors the device receives.
+    if !unsafe { StreamingHeapCache::is_desc_eligible(hp, hf, d, st, cv, session, riid) } {
         return None;
     }
     let cache = streaming_cache();

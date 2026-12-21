@@ -71,8 +71,14 @@ CvrPhotoClampDetour ENDP
 ; the flags and xmm0-5 exactly as it returned them, the C++ policy (which only rewrites the size it was given),
 ; then that state back.
 CvrPhotoSizeDetour PROC FRAME
-    sub rsp, 0D8h
-    .allocstack 0D8h
+    ; LEA preserves flags. A frame pointer also makes the LEA epilogue
+    ; recognizable to the Win64 unwinder. XMM5 ends at frame offset CFh.
+    push rbp
+    .pushreg rbp
+    lea rsp, [rsp-0D0h]
+    .allocstack 0D0h
+    mov rbp, rsp
+    .setframe rbp, 0
     .endprolog
     mov [rsp+20h], rcx
     mov [rsp+28h], rdx
@@ -111,7 +117,8 @@ CvrPhotoSizeDetour PROC FRAME
     mov r9, [rsp+50h]
     mov r10, [rsp+58h]
     mov r11, [rsp+60h]
-    add rsp, 0D8h
+    lea rsp, [rbp+0D0h]
+    pop rbp
     ret
 CvrPhotoSizeDetour ENDP
 END

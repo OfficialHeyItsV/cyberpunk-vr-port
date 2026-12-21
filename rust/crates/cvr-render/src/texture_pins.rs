@@ -211,7 +211,11 @@ pub fn same_fixed_pins(a: &FixedPinSnapshot, b: &FixedPinSnapshot) -> bool {
 }
 /// BootstrapFixedPins. Rejections: 1 arguments, 2 lock, 3 handle, 4 handle CAS, 5 pin, 6 allocator, 7 allocation, 8 changed.
 /// The native owners stay in the caller's packet even on failure, so their COM releases happen after this guard unlocks.
-pub fn bootstrap_fixed_pins(
+///
+/// # Safety
+/// The lock, read, retain and release operations must accept user and the same live texture
+/// registry through cleanup.
+pub unsafe fn bootstrap_fixed_pins(
     ops: &FixedPinOperations,
     user: *mut c_void,
     base: u64,
@@ -636,14 +640,15 @@ fn pin_fixed_asset(list: *mut c_void, candidate: u64, out: &mut PinsData) -> boo
     let mut rejected = 0u32;
     fail(124);
     let packet_ptr = &mut packet as *mut Packet as *mut c_void;
-    if !bootstrap_fixed_pins(
+    // SAFETY: The fixed asset owner supplies paired retain/release and lock operations.
+    if !unsafe { bootstrap_fixed_pins(
         &ops,
         packet_ptr,
         base,
         &native,
         &mut snapshot,
         &mut rejected,
-    ) {
+    ) } {
         set_details(|d| d[5] = rejected as u64);
         if rejected == 3 {
             // POD-only failure evidence after unlock, never an ownership grant.
@@ -772,13 +777,14 @@ fn acquire_pinned_immutable(
         || !identity(&source.native)
         || fixed_owner(&source.native) != source.owner
         || !physical(held)
-        || read_state(
+        // SAFETY: Read from the pinned texture with its own memory reader.
+        || unsafe { read_state(
             &source.native,
             context.context,
             context.list,
             READ,
             core::ptr::null_mut(),
-        )
+        ) }
         .status
             != 8
     {

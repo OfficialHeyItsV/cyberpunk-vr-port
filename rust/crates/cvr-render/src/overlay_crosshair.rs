@@ -37,11 +37,11 @@ pub struct CrosshairRuntime {
     engine_stereo: extern "C" fn() -> bool,
     one_picture: extern "C" fn() -> bool,
     /// projection::Active() && OpenXRManager::GetAsymmetricEyeWindows.
-    asym_windows: extern "C" fn(*mut [EyeWindow; 2]) -> bool,
+    asym_windows: unsafe extern "C" fn(*mut [EyeWindow; 2]) -> bool,
     /// ProjectHeadSpacePointToScreen.
-    project: extern "C" fn(f32, f32, f32, f32, f32, *mut [f32; 2]) -> bool,
+    project: unsafe extern "C" fn(f32, f32, f32, f32, f32, *mut [f32; 2]) -> bool,
     /// GetOverlayProjTans.
-    proj_tans: extern "C" fn(f32, f32, *mut f32, *mut f32) -> bool,
+    proj_tans: unsafe extern "C" fn(f32, f32, *mut f32, *mut f32) -> bool,
     /// OpenXRManager::GetRuntimeIpd.
     runtime_ipd: extern "C" fn() -> f32,
 }
@@ -363,7 +363,8 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     };
     let project = |p: [f32; 3]| -> Option<[f32; 2]> {
         let mut out = [0.0f32; 2];
-        (r.project)(p[0], p[1], p[2], display[0], display[1], &mut out).then_some(out)
+        // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+        unsafe { (r.project)(p[0], p[1], p[2], display[0], display[1], &mut out) }.then_some(out)
     };
     // The impact point's pixel as seen from one eye; the .cpp's diagnostics kept.
     let dot_for_eye = |state: &mut State, sign: f32| -> Option<[f32; 2]> {
@@ -491,12 +492,14 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
     let [ndc_x, ndc_y] = ndc(sc, display);
     // The second eye: its own ray, or the zero distance's parallax; carried across the asymmetric windows.
     let (mut thx, mut thy) = (0.0f32, 0.0f32);
-    let tans = zero_m > 0.1 && (r.proj_tans)(display[0], display[1], &mut thx, &mut thy);
+    // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+    let tans = zero_m > 0.1 && unsafe { (r.proj_tans)(display[0], display[1], &mut thx, &mut thy) };
     let dx = parallax(zero_m, tans.then_some(thx), if tans { (r.runtime_ipd)() } else { 0.0 }, main_is_right);
     let mut ndc_x2 = if world_ok { ndc(sc_right, display)[0] } else { ndc_x + dx };
     let main_eye = usize::from(main_is_right);
     let mut windows = [EyeWindow::default(); 2];
-    if (r.asym_windows)(&mut windows) {
+    // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+    if unsafe { (r.asym_windows)(&mut windows) } {
         ndc_x2 = map_ndc_x(ndc_x2, &windows[main_eye], &windows[1 - main_eye]);
     }
     let ndc_x2 = ndc_x2 + off_x2;
@@ -519,12 +522,14 @@ pub extern "C" fn cvr_overlay_barrel_crosshair() {
         return;
     }
     let mut second_y = if world_ok { 1.0 - 2.0 * sc_right[1] / display[1] } else { ndc_y };
-    if (r.asym_windows)(&mut windows) {
+    // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+    if unsafe { (r.asym_windows)(&mut windows) } {
         second_y = map_ndc_y(second_y, &windows[main_eye], &windows[1 - main_eye]);
     }
     // Aim and optical alignment do not override the player's beam setting.
     let beam = CyberpunkVR_BarrelBeam.load(Relaxed) != 0 && world_ok && (cross || launcher);
-    let mapped = (r.asym_windows)(&mut windows);
+    // SAFETY: The output slots are distinct, correctly sized locals for this projection callback.
+    let mapped = unsafe { (r.asym_windows)(&mut windows) };
     let mut beam_drawn = false;
     for eye in 0..2usize {
         let point = if eye == main_eye { [ndc_x, ndc_y] } else { [ndc_x2, second_y] };

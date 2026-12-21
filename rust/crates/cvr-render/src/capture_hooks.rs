@@ -119,7 +119,7 @@ pub(crate) enum Tls {
 
 #[repr(C)]
 pub struct Runtime {
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     exe_base: *const usize,
     hud_node_binds: *const AtomicU64,
     hud_node_unresolved: *const AtomicU64,
@@ -131,11 +131,11 @@ pub struct Runtime {
     tonemap_h0: *const AtomicUsize,
     have_tonemap_source: *const AtomicBool,
     mirror_pending_list: *const AtomicPtr<c_void>,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
     // ---- the barrier hook's share
     capture_wanted: extern "C" fn() -> bool,
     /// The plugin's main log (`Log("%s", text)`), where [eyefin] has always gone.
-    plain_log: extern "C" fn(*const c_char),
+    plain_log: unsafe extern "C" fn(*const c_char),
     /// The HUD surface, its last mip, the snapshot's freshness, demand and description (Hud.cpp's; the description
     /// under g_hud_snap_mtx), the batch-listed latch, the vision layer's stamp and the eye snapshot's (SyncStereo.cpp).
     hud_res: *const *mut c_void,
@@ -189,7 +189,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn diag(counter: &AtomicU64) {
     // SAFETY: an export of the C++ half.

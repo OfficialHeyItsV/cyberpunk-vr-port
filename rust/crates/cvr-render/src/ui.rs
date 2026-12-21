@@ -165,8 +165,7 @@ pub fn progress_bar(fraction: f32, width: f32, height: f32) {
 }
 /// widgets::Combo over a list of items.
 pub fn combo(label: &CStr, selected: &mut i32, items: &[&CStr]) -> bool {
-    let ptrs: Vec<*const c_char> = items.iter().map(|s| s.as_ptr()).collect();
-    crate::vr_widgets::combo(label, selected, &ptrs)
+    crate::vr_widgets::combo(label, selected, items)
 }
 pub fn combo_str(label: &str, selected: &mut i32, items: &[&CStr]) -> bool {
     combo(&c(label), selected, items)
@@ -253,7 +252,10 @@ pub fn combo_z(label: &CStr, selected: &mut i32, items: &[u8]) -> bool {
     unsafe { crate::vr_widgets::combo_z(label, selected, items.as_ptr() as *const c_char) }
 }
 /// UI::PlotLines(label, values, count, 0, nullptr, min, max, ImVec2(width, height)).
-pub fn plot_lines(
+///
+/// # Safety
+/// The values pointer must supply count readable floats until the plot has been submitted.
+pub unsafe fn plot_lines(
     label: &CStr,
     values: *const f32,
     count: i32,

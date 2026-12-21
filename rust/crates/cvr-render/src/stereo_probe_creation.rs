@@ -101,7 +101,8 @@ fn add(device: *mut c_void, original: *mut c_void, info: &PipelineStreamInfo, sa
         }
     }
     lent.group_resolve = (info.have_blend || targets == 0) && info.have_depth && !info.depth_bounds && cvr_gpu::group_resolve::supports(&blend, &info.depth);
-    add_pipeline(device, original as usize, &lent, create, context);
+    // SAFETY: The hook forwards the native event's arguments synchronously while its resources are live.
+    unsafe { add_pipeline(device, original as usize, &lent, create, context) };
 }
 
 struct GraphicsVariant {

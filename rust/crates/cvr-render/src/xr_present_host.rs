@@ -55,7 +55,10 @@ fn device_queue() -> (*mut c_void, *mut c_void) {
 }
 
 /// OpenXRManager::OnPresent.
-pub fn on_present(swap_chain: *mut c_void) {
+///
+/// # Safety
+/// The swap chain must stay live on the render thread until all present callbacks return.
+pub unsafe fn on_present(swap_chain: *mut c_void) {
     // CVR_HITCH_TRACE: a game frame far longer than its pace (the interval between the game's Presents) and the port's
     // own Present work over 6 ms are logged
     static LAST: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);

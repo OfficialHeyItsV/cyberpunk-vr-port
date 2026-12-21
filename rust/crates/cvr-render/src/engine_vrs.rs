@@ -40,7 +40,10 @@ pub fn sanitize(value: f32) -> f32 {
 }
 
 /// `xr_vrs_adaptive_cutoff=<f>` from the ini's text (the poller calls this when the file changed).
-pub fn read_ini(path: *const c_char) {
+///
+/// # Safety
+/// A non-null path must point to a readable NUL-terminated settings path for this call.
+pub unsafe fn read_ini(path: *const c_char) {
     if path.is_null() {
         return;
     }

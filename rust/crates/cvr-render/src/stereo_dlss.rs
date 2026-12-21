@@ -309,7 +309,8 @@ fn zoom_refused(zoom: f32, fov: f32, yy: f32, now: u64) {
         used
     );
     let line = std::ffi::CString::new(line).unwrap_or_default();
-    s::stereo_log(line.as_ptr());
+    // SAFETY: The log line is NUL terminated and stays live until the logger returns.
+    unsafe { s::stereo_log(line.as_ptr()) };
 }
 /// LOG-01 (r89): the laser's zoom lines (DOT-02's refusals, DOT-02b's probe) are written only with the launcher's DEBUG
 /// (the port's verbose log: DEBUG, or CVR_LOG_VERBOSE=1); the first of them is headed by one line saying so.
@@ -319,7 +320,8 @@ fn zoom_log() -> bool {
     }
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Relaxed) {
-        s::stereo_log(c"Laser: the launcher's DEBUG is on: the zoom's refusals and its probe are logged (LOG-01, DOT-02b)".as_ptr());
+        // SAFETY: The log line is NUL terminated and stays live until the logger returns.
+        unsafe { s::stereo_log(c"Laser: the launcher's DEBUG is on: the zoom's refusals and its probe are logged (LOG-01, DOT-02b)".as_ptr()) };
     }
     true
 }
@@ -424,7 +426,8 @@ fn zoom_moved(zoom: f32, fov: f32, yy: f32, now: u64) {
         if bits == 0 { "none".to_string() } else { format!("{last:.3}") },
     );
     let line = std::ffi::CString::new(line).unwrap_or_default();
-    s::stereo_log(line.as_ptr());
+    // SAFETY: The log line is NUL terminated and stays live until the logger returns.
+    unsafe { s::stereo_log(line.as_ptr()) };
 }
 /// VRCAM's camera follows MAIN through the camera ctx (this writer runs many times a frame: smooth). MAIN's fov,
 /// zoom, near, far and vertical projection are taken; VRCAM's ctx gets the fields CyberpunkVR_VrcamCamFields names,

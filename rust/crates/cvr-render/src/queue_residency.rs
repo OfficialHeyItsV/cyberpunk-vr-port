@@ -118,7 +118,14 @@ pub type Mem<'a> = &'a dyn Fn(u64, &mut [u8]) -> bool;
 /// detail::ReadMemory.
 pub type ReadMemory = unsafe extern "C" fn(*mut c_void, u64, *mut c_void, usize) -> bool;
 /// detail::Read: a non-empty read at a non-null address.
-pub fn reader(read: Option<ReadMemory>, user: *mut c_void) -> impl Fn(u64, &mut [u8]) -> bool {
+///
+/// # Safety
+/// The callback and its context must remain valid for every invocation of the returned
+/// reader.
+pub unsafe fn reader(
+    read: Option<ReadMemory>,
+    user: *mut c_void,
+) -> impl Fn(u64, &mut [u8]) -> bool {
     move |at, out| {
         // SAFETY: the caller's reader writes at most `out.len()` bytes.
         read.is_some_and(|r| {
@@ -1590,7 +1597,8 @@ pub unsafe extern "C" fn cvr_qr_read_scope(
 ) -> *mut c_void {
     // SAFETY: as the caller promises.
     let result = read_scope(
-        &reader(read, user),
+        // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+        &unsafe { reader(read, user) },
         base,
         thread_id,
         unsafe { &*frame },
@@ -1669,7 +1677,15 @@ pub unsafe extern "C" fn cvr_qr_contains_recording(
     // SAFETY: as the caller promises.
     let scope = unsafe { from_view(&*scope) };
     let result = with_observed(observed, |o| {
-        contains_recording(&reader(read, user), &scope, context, list, registry, o)
+        // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+        contains_recording(
+            &unsafe { reader(read, user) },
+            &scope,
+            context,
+            list,
+            registry,
+            o,
+        )
     });
     set_rejection(rejection, result.err().unwrap_or(0));
     result.is_ok()
@@ -1694,7 +1710,8 @@ pub unsafe extern "C" fn cvr_qr_contains(
     let scope = unsafe { from_view(&*scope) };
     let result = with_observed(observed, |o| {
         contains(
-            &reader(read, user),
+            // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+            &unsafe { reader(read, user) },
             &scope,
             context,
             list,
@@ -1720,9 +1737,14 @@ pub unsafe extern "C" fn cvr_qr_search_invocation_pageable(
 ) -> bool {
     // SAFETY: as the caller promises.
     let scope = unsafe { from_view(&*scope) };
-    search_invocation_pageable(&reader(read, user), &scope, source_list, pageable, unsafe {
-        &mut *output
-    })
+    // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+    search_invocation_pageable(
+        &unsafe { reader(read, user) },
+        &scope,
+        source_list,
+        pageable,
+        unsafe { &mut *output },
+    )
 }
 /// # Safety
 /// `scope` and `output` valid; `rejection` and `observed` valid or null; `read` reads for `user`.
@@ -1745,7 +1767,8 @@ pub unsafe extern "C" fn cvr_qr_read_pageable_membership(
     unsafe { *output = PageableMembership::default() };
     let result = with_observed(observed, |o| {
         read_pageable_membership(
-            &reader(read, user),
+            // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+            &unsafe { reader(read, user) },
             &scope,
             context,
             list,

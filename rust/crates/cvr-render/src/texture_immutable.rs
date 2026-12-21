@@ -481,13 +481,14 @@ fn acquire_immutable(
     fail(87);
     let fixed = fixed_owner(&native);
     if fixed == 0
-        || read_state(
+        // SAFETY: The validated texture or allocation and its read callbacks share this operation's lifetime.
+        || unsafe { read_state(
             &native,
             context.context,
             context.list,
             READ,
             core::ptr::null_mut(),
-        )
+        ) }
         .status
             != 8
     {

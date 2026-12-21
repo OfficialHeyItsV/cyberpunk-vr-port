@@ -107,7 +107,7 @@ extern "C" {
 
 #[repr(C)]
 pub struct Runtime {
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     own_target: *const *mut c_void,
     stable_tex: *const *mut c_void,
     stable_lock: extern "C" fn(bool),
@@ -140,10 +140,10 @@ pub struct Runtime {
     /// g_orig_CreateRTV (0 before the device hook is in).
     orig_create_rtv: *const usize,
     /// command_queue_original_execute(queue): the queue's own ExecuteCommandLists, past our hook.
-    queue_original_execute: extern "C" fn(*mut c_void) -> usize,
+    queue_original_execute: unsafe extern "C" fn(*mut c_void) -> usize,
     /// hud_composite_params() into the blit's parameter block.
     hud_params: extern "C" fn(*mut [f32; HUD_PARAMS]),
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -188,7 +188,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn diagnostics() -> bool {
     // SAFETY: an export of the C++ half.

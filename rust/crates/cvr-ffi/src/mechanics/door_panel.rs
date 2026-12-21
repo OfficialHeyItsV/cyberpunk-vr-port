@@ -375,7 +375,7 @@ fn quat_from_basis(x: V3, y: V3, z: V3) -> Q {
 
 /// Critically damped spring step toward 1.0 (matches `reload_core::pull_in`).
 fn spring_step(x: &mut f64, v: &mut f64, dt: f64, ms: f64) -> f64 {
-    let wn = 6.283185307 / (ms / 1000.0);
+    let wn = core::f64::consts::TAU / (ms / 1000.0);
     let d = dt.clamp(0.0, 0.1);
     let steps = ((d / 0.002).floor() as usize + 1).min(64);
     let sdt = d / steps as f64;

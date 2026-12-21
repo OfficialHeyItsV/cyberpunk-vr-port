@@ -8,7 +8,7 @@
 //! finger tracking's grip, and the overlay that owns the tracking these readings are written into.
 #![cfg_attr(test, allow(dead_code, unused_imports))]
 use core::ffi::c_void;
-use cvr_body::vr_overlay::{cvr_vrui_captures_input, cvr_vrui_update_tracking, cvr_vrui_visible};
+use cvr_body::vr_overlay::{cvr_vrui_captures_input, cvr_vrui_visible, update_tracking};
 use cvr_host::log;
 use openxr_sys as xr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -621,9 +621,14 @@ pub unsafe extern "C" fn cvr_xr_sample_controllers(
             }
         }
 
-        // The overlay reads the RAW clicks first: L3+R3 takes priority over the cyberware even with the left grip held.
-        cvr_vrui_update_tracking(tracking.cast(), cvr_fingergrip_grip_from_fingers());
+        // Read the raw clicks before borrowing the enclosing tracking sample.
+        // Use one menu setting for capture and deferred sprint ownership.
         let right_clicked = ui[1].stick_click;
+        let menu_enabled = cvr_settings::lc!(xrVrInterface) != 0;
+        let overlay_chord = menu_enabled && ui[0].stick_click && right_clicked;
+        if let Some(sample) = tracking.cast::<cvr_body::vr_overlay::Tracking>().as_ref() {
+            update_tracking(sample, cvr_fingergrip_grip_from_fingers(), menu_enabled);
+        }
         let focused = crate::events::session_state() == xr::SessionState::FOCUSED;
         let menu = GetMenuMode() != 0;
         let captured = cvr_vrui_captures_input() || cvr_vrmenu_captures_buttons();
@@ -767,7 +772,6 @@ pub unsafe extern "C" fn cvr_xr_sample_controllers(
             |l3, grip, r3, active| cvr_cyberware_chord_update(l3, grip, r3, active),
         );
         // THE DEFERRED L3 (sprint): emitted on a release no other owner used.
-        let overlay_chord = cvr_settings::lc!(xrVrInterface) != 0 && ui[0].stick_click && right_clicked;
         if !lh_sticks {
             let other_owner = grenade_claim == 0
                 || scanner_claim

@@ -893,7 +893,7 @@ pub(super) fn loose_tick(s: &mut State, weapon: &Handle, mc: &J, dt: f64) -> boo
         let body = lb::Body::new(add(p, qrot(q, com)), q, s.frame.mag.drop_v.unwrap_or([0.0; 3]), s.frame.mag.drop_w.unwrap_or([0.0; 3]), &shape, &prm);
         let mut hands = super::loose_hands::LooseHands::default();
         hands.part([super::loose_hands::Free::Fingers; 2]);
-        let root = super::loose_hands::root_of(&e);
+        let root = super::holster::root_of(&e);
         cvr_host::vlog!("[MagWell] the dropped magazine has its exact shape ({} parts, {} probes)\n", exact.parts.len(), shape.probes.len());
         *g = Some(LooseMag { id, entity: e, root, exact, shape, com, body, hands, world: super::gun_flight::GameWorld::about(&super::belt::player()), prm });
     }
@@ -1350,7 +1350,7 @@ fn palm_tick(s: &mut State, c: &Ctx, mc: &J, side: usize, lp2: V3, lk2: Q) {
     let up_sign = if side == 0 { 1.0 } else { -1.0 };
     let lp2_cush = [lp2[0] + cushion_x * up_sign, lp2[1], lp2[2]];
     let comp = s.frame.mag.slot_comp.lock();
-    let root = transform_root(&e);
+    let root = crate::engine_objects::transform_root(&e);
     if !comp.is_null() && !root.is_null() {
         let slot = if side == 0 { mc.s("holdSlot").unwrap_or("WeaponLeft") } else { mc.s("holdSlotRight").unwrap_or("WeaponRight") };
         let ride = match s.frame.mag.palm.ride {
@@ -2935,23 +2935,11 @@ fn flush_despawn_delay(s: &mut State) {
     }
     s.frame.mag.despawn_delay = keep;
 }
-/// The entity's root component as a handle: the one VRAttachToSlot attaches (entEntity::transformComponent). Not
-/// holster.rs root_of, which a magazine with two parentless components answers with none.
-fn transform_root(e: &Handle) -> Handle {
-    if e.is_null() {
-        return Handle::null();
-    }
-    let rc = cvr_rig::vrik::entity_attach::root_component(e.instance);
-    if rc == 0 {
-        return Handle::null();
-    }
-    super::belt::components(e).into_iter().find(|c| c.instance as usize == rc).unwrap_or_else(Handle::null)
-}
 /// The magazine made the child of the gun's magazine slot where it is (the world pose kept); not without a root whose
 /// place in the slot can be set.
 fn well_attach(e: &Handle, slot_comp: &Handle, mc: &J) -> bool {
     let slot = mc.s("slot").unwrap_or("vrp_mag_slot");
-    !e.is_null() && !slot_comp.is_null() && !transform_root(e).is_null() && native::<bool>("VRAttachToSlot", &[Value::Handle(e), Value::Handle(slot_comp), Value::U64(CName::hashed(slot).0)]) == Some(true)
+    !e.is_null() && !slot_comp.is_null() && !crate::engine_objects::transform_root(e).is_null() && native::<bool>("VRAttachToSlot", &[Value::Handle(e), Value::Handle(slot_comp), Value::U64(CName::hashed(slot).0)]) == Some(true)
 }
 /// The hand's ride eased in over this long from where the magazine was when it was put on the slot, s.
 const HAND_RIDE_EASE: f64 = 0.12;
@@ -2959,7 +2947,7 @@ const HAND_RIDE_EASE: f64 = 0.12;
 /// there: the engine moves it with the hand.
 fn hand_ride(s: &mut State, c: &Ctx, e: &Handle, side: usize, lp: V3, lk: Q) -> bool {
     let comp = s.frame.mag.slot_comp.lock();
-    let root = transform_root(e);
+    let root = crate::engine_objects::transform_root(e);
     if e.is_null() || comp.is_null() || root.is_null() {
         return false;
     }
@@ -3010,7 +2998,7 @@ fn well_detach(e: &Handle, wl: &mut Well) {
 fn well_local(e: &Handle, c: &Ctx, mc: &J, p: V3, q: Q) -> bool {
     let slot = mc.s("slot").unwrap_or("vrp_mag_slot");
     let Some((sp, sq)) = slot_world(&c.slot_comp, slot) else { return false };
-    let root = transform_root(e);
+    let root = crate::engine_objects::transform_root(e);
     if root.is_null() {
         return false;
     }

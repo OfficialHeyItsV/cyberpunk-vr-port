@@ -197,7 +197,7 @@ pub struct Runtime {
     mirror_copy_armed: *const AtomicBool,
     /// cname_hash("vr_optics_feed").
     optics_feed_hash: u64,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -226,7 +226,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn diagnostics() -> bool {
     // SAFETY: an export of the C++ half.

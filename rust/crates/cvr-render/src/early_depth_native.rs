@@ -759,7 +759,8 @@ impl Pass {
         if self.0.is_none() {
             return E_UNEXPECTED;
         }
-        edo::cvr_edo_restart(self.p())
+        // SAFETY: The pass owner retains its native allocation through restart.
+        unsafe { edo::cvr_edo_restart(self.p()) }
     }
     fn before_submit(&self, queue: *mut c_void, count: u32, lists: *const *mut c_void) {
         if self.0.is_some() && !queue.is_null() && !lists.is_null() {
@@ -1411,7 +1412,8 @@ fn capture_material(value: &mut Work, list: *mut c_void, draw: &DrawRecord, fami
     let Some(recording) = list_of(list) else { return false };
     // SAFETY: a live list and the permit it keeps.
     unsafe { recording.SetPredication(copy.permit.as_ref(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
-    let copied = material_read::copy(list, &mut copy.lease.0, raw(&value.material_readback), slot * STRIDE);
+    // SAFETY: The lease and destination buffer are held for this command recording.
+    let copied = unsafe { material_read::copy(list, &mut copy.lease.0, raw(&value.material_readback), slot * STRIDE) };
     // SAFETY: as above.
     unsafe { recording.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
     if !copied {

@@ -13,8 +13,10 @@ pub const BEND_SPAN_START: f32 = 0.24;
 pub const BEND_SPAN_FULL: f32 = 0.33;
 pub const BEND_DROP_START: f32 = 0.020;
 pub const BEND_DROP_FULL: f32 = 0.048;
-pub const FLOOR_REACH_DROP_START: f32 = 0.16;
-pub const FLOOR_REACH_DROP_FULL: f32 = 0.29;
+// Allow a full downward reach before the knees take over. Keep the
+// 13 cm blend width so a small vertical step cannot snap the torso.
+pub const FLOOR_REACH_DROP_START: f32 = 0.13;
+pub const FLOOR_REACH_DROP_FULL: f32 = 0.26;
 pub const BEND_WALK_BOB_DROP: f32 = 0.03;
 pub const BEND_DROP_NOISE: f32 = 0.002;
 pub const BEND_STILL_TRAVEL: f32 = 0.003;
@@ -284,7 +286,8 @@ impl BendTracker {
         let measured = asin(clamp(span / BEND_REACH, 0.0, 1.0)) * weight;
         self.measured_angle = measured;
         let down = clamp(2.0 * (y * z - w * x), -1.0, 1.0);
-        let handover = clamp(self.squat_depth - 0.16, FLOOR_REACH_DROP_START, self.squat_depth - 0.05);
+        // The shortest squat settings leave less than 5 cm above the start.
+        let handover = min(max(self.squat_depth - 0.16, FLOOR_REACH_DROP_START), self.squat_depth - 0.05);
         let reach = smooth_range(down, 0.25, 0.75)
             * smooth_range(drop, FLOOR_REACH_DROP_START, FLOOR_REACH_DROP_FULL)
             * (1.0 - smooth_range(drop, handover, self.squat_depth));

@@ -9,6 +9,9 @@ static_assert(sizeof(Registers)==160);
 extern "C" {
 void NativeClamp();
 void NativeReturn();
+void NativeSize();
+void CvrPhotoSizeDetour();
+void* CvrPhotoSizeOriginal=reinterpret_cast<void*>(&NativeSize);
 void CvrPhotoClampDetour();
 bool CvrPhotoClampSkip(uint32_t*,uint32_t*);
 void ProbeClamp(void(*target)(),uint32_t* width,uint32_t* height,Registers* out);
@@ -42,6 +45,18 @@ int main() try {
             if(std::memcmp(&native,&hooked,sizeof(native)))
                 throw std::runtime_error("clamp detour destroyed the native leaf register contract");
         }
+    for (uint32_t requested : {0u, 1u}) {
+        Registers native{}, hooked{};
+        uint32_t output = 0;
+        ProbeClamp(&NativeSize, &requested, &output, &native);
+        if (output != 720) throw std::runtime_error("size query did not run");
+        output = 0;
+        ProbeClamp(&CvrPhotoSizeDetour, &requested, &output, &hooked);
+        if (output != (requested ? 1440u : 720u))
+            throw std::runtime_error("size policy did not receive original result");
+        if (std::memcmp(&native, &hooked, sizeof(native)))
+            throw std::runtime_error("capture size detour changed native registers or flags");
+    }
     std::cout<<"PASS old R8 corruption reproduced; fixed native/bypass register equivalence: RAX, RCX, RDX, R8-R11, flags, XMM0-5; 10 cases\n";
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }

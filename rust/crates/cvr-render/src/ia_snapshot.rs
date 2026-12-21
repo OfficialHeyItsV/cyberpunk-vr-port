@@ -221,8 +221,12 @@ pub fn selection(original: u32, separate: u32) -> Option<u32> {
 }
 /// detail::ReadPlacedOffset: a pinned placed allocation's heap offset through its metadata's guarded getter, the whole
 /// route read before and after, twice.
+///
+/// # Safety
+/// Both callbacks must accept user and validate the supplied allocation addresses before
+/// access.
 #[allow(clippy::too_many_arguments)]
-pub fn read_placed_offset(
+pub unsafe fn read_placed_offset(
     reader: Reader,
     getter: OffsetGetter,
     user: *mut c_void,
@@ -879,9 +883,7 @@ pub unsafe extern "C" fn cvr_ia_read_placed_offset(
     out: *mut PlacedAllocation,
 ) -> bool {
     // SAFETY: as the caller promises.
-    let value = read_placed_offset(reader, getter, user, base, image_bytes, unsafe {
-        &*expected
-    });
+    let value = unsafe { read_placed_offset(reader, getter, user, base, image_bytes, &*expected) };
     unsafe { *out = value.unwrap_or_default() };
     value.is_some()
 }

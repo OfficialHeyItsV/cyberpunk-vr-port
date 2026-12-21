@@ -154,6 +154,7 @@ mod mechanics {
             static STATE:Sh<State>=sh(State::default());
             static BLOCKED:Cell<bool>=const{Cell::new(false)};
             static ASYNC:Cell<bool>=const{Cell::new(false)};
+            static PROXY: Cell<f32> = const { Cell::new(0.06) };
             static STATION:Cell<f32>=const{Cell::new(0.45)};
         }
         fn weapon(_: &Handle) -> Sh<State> {
@@ -164,6 +165,7 @@ mod mechanics {
             BLOCKED.set(false);
             ASYNC.set(false);
             STATION.set(0.45);
+            PROXY.set(0.06);
         }
         #[derive(Clone, Copy)]
         pub(super) struct Trace;
@@ -185,7 +187,7 @@ mod mechanics {
         fn raycast(_: &Handle, a: &V4, b: &V4, _: &str, _: bool, _: &mut Trace) -> bool {
             let t = (-a[0] / (b[0] - a[0])).clamp(0., 1.);
             let p = lerp(a, b, t);
-            a[0].abs() > 0.06 && p[0].abs() <= 0.06 && (p[2] - STATION.get()).abs() < 0.055
+            a[0].abs() > PROXY.get() && p[0].abs() <= PROXY.get() && (p[2] - STATION.get()).abs() < 0.055
         }
         mod bn {
             use super::*;
@@ -339,6 +341,51 @@ mod mechanics {
             assert_eq!(step(1.5, 0., -0.09, -0.09, false), 0);
             BLOCKED.set(true);
             assert_eq!(step(1.6, -0.09, 0.09, 0.18, true), 0);
+        }
+        #[test]
+        fn unresolved_katana_entry_can_finish_on_exit_only_once() {
+            let w = Handle::npc();
+            for immediate in [false, true] {
+                reset();
+                ASYNC.set(!immediate);
+                PROXY.set(0.10);
+                // First frame only touches the tolerance shell. The engine
+                // may report a distant corner and refuse this delivery.
+                assert_eq!(step(0., -0.17, -0.08, 0.09, true), 1);
+                let first = weapon(&w).borrow().attempt.clone().unwrap();
+                let exit = step(0.013, -0.08, 0.21, 0.29, true);
+                if immediate {
+                    assert_eq!(exit, 0);
+                } else {
+                    assert_eq!(exit, 1);
+                    let next = weapon(&w).borrow().attempt.clone().unwrap();
+                    assert!(!Rc::ptr_eq(&first, &next));
+                    let entry = |p: &Sh<Impact>| p.borrow().entry.clone().unwrap();
+                    assert!(Rc::ptr_eq(&entry(&first), &entry(&next)));
+                    claim(&next);
+                    assert!(entry(&first).borrow().claimed);
+                }
+                assert_eq!(step(0.025, 0.21, 0.40, 0.19, true), 0);
+            }
+        }
+        #[test]
+        fn stale_or_passive_exit_cannot_retry() {
+            for (seconds, active) in [(0.23, true), (0.013, false)] {
+                reset();
+                ASYNC.set(true);
+                PROXY.set(0.10);
+                assert_eq!(step(0., -0.17, -0.08, 0.09, true), 1);
+                assert_eq!(step(seconds, -0.08, 0.21, 0.29, active), 0);
+            }
+        }
+        #[test]
+        fn subframe_corner_measures_the_real_swept_surface() {
+            let gap = |z| swipe::surface_gap(&[0.5, 0.0049, z, 1.],
+                &[0., 0., 0., 1.], &[1., 0., 0., 1.],
+                &[0., 0.0098, 0., 1.], &[1., 0.0098, 0., 1.]);
+            let reach = 0.06 + swipe::CONTACT_SKIN;
+            assert!(gap(reach - 0.00005) < reach);
+            assert!(gap(reach + 0.00005) > reach);
         }
         #[test]
         fn late_copy_once_even_if_second_crossing_finishes_first() {

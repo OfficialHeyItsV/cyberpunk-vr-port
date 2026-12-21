@@ -128,7 +128,7 @@ pub struct Runtime {
     /// &g_handle_assign: sub_1407CDAE4(dst, src), the engine's refcounted handle assign (set at install).
     handle_assign: *const usize,
     /// The stereo log (Utils/StereoLog.hpp log).
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
     /// g_vrcam_comp, g_vrcam_base_fov: the bound component and its authored fov (the camera writers read them).
     vrcam_comp: *const AtomicUsize,
     vrcam_base_fov: *mut f32,
@@ -165,7 +165,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn main_view_ctx() -> usize {
     // SAFETY: a C++ global, attached.

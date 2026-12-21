@@ -663,7 +663,10 @@ pub fn bound_camera(side: i32, binding: u32, handle: u32, stages: u32) {
 /// Draw: at the native draw of an eye of the requested pair -- executed natively between two checkpoints; the second
 /// eye then draws the pair view-instanced with the paired camera and records both proofs. True when the native draw was
 /// executed here (the caller must not execute it again).
-pub fn draw(list: *mut c_void, draw: &DrawRecord) -> bool {
+///
+/// # Safety
+/// The list must be recording on the device owning the live resources referenced by the draw.
+pub unsafe fn draw(list: *mut c_void, draw: &DrawRecord) -> bool {
     if internal() || !active() {
         return false;
     }
@@ -1016,7 +1019,7 @@ pub extern "C-unwind" fn cvr_pg2_active() -> bool {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn cvr_pg2_draw(list: *mut c_void, record: *const DrawRecord) -> bool {
     // SAFETY: as documented.
-    unsafe { record.as_ref() }.is_some_and(|r| draw(list, r))
+    unsafe { record.as_ref() }.is_some_and(|r| unsafe { draw(list, r) })
 }
 #[no_mangle]
 pub extern "C-unwind" fn cvr_pg2_frame_boundary() {

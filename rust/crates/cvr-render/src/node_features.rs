@@ -57,7 +57,7 @@ pub struct Runtime {
     render_mask_desc: extern "C" fn(u32) -> u32,
     /// &DRAWHUD_WORK_RVA (Profiler.cpp).
     drawhud_work_rva: *const u32,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
     /// kRenderMaskCount.
     /// g_vrcam_ctx_seen: the eye's view context, as the render mask last saw it.
     vrcam_ctx_seen: *const core::sync::atomic::AtomicUsize,
@@ -78,7 +78,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn base() -> usize {
     // SAFETY: attached.

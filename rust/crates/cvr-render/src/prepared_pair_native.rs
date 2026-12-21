@@ -3477,7 +3477,8 @@ impl RustExport {
     /// The host's TargetPageable: the export target's borrowed pageable (kept for the re-authentication).
     fn pageable(&self, index: u32, device: *mut c_void) -> *mut c_void {
         let Some((identity, lifetime)) = self.resident.get(index as usize).and_then(|r| r.as_ref()) else { return null_mut() };
-        let Some((pageable, captured)) = lifetime.pageable(device, identity) else { return null_mut() };
+        // SAFETY: The lease and resource identity belong to this device.
+        let Some((pageable, captured)) = (unsafe { lifetime.pageable(device, identity) }) else { return null_mut() };
         let raw = pageable.as_raw();
         self.kept.borrow_mut()[index as usize] = Some((pageable, captured, lifetime.clone()));
         raw
@@ -3486,7 +3487,8 @@ impl RustExport {
     fn reauth(&self, index: u32, device: *mut c_void) -> bool {
         let kept = self.kept.borrow();
         let Some((pageable, identity, lifetime)) = kept.get(index as usize).and_then(|k| k.as_ref()) else { return false };
-        let Some((now, _)) = lifetime.pageable(device, identity) else { return false };
+        // SAFETY: Recheck on the same device before the lifetime lease expires.
+        let Some((now, _)) = (unsafe { lifetime.pageable(device, identity) }) else { return false };
         // SAFETY: two live pageables.
         unsafe { crate::residency_lease::cvr_rl_same_owner(now.as_raw(), pageable.as_raw()) }
     }

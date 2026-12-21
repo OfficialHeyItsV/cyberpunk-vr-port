@@ -46,7 +46,7 @@ extern "C" {
 
 #[repr(C)]
 pub struct Runtime {
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     /// g_stable_tex / g_stable_desc, under g_stable_mtx (SyncStereo.cpp's; Mirror.cpp reads them).
     stable_tex: *mut *mut c_void,
     stable_desc: *mut D3D12_RESOURCE_DESC,
@@ -76,10 +76,10 @@ pub struct Runtime {
     mirror_pending_list: *const AtomicPtr<c_void>,
     capture_wanted: extern "C" fn() -> bool,
     /// cvr::camera::RecordImagePose(list, stable, pose ? *pose : CurrentNodePoseIdentity(), true).
-    record_stable_pose: extern "C" fn(*mut c_void, *mut c_void, *const c_void),
+    record_stable_pose: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void),
     /// The finished-frame slot (thread-local t_final_res / t_final_state / t_final_list): read, or cleared.
-    final_slot: extern "C" fn(bool, *mut *mut c_void, *mut u32, *mut *mut c_void),
-    stereo_log: extern "C" fn(*const c_char),
+    final_slot: unsafe extern "C" fn(bool, *mut *mut c_void, *mut u32, *mut *mut c_void),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -119,7 +119,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn diagnostics() -> bool {
     // SAFETY: an export of the C++ half.

@@ -23,7 +23,7 @@ extern "C" {
 }
 #[repr(C)]
 pub struct Runtime {
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     /// g_captured_vrcam_res: the second view's current output (the mirror and the eye copy read it).
     captured: *const AtomicPtr<c_void>,
     /// g_own_target, g_own_rtv_heap, g_own_rtv (Mirror.cpp's).
@@ -32,7 +32,7 @@ pub struct Runtime {
     own_rtv: *mut usize,
     /// Takes (true) or releases (false) Mirror.cpp's g_own_target_mtx, which CyberpunkVR_GetVrcamEyeTexture reads under.
     own_target_lock: extern "C" fn(bool),
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -52,7 +52,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn tick() -> u64 {
     // SAFETY: a plain system query.

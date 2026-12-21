@@ -473,7 +473,10 @@ pub fn heaps_bound(device: *mut c_void, heaps: &[*mut c_void]) {
         register_heap(device, heap, false);
     }
 }
-pub fn root_created(root: *mut c_void, bytes: *const u8, size: usize) {
+/// # Safety
+/// The root signature must be live and the serialized blob readable for the specified byte
+/// count.
+pub unsafe fn root_created(root: *mut c_void, bytes: *const u8, size: usize) {
     if !enabled() || root.is_null() {
         return;
     }
@@ -500,7 +503,10 @@ pub fn held_cookie(resource: *mut c_void) -> Option<u64> {
     unsafe { r.GetPrivateData(&COOKIE_GUID, &mut bytes, Some((&mut current as *mut u64).cast())) }.ok()?;
     (bytes == 8).then_some(current)
 }
-pub fn cbv(desc: *const D3D12_CONSTANT_BUFFER_VIEW_DESC, cpu: u64, origin_cookie: u64, origin_id: u64, owner: *mut c_void) {
+/// # Safety
+/// The optional descriptor must be readable and the origin owner valid while the descriptor
+/// is recorded.
+pub unsafe fn cbv(desc: *const D3D12_CONSTANT_BUFFER_VIEW_DESC, cpu: u64, origin_cookie: u64, origin_id: u64, owner: *mut c_void) {
     let m = mutation_mode();
     if m == mode::IGNORE {
         return;
@@ -1055,8 +1061,9 @@ pub unsafe extern "C-unwind" fn cvr_sda_audit_write(which: u32, device: *mut c_v
     match which {
         0 => initialize(device),
         1 => heap_created(device, e),
-        2 => root_created(e, a as *const u8, b as usize),
-        3 => cbv(a as *const _, b, c, d, e),
+        // SAFETY: The root event borrows b bytes at a. The CBV event borrows its descriptor at a.
+        2 => unsafe { root_created(e, a as *const u8, b as usize) },
+        3 => unsafe { cbv(a as *const _, b, c, d, e) },
         4 => srv(e, a as *const _, b),
         5 => uav(e, f, a as *const _, b),
         6 => sampler(a as *const _, b),

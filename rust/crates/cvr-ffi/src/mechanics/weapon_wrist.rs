@@ -1389,7 +1389,7 @@ fn weapon_list(s: &mut State) {
         };
         let held = s.key.as_deref() == Some(key.as_str());
         let c = std::ffi::CString::new(label.replace('\0', "")).unwrap_or_default();
-        if imgui::selectable(c.as_ptr(), held, 0, [0.0, 0.0]) {
+        if imgui::selectable(&c, held, 0, [0.0, 0.0]) {
             picked = Some(m.record);
         }
     }

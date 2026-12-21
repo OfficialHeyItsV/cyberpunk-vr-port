@@ -198,7 +198,8 @@ mod direct {
         crate::paired_geometry_native::active()
     }
     pub fn paired_draw(list: List, record: &DrawRecord) -> bool {
-        crate::paired_geometry_native::draw(list, record)
+        // SAFETY: The recorded draw and list belong to this paired replay.
+        unsafe { crate::paired_geometry_native::draw(list, record) }
     }
     /// scene_state::DescribeTargets(record, views).
     pub fn describe_targets(record: &DrawRecord, views: *mut u8) -> bool {
@@ -659,11 +660,16 @@ pub fn forget_input(original: usize) {
     }
 }
 /// RootCreated: the snapshots' and scene state's roots, the descriptor audit's, and the blob kept for camera bindings.
-pub fn root_created(root: *mut c_void, data: *const u8, bytes: usize) {
+///
+/// # Safety
+/// The root signature must be live and the serialized blob readable for the specified byte
+/// count.
+pub unsafe fn root_created(root: *mut c_void, data: *const u8, bytes: usize) {
     if rt().is_some() {
         direct::roots_created(root, data, bytes);
     }
-    crate::descriptor_audit::root_created(root, data, bytes);
+    // SAFETY: Forward the borrowed signature bytes before caching our own copy.
+    unsafe { crate::descriptor_audit::root_created(root, data, bytes) };
     let mut guard = pipelines();
     let p = guard.as_mut().expect("initialized");
     if p.root_blobs.len() < 128 {
@@ -700,7 +706,11 @@ pub struct PipelineInfo {
 /// The .cpp's view-instanced creation for one pipeline: its HRESULT, the variant (one reference) into `out`.
 pub type Create = unsafe extern "C-unwind" fn(context: *const c_void, device: *mut c_void, out: *mut *mut c_void) -> i32;
 /// AddPipeline: a native pipeline registered with its view-instanced variant.
-pub fn add_pipeline(device: *mut c_void, original: usize, info: &PipelineInfo, create: Create, context: *const c_void) {
+///
+/// # Safety
+/// The device and pipeline must be live and the create callback must accept context for the
+/// duration of creation.
+pub unsafe fn add_pipeline(device: *mut c_void, original: usize, info: &PipelineInfo, create: Create, context: *const c_void) {
     let Some(r) = rt() else { return };
     let mut guard = pipelines();
     let p = guard.as_mut().expect("initialized");
@@ -884,7 +894,9 @@ pub fn reset(list: List, pso: *mut c_void, rate_known: bool, new_recording: bool
         state.pipeline = pso as u64;
     });
 }
-pub fn heaps(list: List, count: u32, heaps: *const *mut c_void) {
+/// # Safety
+/// The heap array must supply count readable entries for this command list.
+pub unsafe fn heaps(list: List, count: u32, heaps: *const *mut c_void) {
     edit(list, |s, state| {
         let mut incoming = [0usize; 2];
         if count <= 2 && (count == 0 || !heaps.is_null()) {
@@ -905,7 +917,9 @@ pub fn heaps(list: List, count: u32, heaps: *const *mut c_void) {
 pub fn pipeline(list: List, pso: *mut c_void) {
     edit(list, |_, state| state.pipeline = pso as u64);
 }
-pub fn vertex_buffers(list: List, start: u32, count: u32, views: *const D3D12_VERTEX_BUFFER_VIEW) {
+/// # Safety
+/// A non-null view array must contain count initialized vertex buffer views.
+pub unsafe fn vertex_buffers(list: List, start: u32, count: u32, views: *const D3D12_VERTEX_BUFFER_VIEW) {
     if rt().is_none() {
         return;
     }
@@ -951,7 +965,9 @@ pub fn vertex_buffers(list: List, start: u32, count: u32, views: *const D3D12_VE
         HAVE_INSTANCE_SOURCES.store(true, Release);
     });
 }
-pub fn index_buffer(list: List, view: *const D3D12_INDEX_BUFFER_VIEW) {
+/// # Safety
+/// A non-null view must point to a readable index buffer view.
+pub unsafe fn index_buffer(list: List, view: *const D3D12_INDEX_BUFFER_VIEW) {
     if rt().is_some() {
         direct::index(list, view);
     }
@@ -1001,7 +1017,10 @@ pub fn root_cbv(list: List, index: u32, address: u64) {
 pub fn predication(list: List, buffer: *mut c_void) {
     edit(list, |_, s| s.flags = (s.flags & !64) | if buffer.is_null() { 0 } else { 64 });
 }
-pub fn targets(list: List, count: u32, handles: *const u64, contiguous: bool, depth: *const u64) {
+/// # Safety
+/// Non-null handles must cover one contiguous base or count individual targets. Optional
+/// depth must be readable.
+pub unsafe fn targets(list: List, count: u32, handles: *const u64, contiguous: bool, depth: *const u64) {
     edit(list, |_, s| {
         s.targets = [0; 8];
         // SAFETY: the API call's handles (or null).
@@ -1015,7 +1034,9 @@ pub fn targets(list: List, count: u32, handles: *const u64, contiguous: bool, de
         s.flags |= 8;
     });
 }
-pub fn viewports(list: List, count: u32, values: *const D3D12_VIEWPORT) {
+/// # Safety
+/// A nonempty array must hold count initialized viewports during the call.
+pub unsafe fn viewports(list: List, count: u32, values: *const D3D12_VIEWPORT) {
     edit(list, |_, s| {
         s.flags &= !16;
         if count == 1 && !values.is_null() {
@@ -1025,7 +1046,9 @@ pub fn viewports(list: List, count: u32, values: *const D3D12_VIEWPORT) {
         }
     });
 }
-pub fn scissors(list: List, count: u32, values: *const windows::Win32::Foundation::RECT) {
+/// # Safety
+/// A nonempty array must hold count initialized scissor rectangles during the call.
+pub unsafe fn scissors(list: List, count: u32, values: *const windows::Win32::Foundation::RECT) {
     edit(list, |_, s| {
         s.flags &= !32;
         if count == 1 && !values.is_null() {
@@ -1317,17 +1340,20 @@ pub unsafe extern "C-unwind" fn cvr_nsps_attach(runtime: *const Runtime) {
 pub unsafe extern "C-unwind" fn cvr_nsps_list(which: u32, list: List, index: u32, n: u32, a: *mut c_void, b: bool, c: bool, value: u64) {
     match which {
         0 => reset(list, a, b, c),
-        1 => heaps(list, n, a as *const *mut c_void),
+        // SAFETY: Heap binding supplies n descriptor heaps in a.
+        1 => unsafe { heaps(list, n, a as *const *mut c_void) },
         2 => pipeline(list, a),
-        3 => vertex_buffers(list, index, n, a as *const _),
-        4 => index_buffer(list, a as *const _),
+        // SAFETY: The IA events borrow n vertex views or one optional index view.
+        3 => unsafe { vertex_buffers(list, index, n, a as *const _) },
+        4 => unsafe { index_buffer(list, a as *const _) },
         5 => root_signature(list, a),
         6 => root_table(list, index, value),
         7 => root_cbv(list, index, value),
         8 => predication(list, a),
-        9 => targets(list, n, a as *const u64, b, value as *const u64),
-        10 => viewports(list, n, a as *const _),
-        11 => scissors(list, n, a as *const _),
+        // SAFETY: The output events carry the native target, viewport or rectangle arrays.
+        9 => unsafe { targets(list, n, a as *const u64, b, value as *const u64) },
+        10 => unsafe { viewports(list, n, a as *const _) },
+        11 => unsafe { scissors(list, n, a as *const _) },
         _ => {}
     }
 }
@@ -1374,10 +1400,12 @@ pub unsafe extern "C-unwind" fn cvr_nsps_pipeline(which: u32, device: *mut c_voi
         1 => forget_input(original as usize),
         2 => {
             if let (Some(info), Some(create)) = (unsafe { info.as_ref() }, create) {
-                add_pipeline(device, original as usize, info, create, context);
+                // SAFETY: The pipeline description and creation context are live until the callback returns.
+                unsafe { add_pipeline(device, original as usize, info, create, context) };
             }
         }
-        3 => root_created(original, input.cast(), bytes),
+        // SAFETY: The root event supplies the signature and its serialized bytes.
+        3 => unsafe { root_created(original, input.cast(), bytes) },
         _ => {}
     }
 }

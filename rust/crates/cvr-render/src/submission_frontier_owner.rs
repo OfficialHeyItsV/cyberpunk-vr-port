@@ -819,9 +819,16 @@ pub fn find_boundary(rt: &Runtime, queue: u64, count: u32, lists: u64, sources: 
 pub unsafe extern "C-unwind" fn cvr_sfo_attach(runtime: *const Runtime) {
     RUNTIME.store(runtime as *mut Runtime, Release);
 }
+/// # Safety
+/// A non-null ticket must be writable. All nonzero engine addresses must describe the live
+/// submission job.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C-unwind" fn cvr_sfo_enter(header: u64, control: u64, end: u32, fences: u64, mode: u32, job: u64, caller: u64, ticket: *mut Ticket) {
+pub unsafe extern "C-unwind" fn cvr_sfo_enter(header: u64, control: u64, end: u32, fences: u64, mode: u32, job: u64, caller: u64, ticket: *mut Ticket) {
+    // Without a ticket the caller cannot balance a submission on leave.
+    if ticket.is_null() {
+        return;
+    }
     let t = runtime().map_or(Ticket::default(), |rt| enter(rt, header, control, end, fences, mode, job, caller));
     // SAFETY: the hook frame's ticket.
     unsafe { *ticket = t };

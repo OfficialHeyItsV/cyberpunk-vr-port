@@ -56,7 +56,8 @@ pub extern "C" fn CyberpunkVR_SetVrcamEnabled(on: u32) {
     } else {
         format!("[vrcam] FAILED to write bridge/vrcam_enable.txt (request {request} ignored)\0")
     };
-    crate::stereo_shared::stereo_log(line.as_ptr().cast());
+    // SAFETY: The log line is NUL terminated and stays live until the logger returns.
+    unsafe { crate::stereo_shared::stereo_log(line.as_ptr().cast()) };
 }
 
 // ---- the view the calling thread renders

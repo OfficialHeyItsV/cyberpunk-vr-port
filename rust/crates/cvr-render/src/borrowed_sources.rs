@@ -165,7 +165,11 @@ fn described(range: &crate::audit_borrowed::Range) -> RangeRow {
 }
 /// CaptureBorrowedSourceRanges: at the source draw, its recording, bindings and family checked before and after the
 /// capture; None (with the thread's stage) when refused.
-pub fn capture(list: *mut c_void, recording: &Lease, bindings: &Bindings) -> Option<Arc<SourceRanges>> {
+///
+/// # Safety
+/// The list must be recording under this lease and all source bindings must remain live
+/// through capture.
+pub unsafe fn capture(list: *mut c_void, recording: &Lease, bindings: &Bindings) -> Option<Arc<SourceRanges>> {
     stage_at(2);
     if !core_::enabled() || !core_::tracking_call(1, 0) {
         return None;
@@ -388,7 +392,11 @@ impl Drop for Pins {
 }
 /// CaptureBorrowedFixedRange: the witness's physical-remainder SRV range `index`, its slots classified, each candidate
 /// asset pinned, its cookie checked and acquired as an immutable lease, all of it revalidated.
-pub fn capture_fixed(list: *mut c_void, recording: &Lease, witness: &Arc<SourceRanges>, index: u32) -> Option<FixedRange> {
+///
+/// # Safety
+/// The list and fixed source referenced by the witness must remain live for the active
+/// recording.
+pub unsafe fn capture_fixed(list: *mut c_void, recording: &Lease, witness: &Arc<SourceRanges>, index: u32) -> Option<FixedRange> {
     stage_at(1);
     if list.is_null()
         || cvr_host::probe::internal()

@@ -428,7 +428,7 @@ fn spring(g: &mut Shotgun, dt: f64) -> f64 {
     if !g.spring.0 {
         g.spring = (true, 0.0, 0.0);
     }
-    let wn = 6.283185307 / 0.090;
+    let wn = core::f64::consts::TAU / 0.090;
     let d = dt.clamp(0.0, 0.1);
     let n = ((d / 0.002).floor() as i32 + 1).min(64);
     let h = d / f64::from(n);

@@ -1224,7 +1224,8 @@ mod table {
         cvr_gpu::mono_cascades::cvr_mono_cascades_poll()
     }
     extern "C" fn xr_on_present(swap_chain: *mut c_void) {
-        crate::xr_present_host::on_present(swap_chain)
+        // SAFETY: The native graphics callback retains its device objects until it returns.
+        unsafe { crate::xr_present_host::on_present(swap_chain) }
     }
     extern "C" fn xr_pump_inline_frame() {
         crate::xr_manager_loop::pump_inline_frame()
@@ -1253,7 +1254,8 @@ mod table {
         cvr_gpu::desktop_mirror::cvr_desktop_mirror_invalidate()
     }
     extern "C" fn xr_init_graphics(device: *mut c_void, queue: *mut c_void) {
-        crate::xr_manager_loop::init_graphics(device, queue);
+        // SAFETY: The native graphics callback retains its device objects until it returns.
+        unsafe { crate::xr_manager_loop::init_graphics(device, queue) };
     }
     extern "C" fn desktop_mirror_set_device_and_queue(device: *mut c_void, queue: *mut c_void) {
         // SAFETY: the game's device and queue (or null).

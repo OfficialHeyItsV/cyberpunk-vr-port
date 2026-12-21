@@ -208,7 +208,7 @@ def main():
         make_hands(tool, game, tmp, core, wk)
         make_audio(tool, game, tmp, core)
         add_r158(core, tmp, tool, game, args.upstream, args.with_neural)
-        name = "CyberpunkVR-2.50-r173-MO2.zip"
+        name = "CyberpunkVR-2.50-r174-MO2.zip"
         write_zip(core, out / name)
         for name in chosen:
             folder = tmp / name

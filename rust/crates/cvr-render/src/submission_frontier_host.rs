@@ -76,7 +76,8 @@ unsafe extern "system" fn hook(
         return unsafe { original(header, control, end, fences, mode, job) };
     }
     let mut ticket = Ticket::default();
-    cvr_sfo_enter(header as u64, control as u64, end, fences as u64, mode, job as u64, caller, &mut ticket);
+    // SAFETY: The active submission supplies the job addresses and a dedicated output slot.
+    unsafe { cvr_sfo_enter(header as u64, control as u64, end, fences as u64, mode, job as u64, caller, &mut ticket) };
     // SAFETY: as above.
     let result = unsafe { original(header, control, end, fences, mode, job) };
     // SAFETY: this frame's ticket.

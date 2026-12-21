@@ -559,7 +559,8 @@ fn placement_value(entry: &Entry, base: u64, output: &mut PlacedAllocation) -> b
         bytes: allocation.bytes,
         ..Default::default()
     };
-    match rules::read_placed_offset(Some(cvr_iab_read), Some(allocation_offset), core::ptr::null_mut(), base, image_bytes(), &expected) {
+    // SAFETY: The validated texture or allocation and its read callbacks share this operation's lifetime.
+    match unsafe { rules::read_placed_offset(Some(cvr_iab_read), Some(allocation_offset), core::ptr::null_mut(), base, image_bytes(), &expected) } {
         Some(value) => {
             *output = value;
             output.offset == entry.creation.0.heap_offset

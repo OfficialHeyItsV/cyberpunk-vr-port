@@ -1,6 +1,6 @@
 # 2.50 maintenance checks
 
-Keep test data, private binaries, logs and backups outside this tree. The r173 comparison uses r172 (`b6897f1a`) and the local `maint173` audit folder. The earlier `stabilize170` results used `e76db1b8`.
+Keep test data, private binaries, logs and backups outside this tree. The r174 comparison uses r173 (`ea6fbf98`) and the local `maint174` audit folder. The r173 results remain in `maint173`. The earlier `stabilize170` results used `e76db1b8`.
 
 ## Host tests
 
@@ -11,6 +11,7 @@ cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 cargo test --locked -p cvr-render --lib
 cargo test --locked -p cvr-ffi --features plugin,vrik --lib -- --test-threads=1
 cargo clippy --locked --workspace --all-targets --keep-going
+cargo clippy --locked -p cvr-ffi --features plugin,vrik --lib --keep-going
 cargo fmt --all -- --check
 ```
 
@@ -19,6 +20,15 @@ cargo fmt --all -- --check
 - For the ignored XML comparison use a **private** fixture. Set `CVR_INPUT_GAME` to that copy, `CVR_INPUT_REFERENCE` to the folder containing the known merged XML pair, and `CVR_INPUT_BINDING_COUNT` to the independent reference count. The current local fixture has 18. Run `cargo test --locked -p cvr-settings --lib -- --ignored the_game_files_merge_byte_for_byte`. This test writes two comparison files.
 - From the repository root, run `py -3.12 -B edition/test_package.py` and the edition harnesses in `edition/tests`. The exercise harness compiles the production handlers with a game double. Verify the exact number of unique records, both hands and negative controls. Keep malformed inputs and stale callbacks in the test set.
 - Stand-alone CMake projects under `tools` span multiple generations of the port. Confirm that the target owns the relevant implementation. Keep registration, compilation, execution and pass counts separate. Preserve executable image checks. Never force an incompatible probe through its preflight.
+
+## r174 regression checks
+
+- Run the swipe harness before game testing. A rejected contact may recover on the way out of the same cut. A prior hit, cancellation, expired contact, passive touch or unrelated target must never earn a bonus hit. Score intentional misses separately.
+- Disable the in-game VR menu and press both stick buttons. Confirm the game still receives input. Turn the menu back on and check that holding the buttons summons it once. Close settings with buttons held and verify input resumes only at neutral.
+- Run the room-scale, driving and weapon rig suites alongside the active Rust tests. These C++ paths are references. Verify low crouches, invalid tracking, camera changes and a failed channel update followed by a successful one.
+- Configure and build both `tools/photo_capture_tests` and `tools/story_attention_tests` with x64 MSVC. Run CTest in Release mode. The same register probes now test the MASM reference and the actual Rust assembly. The story probe matches the 2.50 replay at RVA 0x2F262D. Keep the separate pose and swimming image checks intact.
+- In GPU comparisons, hash all logical rows including the last one. Exercise the edge of a crop touching the eye boundary as well as its interior. Confirm both timer expiry and manual release of a graphics probe.
+- For a time-skip comparison use the menu, record the in-game clock, compare equal-length windows before and after, and sample handle counts and memory. Report frame generation modes separately. Never infer a long-session leak or an FPS improvement from a pair of short runs.
 
 ## Fixture versions
 

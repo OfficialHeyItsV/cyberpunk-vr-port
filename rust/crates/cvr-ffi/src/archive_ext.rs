@@ -1407,8 +1407,12 @@ fn retire_legacy_copies() {
 
 /// AddFixup: a loaded resource of a native type set right as it loads (Core/ArchiveExtensions.hpp). Added at load,
 /// before Install; the fix runs on the resource serializer's jobs.
+///
+/// # Safety
+/// A non-null name must be readable through its NUL terminator. The callback
+/// must stay callable on serializer jobs for the life of the installed fix.
 #[no_mangle]
-pub extern "C" fn cvr_archive_add_fixup(type_name: *const c_char, fix: Option<Fixup>) {
+pub unsafe extern "C" fn cvr_archive_add_fixup(type_name: *const c_char, fix: Option<Fixup>) {
     let Some(fix) = fix.filter(|_| !type_name.is_null()) else {
         return;
     };

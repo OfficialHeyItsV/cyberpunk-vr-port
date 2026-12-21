@@ -217,7 +217,8 @@ impl Painter<'_> {
         let extent = self.font.calc_text_size_a(size, f32::MAX, 0.0, text);
         let p = [c[0] - extent[0] * 0.5, c[1] - extent[1] * 0.5];
         neon_plate(self.dl, [p[0] - 12.0, p[1] - 6.0], [p[0] + extent[0] + 12.0, p[1] + extent[1] + 6.0], color);
-        self.dl.text(self.font, size, p, color, text.as_ptr(), core::ptr::null(), 0.0);
+        // SAFETY: The UI frame retains the draw list and label storage through this synchronous call.
+        unsafe { self.dl.text(self.font, size, p, color, text.as_ptr(), core::ptr::null(), 0.0) };
     }
     /// A text on a dark plate, centred under the gaze: centred on that height or, given `top` (screen pixels, >= 0),
     /// its plate starting there. Returns the plate's bottom, for the next text to go under it (-1 when nothing was
@@ -236,7 +237,8 @@ impl Painter<'_> {
         let extent = self.font.calc_text_size_a(size, f32::MAX, v.eye_size[0] * 0.6, text);
         let p = [c[0] - extent[0] * 0.5, if top >= 0.0 { top + PAD_Y } else { c[1] - extent[1] * 0.5 }];
         neon_plate(self.dl, [p[0] - PAD_X, p[1] - PAD_Y], [p[0] + extent[0] + PAD_X, p[1] + extent[1] + PAD_Y], color);
-        self.dl.text(self.font, size, p, color, text.as_ptr(), core::ptr::null(), v.eye_size[0] * 0.6);
+        // SAFETY: The UI frame retains the draw list and label storage through this synchronous call.
+        unsafe { self.dl.text(self.font, size, p, color, text.as_ptr(), core::ptr::null(), v.eye_size[0] * 0.6) };
         p[1] + extent[1] + PAD_Y
     }
     /// The arrow down: one neon outline round the whole arrow (shaft and head), the dark fill in its two convex parts.

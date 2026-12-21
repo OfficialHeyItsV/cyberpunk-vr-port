@@ -1164,7 +1164,8 @@ pub unsafe extern "C" fn cvr_tl_read_hook_chain(
     } else {
         &RESIZE_HOOK
     };
-    let (chain, rejected) = read_hook_chain(&reader(read_fn, user), base, cet, spec);
+    // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+    let (chain, rejected) = read_hook_chain(&unsafe { reader(read_fn, user) }, base, cet, spec);
     put(out, chain);
     put(failure, rejected);
     rejected == 0
@@ -1179,7 +1180,7 @@ pub unsafe extern "C" fn cvr_tl_read_swapchains(
     out: *mut Swapchains,
 ) -> bool {
     // SAFETY: as the caller promises.
-    let value = read_swapchains(&reader(read_fn, user), unsafe { &*key });
+    let value = read_swapchains(&unsafe { reader(read_fn, user) }, unsafe { &*key });
     put(out, value.unwrap_or_default());
     value.is_some()
 }
@@ -1193,7 +1194,8 @@ pub unsafe extern "C" fn cvr_tl_read_epoch(
     registry: u64,
     out: *mut Epoch,
 ) -> bool {
-    let value = read_epoch(&reader(read_fn, user), base, registry);
+    // SAFETY: The native caller supplies the callback context and live input slots for this synchronous read.
+    let value = read_epoch(&unsafe { reader(read_fn, user) }, base, registry);
     put(out, value.unwrap_or_default());
     value.is_some()
 }
@@ -1223,7 +1225,7 @@ pub unsafe extern "C" fn cvr_tl_read_snapshot(
     failure: *mut u32,
 ) -> bool {
     // SAFETY: as the caller promises.
-    let (value, code) = read_snapshot(&reader(read_fn, user), base, unsafe { &*key }, source);
+    let (value, code) = read_snapshot(&unsafe { reader(read_fn, user) }, base, unsafe { &*key }, source);
     put(out, value);
     put(failure, code);
     code == 0

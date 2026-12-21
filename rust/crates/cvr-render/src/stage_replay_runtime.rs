@@ -33,7 +33,7 @@ use test_exports as x;
 #[repr(C)]
 pub struct Runtime {
     pub entries: extern "C" fn(*mut [u64; 6], u32) -> u32,
-    pub log: extern "C" fn(*const c_char),
+    pub log: unsafe extern "C" fn(*const c_char),
 }
 /// The plugin's table, built here (formerly src/Render/StageReplay.cpp's); a test attaches its own.
 #[cfg(feature = "rust-build")]
@@ -73,7 +73,8 @@ fn rt() -> Option<&'static Runtime> {
 }
 fn log(text: &str) {
     if let (Some(r), Ok(text)) = (rt(), std::ffi::CString::new(text)) {
-        (r.log)(text.as_ptr());
+        // SAFETY: The local CString remains live through the synchronous log callback.
+        unsafe { (r.log)(text.as_ptr()) };
     }
 }
 
@@ -219,7 +220,11 @@ impl Stream {
         (self.overflow, self.blocking, self.draws) = (false, 0, 0);
     }
     /// Push: `bytes` of payload (8-byte aligned) at `data`, its offset in command.d.
-    pub fn push(&mut self, mut command: Command, data: *const u8, bytes: usize) -> bool {
+    ///
+    /// # Safety
+    /// For a nonempty payload, data must point to bytes readable across payload growth and
+    /// external to the destination.
+    pub unsafe fn push(&mut self, mut command: Command, data: *const u8, bytes: usize) -> bool {
         if self.overflow {
             return false;
         }
@@ -842,7 +847,8 @@ fn record(list: *mut c_void, mut c: Command, data: *const u8, bytes: usize) {
         let mut buffer = [0u64; 257];
         let table = record_camera_table(s, &mut c, &mut buffer);
         if table != 0 {
-            stream.push(c, buffer.as_ptr().cast(), table);
+            // SAFETY: The source is the current command payload or its local table, separate from the replay buffer.
+            unsafe { stream.push(c, buffer.as_ptr().cast(), table) };
             return;
         }
     }
@@ -853,11 +859,13 @@ fn record(list: *mut c_void, mut c: Command, data: *const u8, bytes: usize) {
         let table = unsafe { crate::stage_replay_layout::cvr_srl_any_table(s.state, c.a.into(), &mut buffer) };
         if table != 0 {
             c.flags |= 16;
-            stream.push(c, buffer.as_ptr().cast(), table);
+            // SAFETY: The source is the current command payload or its local table, separate from the replay buffer.
+            unsafe { stream.push(c, buffer.as_ptr().cast(), table) };
             return;
         }
     }
-    stream.push(c, data, bytes);
+    // SAFETY: The source is the current command payload or its local table, separate from the replay buffer.
+    unsafe { stream.push(c, data, bytes) };
 }
 fn cmd(op: u8, flags: u8, count: u16, a: u32, b: u64, c: u64) -> Command {
     Command { op, flags, count, a, b, c, d: 0 }
@@ -2580,10 +2588,12 @@ mod tests {
         let mut s = Stream::default();
         s.reserve(3, 16);
         let words = [1u32, 2, 3];
-        assert!(s.push(cmd(op::ROOT_CONSTANTS, 0, 3, 0, 0, 0), words.as_ptr().cast(), 12));
-        assert!(s.push(cmd(op::DRAW, 0, 0, 3, 0, 0), core::ptr::null(), 0));
+        // SAFETY: The local words supply twelve bytes and the draw has no payload.
+        assert!(unsafe { s.push(cmd(op::ROOT_CONSTANTS, 0, 3, 0, 0, 0), words.as_ptr().cast(), 12) });
+        assert!(unsafe { s.push(cmd(op::DRAW, 0, 0, 3, 0, 0), core::ptr::null(), 0) });
         assert_eq!((s.commands()[0].d, s.commands()[1].d, s.draws), (0, NO_PAYLOAD, 1));
-        assert!(!s.push(cmd(op::ROOT_CONSTANTS, 0, 3, 0, 0, 0), words.as_ptr().cast(), 12) && s.overflowed(), "past the payload limit: sticky");
+        // SAFETY: The same external words remain live while testing overflow.
+        assert!(!unsafe { s.push(cmd(op::ROOT_CONSTANTS, 0, 3, 0, 0, 0), words.as_ptr().cast(), 12) } && s.overflowed(), "past the payload limit: sticky");
         assert!(s.payload(0, 12).is_some() && s.payload(8, 12).is_none());
         // The shadow: constants past word 16 overflow; a root resets the parameters.
         let mut sh = Shadow::default();

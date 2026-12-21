@@ -1,6 +1,6 @@
 # Engineering stabilization · 2.50
 
-The r173 review compares the isolated build against r172 (`b6897f1a`). See [the r173 checklist](#r173-checklist) for the current status. Earlier entries below record the original r170 maintenance pass at `e76db1b8` and its original deployment restrictions.
+The r174 review compares the isolated build against r173 (`ea6fbf98`). See [the r174 checklist](#r174-checklist) for the current status. Earlier entries below record the original r170 maintenance pass at `e76db1b8` and its original deployment restrictions.
 
 Status uses [x] for verified work, [ ] for open work. Evidence paths are relative to the local validation folder described in TESTING.md. Recheck after changing an owner or a platform assumption.
 
@@ -62,3 +62,16 @@ Status uses [x] for verified work, [ ] for open work. Evidence paths are relativ
 - [ ] **Tooling.** Clippy errors fell from 143 to 83 in the workspace and 197 to 93 in the plugin configuration. The counts overlap. Review pointer contracts at both ends before changing more signatures. Release Rust warnings fell from 66 to 65. The same 1,067 files fail formatting. Standalone engine-enabled rig tests still need a host for 786 external symbols.
 - [ ] **Native fixtures.** 39 of 64 projects built fully. Of 1,201 registered cases, 664 passed, 14 failed, three were blocked by prerequisites and 520 lacked a runnable command. All 14 failures were also present in the earlier stabilization run. Retain the guards for incompatible binaries. Investigate camera and policy parity, floor reach, weapon rig, driving, launcher, story callback, sharpening, sRGB and foveation separately.
 - [ ] **Remaining validation.** All 169 selected Python drivers exited successfully, with three cases skipped for missing shader evidence. Nineteen of 20 Lua fixtures passed on current code. The legacy world-stop fixture passes only with its original solver. Retain manual acceptance in [TESTING.md](TESTING.md#manual-acceptance).
+
+## r174 checklist
+
+Comparison with r173. The C++ reference paths and the shipping Rust paths have separate tests. Check [TESTING.md](TESTING.md) for the scope of the harnesses.
+
+- [x] **Fast contact.** Recover an unclaimed glancing slash when it leaves the original target. Test a late rejection, successful delivery, stale contact, cancellation and deliberate air swings. Keep physical reach and tracking discontinuity checks.
+- [x] **Hands and controls.** Account for each elapsed interval once in physical hand blending. Distinguish in-game menu input from settings-panel release when the interface is disabled. Match the room-scale, driving and weapon-channel references to their active counterparts.
+- [x] **Lifecycle.** Release the state lock before listener registration can call back into the port. Test a duplicate request, cancellation, registration failure and world replacement. Wake the GPU diagnostic timer after early release. Validate capture-size hook flags and register preservation on both implementations.
+- [x] **Graphics references.** Compare complete logical rows, retain the outer eye edge in the foveated reference, and align sharpening and sRGB test coverage. These comparisons establish behavior on the fixtures only.
+- [x] **Tooling.** Both Clippy invocations finish without errors. The previous 83 and 93 overlapped. Warnings remain, including diagnostics in files the previous runs did not reach. The release still reports 65 warnings and the same 1,067 files need formatting. Avoid a mass rewrite.
+- [x] **Standalone coverage.** 43 of 64 native projects built fully, up from 39. Of 1,203 registered cases, 730 passed, three failed, three lacked prerequisites and 467 lacked a runnable command. The previous 14 failures fell to three. Repairing overlay linkage exposed a further failure that was reproduced and fixed.
+- [ ] **Tooling backlog.** Supply a real host for the engine-enabled rig tests and split obsolete C++ fixtures from testable Rust policies. The old launcher size-selector test fails. The pose and swimming image checks reject the local 2.50 image. Re-establish their version-specific contracts before executing those probes. Preserve the checks. Recover missing original shader evidence and cover the full former Lua hand solver in its active owner.
+- [ ] **On hardware.** Validate real left-handed frame generation, long sessions, real controller feedback, water and wall contacts, close-up alignment, save thumbnails and physical motion after a time skip. Measure GPU completion and representative frame-time distributions before deciding whether to change resource retirement or pacing.

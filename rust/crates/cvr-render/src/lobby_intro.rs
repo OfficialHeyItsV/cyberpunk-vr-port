@@ -158,7 +158,11 @@ static PICTURES: Mutex<Pictures> = Mutex::new(Pictures {
 const STALE_MS: u64 = 2000;
 
 /// The script's picture: `widget` a WorldWidgetComponent (null: the intro ended). False when it has none to show.
-pub fn set(
+///
+/// # Safety
+/// A non-null widget must remain alive on the UI thread while its surface texture is
+/// acquired.
+pub unsafe fn set(
     widget: *mut c_void,
     distance: f32,
     height: f32,
@@ -215,15 +219,18 @@ pub fn latest() -> Option<Arc<Picture>> {
 }
 
 /// The script's picture (VRLobbyIntro): `widget` a WorldWidgetComponent, or null.
+/// # Safety
+/// The UI caller must keep the supplied widget alive until its texture has been read.
 #[no_mangle]
-pub extern "C" fn cvr_intro_set(
+pub unsafe extern "C" fn cvr_intro_set(
     widget: *mut c_void,
     distance: f32,
     height: f32,
     opacity: f32,
     black_point: f32,
 ) -> bool {
-    set(widget, distance, height, opacity, black_point)
+    // SAFETY: The UI callback retains its widget for the texture lookup.
+    unsafe { set(widget, distance, height, opacity, black_point) }
 }
 /// The intro is running: a picture given within the last 2 s.
 #[no_mangle]

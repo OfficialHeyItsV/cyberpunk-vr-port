@@ -421,7 +421,7 @@ pub fn slider_int(label: &CStr, value: &mut i32, minimum: i32, maximum: i32, fmt
         changed
     })
 }
-pub fn combo(label: &CStr, selected: &mut i32, items: &[*const c_char]) -> bool {
+pub fn combo(label: &CStr, selected: &mut i32, items: &[&CStr]) -> bool {
     let count = items.len() as i32;
     with(|r| {
         let it = r.add(b'O', Some(label));
@@ -439,14 +439,11 @@ pub fn combo(label: &CStr, selected: &mut i32, items: &[*const c_char]) -> bool 
             if i != 0 {
                 item.text.push(0x1d);
             }
-            let mut option = if option.is_null() {
-                Vec::new()
-            } else {
-                // SAFETY: the caller's C string.
-                unsafe { CStr::from_ptr(*option) }.to_bytes().to_vec()
-            };
-            clean(&mut option);
-            item.text.extend(option);
+            // Sanitize only the newly appended option. The 0x1d before
+            // it separates two choices and must survive serialization.
+            let start = item.text.len();
+            item.text.extend_from_slice(option.to_bytes());
+            clean(&mut item.text[start..]);
         }
         changed
     })

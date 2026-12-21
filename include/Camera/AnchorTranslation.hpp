@@ -92,9 +92,9 @@ inline AnchorVector BodyOrbitLever(const AnchorRecipe& recipe) {
 // -- 10-14 mm in the simulator -- and every physical turn swung the body round the wrong point: off the head by twice
 // that times sin(turn/2), 20 mm at 90 degrees, back to nothing facing ahead again. restNeck, the roomscale ledger's neck
 // at rest (cvr::roomscale::CameraRestNeck: tracking axes and metres, from the calibrated eye), puts the body's neck at
-// the player's. More than kOrbitRestNeckReach off the assumed neck is not a neck (an offset the capsule never took):
-// clamped to it.
-inline constexpr float kOrbitRestNeckReach=0.15f;   // tracking metres
+// the player's. Match cvr_camera::anchor when suspended movement leaves
+// a large physical displacement between the neck and the capsule.
+inline constexpr float kOrbitRestNeckReach=1.50f;   // tracking metres
 #if CVR_RUST_ROOM
 inline AnchorVector BodyOrbitNeckLever(const AnchorRecipe& recipe,const AnchorVector* restNeck) {
     return FromC(cvr_anchor_orbit_neck_lever(&recipe, restNeck));

@@ -40,10 +40,10 @@ VSOut VSMain(uint vid : SV_VertexID) {
 
 // CAS pixel shader.
 //   sharpness peak = -1 / (8 - 3*filterParam.x)
-//   out = saturate(lerp(center, sharpened, 4*amount))
+//   out = saturate(lerp(center, sharpened, share))
 constexpr char kPsSource[] = R"(
 cbuffer FilterCB : register(b0) {
-    float4 filterParam; // x=Emphasis, y=4*amount, z=typed sRGB RTV
+    float4 filterParam; // x=Emphasis, y=CAS share, z=typed sRGB RTV
 }
 Texture2D<float4> g_source : register(t0);
 SamplerState g_sampler : register(s0);
@@ -308,8 +308,11 @@ bool SharpenPass::RecordSharpen(ID3D12GraphicsCommandList* cmdList,
             m_srvHeap.Get(), m_rtvHeap.Get(), m_rootSig.Get(), m_pso.Get()})) {
         return false;
     }
-    const float constants[4]{std::clamp(sharpness, 0.0f, 1.0f),
-        4.0f * std::clamp(amount, 0.0f, 1.0f), IsSrgb(m_colorFormat) ? 1.0f : 0.0f, 0.0f};
+    // Mirror cvr_gpu::sharpen_pass::strength. Blend up to full CAS
+    // at half travel, then raise emphasis without extrapolating pixels.
+    const float level = 2.0f * std::clamp(amount, 0.0f, 1.0f);
+    const float constants[4]{std::max(std::clamp(sharpness, 0.0f, 1.0f), level - 1.0f),
+        std::min(level, 1.0f), IsSrgb(m_colorFormat) ? 1.0f : 0.0f, 0.0f};
 
     // Only the private texture changes state; capture/framegen sources keep
     // their shared COPY_SOURCE state. The immutable SRV is safe across eyes.

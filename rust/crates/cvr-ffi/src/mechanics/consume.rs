@@ -1783,7 +1783,10 @@ fn rx_grip(p:&con::Palm,id:u16)->Option<con::Take>{
     };
     let mut t=con::take(con::UP,sub(c,half),add(c,half),p,true)?;
     // Turn the side-mounted mouthpiece (-X) to the wrist (+Y).
-    if id==217 {t.q=qmul(t.q,[0.,0.,-0.7071067811865476,0.7071067811865476]);}
+    if id == 217 {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        t.q = qmul(t.q, [0., 0., -half, half]);
+    }
     Some(t)
 }
 fn needle_contact(h:&mut Held,pl:&Handle,side:usize,wp:V3,wq:Q,cue:&mut Cue)->bool{

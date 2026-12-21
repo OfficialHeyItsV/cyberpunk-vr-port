@@ -1774,7 +1774,10 @@ mod owned {
         // SAFETY: our sources under the lock; the caller's barriers.
         on_event(list, |o| unsafe { cvr_th_barriers_locked(o.sources.as_mut_ptr(), list as u64, count_of, barriers) });
     }
-    pub fn written(list: *mut c_void, destination: *mut c_void, kind: u32) {
+    /// # Safety
+    /// The command list and destination must remain live while the recorded write is
+    /// observed.
+    pub unsafe fn written(list: *mut c_void, destination: *mut c_void, kind: u32) {
         if !observing() {
             return;
         }
@@ -2080,9 +2083,12 @@ mod owned {
     pub unsafe extern "C-unwind" fn cvr_th2_barriers(list: *mut c_void, count_of: u32, value: *const D3D12_RESOURCE_BARRIER) {
         unsafe { barriers(list, count_of, value) };
     }
+    /// # Safety
+    /// The list and destination must remain live throughout the native write callback.
     #[no_mangle]
-    pub extern "C-unwind" fn cvr_th2_written(list: *mut c_void, destination: *mut c_void, kind: u32) {
-        written(list, destination, kind);
+    pub unsafe extern "C-unwind" fn cvr_th2_written(list: *mut c_void, destination: *mut c_void, kind: u32) {
+        // SAFETY: The hook forwards the native event's arguments synchronously while its resources are live.
+        unsafe { written(list, destination, kind) };
     }
     #[no_mangle]
     pub extern "C-unwind" fn cvr_th2_clear_view(list: *mut c_void, handle: usize, depth: bool) {

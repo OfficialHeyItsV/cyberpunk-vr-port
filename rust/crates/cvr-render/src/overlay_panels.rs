@@ -1708,8 +1708,9 @@ fn draw_fps_overlay_telemetry(st: &mut LiveControlsUiState) {
         ui::text_disabled(c"0.1%% low: collecting 1000 real frame intervals", &[]);
     }
     let graph_max = 33.34f64.max(s.budget_ms * 2.0) as f32;
-    ui::plot_lines(c"CPU history (ms)", s.cpu_graph, s.graph_count, 0.0, graph_max, 0.0, 55.0);
-    ui::plot_lines(c"GPU history (ms)", s.gpu_graph, s.graph_count, 0.0, graph_max, 0.0, 55.0);
+    // SAFETY: The frame snapshot retains both history buffers for graph_count samples.
+    unsafe { ui::plot_lines(c"CPU history (ms)", s.cpu_graph, s.graph_count, 0.0, graph_max, 0.0, 55.0) };
+    unsafe { ui::plot_lines(c"GPU history (ms)", s.gpu_graph, s.graph_count, 0.0, graph_max, 0.0, 55.0) };
     ui::text(c"CPU frame %.2f ms   Peak %.2f ms", &[Arg::F(s.cpu_ms), Arg::F(s.cpu_peak_ms)]);
     if s.gpu_valid {
         ui::text(c"GPU frame %.2f ms   Peak %.2f ms", &[Arg::F(s.gpu_ms), Arg::F(s.gpu_peak_ms)]);

@@ -278,18 +278,38 @@ impl Arc {
     }
 }
 
+pub(super) fn closest_fraction(p: &V4, a: &V4, b: &V4) -> f32 {
+    let ab = sub(b, a);
+    let d = dot(&ab, &ab);
+    if d > 1e-7 {
+        (dot(&sub(p, a), &ab) / d).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Distance to the swept blade, including the ends of the active interval.
 /// Adjacent samples are at most 10 mm apart for a normal swipe. The closest
 /// measured distance is conservative, even at the subdivision limit.
 pub(super) fn surface_gap(point: &V4, a: &V4, b: &V4, c: &V4, d: &V4) -> f32 {
     let n = ((dist(a,c).max(dist(b,d)) * 100.0).ceil() as u32).clamp(1, 96);
     let mut gap = f32::INFINITY;
+    let mut station = 0.0;
     for j in 0..=n {
         let t = j as f32 / n as f32;
-        let (root, tip) = (lerp(a,c,t), lerp(b,d,t));
-        gap = gap.min(dist(point, &super::closest(point, &root, &tip)));
+        let (root, tip) = (lerp(a, c, t), lerp(b, d, t));
+        let u = closest_fraction(point, &root, &tip);
+        let distance = dist(point, &lerp(&root, &tip, u));
+        if distance < gap {
+            gap = distance;
+            station = u;
+        }
     }
-    gap
+    // Follow the best station through time. Unlike a diagonal between
+    // different stations this segment lies entirely on the swept surface.
+    let from = lerp(a, b, station);
+    let to = lerp(c, d, station);
+    gap.min(dist(point, &super::closest(point, &from, &to)))
 }
 
 #[cfg(test)]

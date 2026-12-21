@@ -55,9 +55,11 @@ uint8_t Reference(const Image& image, int x, int y, int channel) {
     }
     const float minimum = crossMin + allMin, maximum = crossMax + allMax;
     const float amp = std::sqrt(std::clamp(std::min(minimum, 2 - maximum) / std::max(maximum, 1e-5f), 0.0f, 1.0f));
-    const float weight = -amp / (8 - 3 * image.emphasis);
+    const float emphasis = image.amount <= .5f ? image.emphasis
+                                                  : std::max(image.emphasis, (image.amount - .5f) / .5f);
+    const float weight = -amp / (8 - 3 * emphasis);
     const float cas = std::clamp((center + weight * sum) / (1 + 4 * weight), 0.0f, 1.0f);
-    return uint8_t(std::lround(255 * std::clamp(center + 4 * image.amount * (cas - center), 0.0f, 1.0f)));
+    return uint8_t(std::lround(255 * std::clamp(center + std::min(1.0f, image.amount / .5f) * (cas - center), 0.0f, 1.0f)));
 }
 
 int main(int argc, char** argv) try {
@@ -93,7 +95,8 @@ int main(int argc, char** argv) try {
     for (unsigned draw = 0; draw < 30; ++draw) {
         const bool inPlace = (draw % 2) != 0;
         Image image; image.width = draw < 12 ? 17 : 23; image.height = 11;
-        image.amount = float(draw % 3) * 0.5f; image.emphasis = draw % 2 ? 1.0f : 0.0f;
+        // Cover both midpoints as well as zero, the full-blend knee and maximum.
+        image.amount = float(draw % 5) * 0.25f; image.emphasis = draw % 2 ? 1.0f : 0.0f;
         image.pixels.resize(image.width * image.height * 4);
         for (unsigned y = 0; y < image.height; ++y) for (unsigned x = 0; x < image.width; ++x) {
             auto* pixel = image.pixels.data() + (y * image.width + x) * 4;
@@ -169,7 +172,7 @@ int main(int argc, char** argv) try {
     }
     list.Reset(); cvr::gpu::CollectCommandResources();
     if (g_trace) { std::printf("sharpen trace %016llx\n", static_cast<unsigned long long>(hash)); return 0; }
-    std::cout << "PASS 30 queued draws, per-eye inputs/constants, resize/shutdown lifetime, typeless/sRGB views, CAS Sharpening 0/0.5/1, max byte error " << worstError
+    std::cout << "PASS 30 queued draws, per-eye inputs/constants, resize/shutdown lifetime, typeless/sRGB views, CAS Sharpening 0/0.25/0.5/0.75/1, max byte error " << worstError
               << (validated ? ", debug layer clean" : ", no debug layer installed (not validated)") << '\n';
     return 0;
 } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

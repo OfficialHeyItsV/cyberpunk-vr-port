@@ -23,7 +23,7 @@ inline constexpr float MaxBend=1.22173048f; // 70 degrees
 // Double the activation distances, retaining each previous transition width.
 inline constexpr float BendSpanStart=.24f,BendSpanFull=.33f;
 inline constexpr float BendDropStart=.020f,BendDropFull=.048f;
-inline constexpr float FloorReachDropStart=.16f,FloorReachDropFull=.29f;
+inline constexpr float FloorReachDropStart=.13f,FloorReachDropFull=.26f;
 // A walking head's bob: while the body walks after the head, a drop within this is a step, not a hinge.
 inline constexpr float BendWalkBobDrop=.03f;
 // The height's tracking noise: a drop this close to the accepted one is no descent yet (BendTracker::Update).
@@ -218,7 +218,7 @@ public:
         // is gone there. It used to stand at 55-70 degrees until the physical crouch came on and was then dropped in a
         // frame -- the torso stood up and the hips jumped from half a metre behind the head to under it. A function of
         // the drop alone, it is the same going down and coming up (the crouch's own hysteresis does not shape it).
-        const float handover=std::clamp(m_squatDepth-.16f,FloorReachDropStart,m_squatDepth-.05f);
+        const float handover=std::min(std::max(m_squatDepth-.16f,FloorReachDropStart),m_squatDepth-.05f);
         const float reach=SmoothRange(down,.25f,.75f)*SmoothRange(drop,FloorReachDropStart,FloorReachDropFull)*
             (1-SmoothRange(drop,handover,m_squatDepth));
         const float inferred=std::acos(std::clamp(1-std::min(drop,HingeDrop(MaxBend))/BendReach,0.0f,1.0f));

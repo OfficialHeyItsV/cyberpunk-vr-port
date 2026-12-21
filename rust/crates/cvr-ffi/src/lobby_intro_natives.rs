@@ -57,7 +57,8 @@ pub unsafe extern "C" fn VRLobbyIntro(_context: *mut c_void, frame: *mut StackFr
     } else {
         core::ptr::null_mut()
     };
-    let shown = cvr_render::lobby_intro::cvr_intro_set(widget, distance, height, opacity, black_point);
+    // SAFETY: The script argument retains the widget for the duration of the native call.
+    let shown = unsafe { cvr_render::lobby_intro::cvr_intro_set(widget, distance, height, opacity, black_point) };
     if !out.is_null() {
         // SAFETY: the VM's Bool return slot.
         unsafe { *(out as *mut bool) = shown };

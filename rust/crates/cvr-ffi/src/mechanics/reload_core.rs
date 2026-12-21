@@ -456,7 +456,7 @@ pub(super) fn pull_in(s: &mut State, key: &str, dt: f64) -> f64 {
         s.pull = Pull { key: Some(key.to_string()), x: 0.0, v: 0.0 };
     }
     let ms = if key == "slide" { SLIDE_PULL_MS } else { PULL_MS };
-    let wn = 6.283185307 / (ms / 1000.0);
+    let wn = core::f64::consts::TAU / (ms / 1000.0);
     let d = dt.clamp(0.0, 0.1);
     let steps = ((d / 0.002).floor() as usize + 1).min(64);
     let sdt = d / steps as f64;

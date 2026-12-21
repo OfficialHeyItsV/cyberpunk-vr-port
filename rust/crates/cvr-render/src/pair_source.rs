@@ -44,7 +44,11 @@ impl Drop for Checkpoint {
 }
 impl Checkpoint {
     /// Create (the shape's private copies) then Capture (the native targets copied on `list`).
-    pub fn capture(device: *mut c_void, list: *mut c_void, targets: &GeometryTargetsRaw) -> Result<Arc<Checkpoint>, u32> {
+    ///
+    /// # Safety
+    /// The device, recording list and captured resources must be live, mutually compatible
+    /// and in the expected states.
+    pub unsafe fn capture(device: *mut c_void, list: *mut c_void, targets: &GeometryTargetsRaw) -> Result<Arc<Checkpoint>, u32> {
         let mut rust = core::ptr::null_mut();
         // SAFETY: a live device and the shape.
         if unsafe { cvr_gpu::geometry_checkpoint::cvr_geometry_checkpoint_create(device, targets, &mut rust) }.is_err() || rust.is_null() {
@@ -95,7 +99,11 @@ impl Drop for Vrs {
 }
 impl Vrs {
     /// Initialize + Capture of the rate image (eye 0); None when either failed.
-    pub fn capture(device: *mut c_void, list: *mut c_void, image: *mut c_void) -> Option<Arc<Vrs>> {
+    ///
+    /// # Safety
+    /// The device, recording list and captured resources must be live, mutually compatible
+    /// and in the expected states.
+    pub unsafe fn capture(device: *mut c_void, list: *mut c_void, image: *mut c_void) -> Option<Arc<Vrs>> {
         let value = Vrs(cvr_gpu::vrs_snapshot::cvr_vrs_snapshot_new());
         let _internal = cvr_host::probe::Internal::new();
         // SAFETY: the new snapshot, a live device, list and image.

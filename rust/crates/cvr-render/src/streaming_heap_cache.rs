@@ -1203,7 +1203,11 @@ impl StreamingHeapCache {
     }
 
     /// Fast eligibility check before querying `GetResourceAllocationInfo`.
-    pub fn is_desc_eligible(
+    ///
+    /// # Safety
+    /// Non-null heap properties, resource descriptor and interface ID must be aligned and
+    /// readable for the call.
+    pub unsafe fn is_desc_eligible(
         hp: *const D3D12_HEAP_PROPERTIES,
         heap_flags: i32,
         desc: *const D3D12_RESOURCE_DESC,
@@ -1349,7 +1353,8 @@ impl StreamingHeapCache {
         create_placed_raw: CreatePlacedRawFn,
         out_alloc_bytes: Option<&mut u64>,
     ) -> Option<RecycledResource> {
-        if !Self::is_desc_eligible(
+        // SAFETY: The creation hook borrows the same descriptors the device receives.
+        if !unsafe { Self::is_desc_eligible(
             hp,
             heap_flags,
             desc,
@@ -1357,7 +1362,7 @@ impl StreamingHeapCache {
             clear_value,
             protected_session,
             riid,
-        ) {
+        ) } {
             return None;
         }
         // Under active VRAM pressure or disabled mode, do not accumulate additional cached heaps.

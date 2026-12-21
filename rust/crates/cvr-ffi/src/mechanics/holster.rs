@@ -1308,11 +1308,9 @@ pub(super) fn root_of(e: &Handle) -> Handle {
     if e.is_null() {
         return Handle::null();
     }
-    let rc = cvr_rig::vrik::entity_attach::root_component(e.instance);
-    if rc != 0 {
-        if let Some(c) = components(e).into_iter().find(|c| c.instance as usize == rc) {
-            return c;
-        }
+    let root = crate::engine_objects::transform_root(e);
+    if !root.is_null() {
+        return root;
     }
     let r = h(e, "FindComponentByName", &[cn("entPlaceholderComponent")]);
     if !r.is_null() {

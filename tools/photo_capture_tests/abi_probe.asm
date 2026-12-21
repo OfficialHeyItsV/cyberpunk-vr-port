@@ -40,6 +40,23 @@ NativeReturn PROC
     ret
 NativeReturn ENDP
 
+; The caller observes AL and the flags from the original size query. Pass a
+; requested byte through RCX, and the address of the output through RDX.
+NativeSize PROC
+    mov al, BYTE PTR [rcx]
+    mov DWORD PTR [rdx], 720
+    cmp al, 1
+    ret
+NativeSize ENDP
+
+CvrPhotoSizePolicy PROC
+    test r8b, r8b
+    jz Clobber
+    mov DWORD PTR [rdx], 1440
+Clobber:
+    jmp CvrPhotoClampSkip
+CvrPhotoSizePolicy ENDP
+
 ; A legal Win64 callback may clobber all these registers. Force that case.
 CvrPhotoClampSkip PROC
     mov rcx, 11111111h

@@ -50,7 +50,8 @@ pub(crate) unsafe fn cvr_lh_handoff(op: u32, list: List, value: u64, kind: u32) 
     match op {
         0 => crate::target_handoff_observer::draw(list),
         1 => crate::target_handoff_observer::unknown(list, kind),
-        2 => crate::target_handoff_observer::written(list, value as *mut c_void, kind),
+        // SAFETY: The hook forwards the native event's arguments synchronously while its resources are live.
+        2 => unsafe { crate::target_handoff_observer::written(list, value as *mut c_void, kind) },
         3 => crate::target_handoff_observer::clear_view(list, value as usize, kind != 0),
         _ => crate::target_handoff_observer::close(list, kind as i32),
     }

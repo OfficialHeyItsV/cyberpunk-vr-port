@@ -30,7 +30,7 @@ public:
     bool EnsureInitialized(ID3D12Device* device, DXGI_FORMAT outputFormat, uint32_t width, uint32_t height) {
         return cvr_gpu_srgb_pass_ensure(m_rust, device, static_cast<int>(outputFormat), width, height);
     }
-    // source in PIXEL_SHADER_RESOURCE, destination in RENDER_TARGET. descriptorIndex < 6: one per submit
+    // source in PIXEL_SHADER_RESOURCE, destination in RENDER_TARGET. descriptorIndex < 12: one per submit
     // command list (three) and eye, so a list still in flight never has its descriptors rewritten.
     bool Record(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source, ID3D12Resource* destination, uint32_t descriptorIndex) {
         return cvr_gpu_srgb_pass_record(m_rust, cmdList, source, destination, descriptorIndex);
@@ -49,7 +49,7 @@ public:
 
     // outputFormat: the swapchain's typed format (the render target view). Multi-call safe.
     bool EnsureInitialized(ID3D12Device* device, DXGI_FORMAT outputFormat, uint32_t width, uint32_t height);
-    // source in PIXEL_SHADER_RESOURCE, destination in RENDER_TARGET. descriptorIndex < 6: one per submit
+    // source in PIXEL_SHADER_RESOURCE, destination in RENDER_TARGET. descriptorIndex < 12: one per submit
     // command list (three) and eye, so a list still in flight never has its descriptors rewritten.
     bool Record(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source,
                 ID3D12Resource* destination, uint32_t descriptorIndex);

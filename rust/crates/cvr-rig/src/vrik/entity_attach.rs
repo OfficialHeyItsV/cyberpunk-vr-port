@@ -195,7 +195,10 @@ pub unsafe extern "C" fn VRDetachFromSlot(_this: *mut c_void, frame: *mut StackF
 }
 
 /// The component an entity is moved by (the engine's own root), 0 when it is not known.
-pub fn root_component(entity: *mut c_void) -> usize {
+///
+/// # Safety
+/// A non-null entity must be live and attached for the engine lookup on this thread.
+pub unsafe fn root_component(entity: *mut c_void) -> usize {
     if entity.is_null() {
         return 0;
     }

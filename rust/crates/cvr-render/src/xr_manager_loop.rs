@@ -95,7 +95,11 @@ unsafe extern "system" fn submit_thread(_: *mut c_void) -> u32 {
     unsafe { cvr_xr::submit_thread::cvr_xr_submit_thread_main(&SUBMIT_HOST.0) }
 }
 /// OpenXRManager::InitGraphics: the session's D3D12 binding, the submit thread started with this module's entry.
-pub fn init_graphics(device: *mut c_void, queue: *mut c_void) -> bool {
+///
+/// # Safety
+/// The live device and compatible command queue must remain valid during XR graphics
+/// initialization.
+pub unsafe fn init_graphics(device: *mut c_void, queue: *mut c_void) -> bool {
     // SAFETY: the game's live device and queue; the entry runs with no context.
     unsafe { cvr_xr::manager_init::cvr_xr_manager_init_graphics(device, queue, Some(submit_thread), core::ptr::null_mut()) }
 }

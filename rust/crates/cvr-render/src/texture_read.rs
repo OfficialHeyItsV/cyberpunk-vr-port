@@ -365,7 +365,11 @@ pub type ReadMemory = unsafe extern "C" fn(*mut c_void, u64, *mut c_void, usize)
 /// ReadState: the native texture's state on this list's context, from the context's state map (or its per-subresource
 /// table). Only a terminated bucket chain proves absence; a bounded walk can also end because the table is cyclic,
 /// corrupt or too long to verify.
-pub fn read_state(
+///
+/// # Safety
+/// The read callback must accept user for this call and check the requested address before
+/// copying.
+pub unsafe fn read_state(
     source: &NativeTexture,
     context: u64,
     list: u64,
@@ -730,5 +734,5 @@ pub unsafe extern "C" fn cvr_tr_read_state(
     user: *mut c_void,
 ) -> State {
     // SAFETY: as the caller promises.
-    read_state(unsafe { &*source }, context, list, read, user)
+    unsafe { read_state(&*source, context, list, read, user) }
 }

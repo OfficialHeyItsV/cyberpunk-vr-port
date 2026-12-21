@@ -7,6 +7,7 @@ LONG TestGateExchange(volatile LONG*,LONG);
 #undef InterlockedExchange
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,13 @@ LONG TestGateExchange(volatile LONG*,LONG);
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// The linked port SDK delegates address lookups to the host. This offline
+// solver must never touch the game. Fail the test if it attempts a lookup.
+extern "C" uintptr_t cvr_resolve_address_or_exit(uint32_t hash) {
+    std::cerr << "Unexpected engine address request in joint limit test: " << hash << '\n';
+    std::_Exit(EXIT_FAILURE);
+}
 
 namespace jl=cvr::anim::jointlimits;
 void VRIK_QuatConj(const float* q,float* o){jl::Conjugate(q,o);}

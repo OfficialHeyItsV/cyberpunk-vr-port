@@ -949,7 +949,10 @@ pub fn boundary(list: *mut c_void, draw: &DrawRecord, require_pipeline_change: b
     }
     finish_scene(list, w, draw, eye);
 }
-pub fn route_native(list: *mut c_void, draw: &DrawRecord) -> bool {
+/// # Safety
+/// The live recording list and the draw bindings must belong to the same device and recording
+/// epoch.
+pub unsafe fn route_native(list: *mut c_void, draw: &DrawRecord) -> bool {
     if state().load(Acquire) != 1 || a!(scene_route).load(Relaxed) == 0 {
         return false;
     }
@@ -1032,7 +1035,11 @@ pub fn end_group(previous: GroupContext) {
     finish_group_if_submitted(w);
 }
 /// Draw: a source draw of the group (the shared draw), a MAIN draw of the native reference, or the probe's start.
-pub fn draw(list: *mut c_void, variant: *mut c_void, draw: &DrawRecord, instances: &[u8]) {
+///
+/// # Safety
+/// The recording list and variant pipeline must be live, compatible and owned by this
+/// recording thread.
+pub unsafe fn draw(list: *mut c_void, variant: *mut c_void, draw: &DrawRecord, instances: &[u8]) {
     let group = current_group();
     let raw_list = list;
     // SAFETY: the engine's live list.
@@ -1338,7 +1345,10 @@ pub fn draw(list: *mut c_void, variant: *mut c_void, draw: &DrawRecord, instance
 }
 /// BeforeSubmit: the bounded preparation gate on the producer's submission; MAIN's list waits on the producer's fence
 /// when it goes to another queue.
-pub fn before_submit(queue: *mut c_void, lists: &[*mut c_void]) {
+///
+/// # Safety
+/// The queue and each submitted command list must remain live for the entire submission hook.
+pub unsafe fn before_submit(queue: *mut c_void, lists: &[*mut c_void]) {
     if state().load(Acquire) != 1 {
         return;
     }
@@ -1569,7 +1579,8 @@ pub unsafe extern "C-unwind" fn cvr_sgpw_end_group(previous: *const GroupContext
 #[no_mangle]
 pub unsafe extern "C-unwind" fn cvr_sgpw_draw(list: *mut c_void, variant: *mut c_void, record: *const DrawRecord, instances: *const u8, count: usize) {
     let bytes = if instances.is_null() || count == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(instances, count) } };
-    draw(list, variant, unsafe { &*record }, bytes);
+    // SAFETY: The native draw borrows the active list, pipeline, draw record and instance bytes.
+    unsafe { draw(list, variant, &*record, bytes) };
 }
 /// # Safety
 /// As draw.
@@ -1581,7 +1592,8 @@ pub unsafe extern "C-unwind" fn cvr_sgpw_boundary(list: *mut c_void, record: *co
 /// As draw.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn cvr_sgpw_route(list: *mut c_void, record: *const DrawRecord) -> bool {
-    route_native(list, unsafe { &*record })
+    // SAFETY: The draw callback retains the record and recording list.
+    unsafe { route_native(list, &*record) }
 }
 /// # Safety
 /// `lists` holds `count` command lists.
@@ -1594,7 +1606,8 @@ pub unsafe extern "C-unwind" fn cvr_sgpw_submit(after: bool, queue: *mut c_void,
     if after {
         submitted(queue, lists);
     } else {
-        before_submit(queue, lists);
+        // SAFETY: The submission hook retains the queue and command list array.
+        unsafe { before_submit(queue, lists) };
     }
 }
 #[no_mangle]
@@ -1636,6 +1649,7 @@ mod tests {
         // Idle: no request, nothing in flight.
         poll();
         assert!(lock().is_none());
-        assert!(!route_native(core::ptr::null_mut(), &draw));
+        // SAFETY: An idle probe rejects the null list before any native dispatch.
+        assert!(!unsafe { route_native(core::ptr::null_mut(), &draw) });
     }
 }

@@ -282,7 +282,11 @@ mod halves {
 }
 
 /// Hook_ExecuteCommandLists' body (`caller` the hook's return address).
-pub fn execute(queue: Queue, n: u32, lists: Lists, caller: *mut c_void) {
+///
+/// # Safety
+/// The live queue must accept the n command lists in the readable lists array for this
+/// submission.
+pub unsafe fn execute(queue: Queue, n: u32, lists: Lists, caller: *mut c_void) {
     if capture_tool_caller(caller) {
         if let Some(original) = original_execute(queue) {
             // SAFETY: the queue's original ExecuteCommandLists with the caller's own arguments.
@@ -383,7 +387,8 @@ pub unsafe extern "C-unwind" fn cvr_ecl_attach(runtime: *const Runtime) {
 /// The hooked call's arguments.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn cvr_ecl_execute(queue: Queue, n: u32, lists: Lists, caller: *mut c_void) {
-    execute(queue, n, lists, caller);
+    // SAFETY: The submit hook borrows exactly n lists and the receiving queue.
+    unsafe { execute(queue, n, lists, caller) };
 }
 /// # Safety
 /// A live queue.
@@ -419,7 +424,8 @@ mod tests {
         assert_eq!(original_execute(q).map(|f| f as *const () as usize), Some(native as *const () as usize));
         assert_eq!(unsafe { cvr_ecl_original(q) }, native as *const () as usize);
         // Unattached: the dispatch and the patch do nothing.
-        execute(q, 0, core::ptr::null(), core::ptr::null_mut());
+        // SAFETY: The fixture owns the fake queue table and submits zero lists.
+        unsafe { execute(q, 0, core::ptr::null(), core::ptr::null_mut()) };
         patch(q);
     }
 }

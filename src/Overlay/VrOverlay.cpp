@@ -69,14 +69,17 @@ void WriteSettings(void* file, const Settings& s) { cvr_vrui_write_settings(file
 }  // namespace cvr::vrui
 #endif
 #else
+#include "Core/LiveControls.hpp"
 namespace cvr::vrui {
 namespace {std::mutex mutex;
+enum class Release { None, Menu, Settings };
+Release pending=Release::None;
 Settings settings;
 Placement placement;
 HoldChord chord;
 cvr::hud::DisplayClock clock;
 std::atomic<bool> visible{false},capture{false};
-int command=0;bool wanted=false,buttonDown=false,triggerArmed=false,releasePending=false,gripHeld[2]{},menuSummon=false;
+int command=0;bool wanted=false,buttonDown=false,triggerArmed=false,gripHeld[2]{},menuSummon=false;
 uint64_t bridgeStamp=0,requestStamp=0;
 std::vector<std::string> items;
 std::vector<PointerEvent> events;
@@ -85,7 +88,7 @@ bool placementSave=false;
 int pointerHand=1;
 bool previousTrigger=false;
 void ReleasePointer(){events.clear();events.push_back({-1,-1,0,false});buttonDown=false;triggerArmed=false;}
-void ToggleLocked(){wanted=!wanted;command=wanted?1:2;requestStamp=GetTickCount64();visible=false;capture=true;releasePending=true;placement.Reset();ReleasePointer();}
+void ToggleLocked(){wanted=!wanted;command=wanted?1:2;requestStamp=GetTickCount64();visible=false;capture=true;pending=Release::Settings;placement.Reset();ReleasePointer();}
 }
 Settings GetSettings(){std::lock_guard lock(mutex);return settings;}
 void SetSettings(Settings s){std::lock_guard lock(mutex);settings=Sanitize(s);}
@@ -93,10 +96,10 @@ bool Visible(){return visible.load(std::memory_order_relaxed);}
 bool CapturesInput(){return capture.load(std::memory_order_relaxed);}
 void Toggle(){std::lock_guard lock(mutex);ToggleLocked();}
 bool ConsumeMenuSummon(){std::lock_guard lock(mutex);const bool s=menuSummon;menuSummon=false;return s;}
-void Close(bool resume){std::lock_guard lock(mutex);wanted=false;visible=false;capture=true;releasePending=true;if(resume)command=2;ReleasePointer();}
+void Close(bool resume){std::lock_guard lock(mutex);wanted=false;visible=false;capture=true;pending=Release::Settings;if(resume)command=2;ReleasePointer();}
 void Recenter(){std::lock_guard lock(mutex);settings.offsetX=settings.offsetY=0;placement.Reset();}
 bool ConsumePlacementSave(){std::lock_guard lock(mutex);const bool save=placementSave;placementSave=false;return save;}
-void SelectMenuItem(unsigned i){std::lock_guard lock(mutex);if(i>=items.size() || !visible)return;command=100+int(i);wanted=false;visible=false;capture=true;releasePending=true;ReleasePointer();}
+void SelectMenuItem(unsigned i){std::lock_guard lock(mutex);if(i>=items.size() || !visible)return;command=100+int(i);wanted=false;visible=false;capture=true;pending=Release::Settings;ReleasePointer();}
 int PollCommand(){std::lock_guard lock(mutex);const int c=command;command=0;return c;}
 void BridgeUpdate(bool ready,bool inGame,const char* labels){
     std::lock_guard lock(mutex);bridgeStamp=GetTickCount64();
@@ -111,8 +114,15 @@ View GetView(){std::lock_guard lock(mutex);return view;}
 void UpdateTracking(const Tracking& t){
     std::lock_guard lock(mutex);clock.Step(t.time);
     const bool both=t.valid && t.hands[0].valid && t.hands[1].valid && t.hands[0].stickClick && t.hands[1].stickClick;
-    // the sticks are held back from the game until they are let go, as after a panel toggle
-    if(chord.Update(both,clock.elapsed)){menuSummon=true;releasePending=true;}
+    const bool enabled=g_liveControls.xrVrInterface!=0;
+    if(!enabled) {
+        menuSummon=false;
+        if(pending==Release::Menu)pending=Release::None;
+    }
+    if(chord.Update(enabled && both,clock.elapsed)) {
+        menuSummon=true;
+        if(pending==Release::None)pending=Release::Menu;
+    }
     const auto now=GetTickCount64();
     // The idle Lua bridge only polls commands, so its last acknowledgement may
     // be arbitrarily old while closed. Give each new request its opening window;
@@ -123,11 +133,11 @@ void UpdateTracking(const Tracking& t){
     // first, but only for 1.5 s; sticks and triggers as before. With the grip read from the fingers a hand closed on the
     // controller reads as gripping for as long as it holds it: the grips are not waited for at all.
     static uint64_t pendingSince=0;
-    if(!releasePending)pendingSince=0;else if(!pendingSince)pendingSince=now;
+    if(pending==Release::None)pendingSince=0;else if(!pendingSince)pendingSince=now;
     const bool gripsFree=cvr::fingergrip::GripFromFingers() || (t.hands[0].grip<.5f && t.hands[1].grip<.5f) ||
                          (pendingSince && now-pendingSince>1500);
-    if(releasePending && !both && t.hands[0].trigger<.3f && t.hands[1].trigger<.3f && gripsFree)releasePending=false;
-    capture=visible || wanted || both || releasePending;
+    if(pending!=Release::None && !both && t.hands[0].trigger<.3f && t.hands[1].trigger<.3f && gripsFree)pending=Release::None;
+    capture=visible || wanted || (enabled && both) || pending!=Release::None;
     view.hold=float(chord.held);
     if(!visible){view.valid=false;return;}
     const bool wasDragging=placement.dragging>=0;

@@ -388,10 +388,7 @@ unsafe fn adjust_hold(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], mut 
     }
     let on = hp.on && tick_ms().wrapping_sub(hp.at) < 200 && (hp.p[0] + hp.p[1] + hp.p[2] + hp.q[0] + hp.q[1] + hp.q[2] + hp.q[3]).is_finite();
     let now = now_s();
-    let dt = (now - d.hold_at[side]).clamp(0.0, 0.1);
-    if now - d.hold_at[side] > 0.004 {
-        d.hold_at[side] = now;
-    }
+    let dt = crate::hand_motion::blend_delta(&mut d.hold_at[side], now);
     if on {
         // taken now: at once at the hold's weight so far (none), eased in from where the body had it
         d.hold_p[side] = hp.p;
@@ -459,10 +456,7 @@ unsafe fn bear_load(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], model_
     let Some(model_rot) = model_rot else { return };
     let fresh = lc!(xrHandPhysics) != 0 && HOLD_LOADS[side].read().filter(|l| l.on && tick_ms().wrapping_sub(l.at) < 200).inspect(|l| d.load_last[side] = *l).is_some();
     let now = now_s();
-    let dt = (now - d.load_at[side]).clamp(0.0, 0.1);
-    if now - d.load_at[side] > 0.004 {
-        d.load_at[side] = now;
-    }
+    let dt = crate::hand_motion::blend_delta(&mut d.load_at[side], now);
     d.load_w[side] += ((if fresh { 1.0 } else { 0.0 }) - d.load_w[side]) * (1.0 - (-dt / f64::from(LOAD_TAU)).exp()) as f32;
     if d.load_w[side] < 0.001 {
         return;
@@ -605,7 +599,6 @@ unsafe fn adjust_body(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], mode
         // is held where it is (the latch) and none of it is added.
         let tr = qrot(&entity_rotation, model_pos);
         let track = [tr[0] + entity_position[0], tr[1] + entity_position[1], tr[2] + entity_position[2]];
-        let mut mv = [0.0f32; 3];
         // THE PLAYER'S OWN MOVE SINCE THE STEP rides along whole (a jump past a metre is a teleport)
         let mut pm = [0.0f32; 3];
         for k in 0..3 {
@@ -617,44 +610,14 @@ unsafe fn adjust_body(d: &mut Drawn, side: usize, model_pos: &mut [f32; 3], mode
         // eased out as the body is pressed on the world and in as it leaves, so the hand neither stops dead nor jumps by
         // a frame's move
         let now = now_s();
-        let frame_dt = (now - d.move_at[side]).clamp(0.0, 0.1);
-        if now - d.move_at[side] > 0.004 {
-            d.move_at[side] = now;
-        }
+        let frame_dt = crate::hand_motion::blend_delta(&mut d.move_at[side], now);
         let move_goal = if o.pressed { 0.0 } else { 1.0 };
         d.move_w[side] += (move_goal - d.move_w[side]) * (1.0 - (-frame_dt / 0.04).exp()) as f32;
         let move_w = d.move_w[side];
-        if move_w > 0.001 {
-            // tracking's move since the step, from where tracking was then
-            for k in 0..3 {
-                mv[k] = (track[k] - o.sent_track[k] - pm[k]) * move_w;
-            }
-            if o.touching != 0 || o.on_world != 0 {
-                let b = [o.sent[0] - o.raw[0], o.sent[1] - o.raw[1], o.sent[2] - o.raw[2]];
-                let bn = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
-                if bn > 0.001 {
-                    let into = (mv[0] * b[0] + mv[1] * b[1] + mv[2] * b[2]) / bn;
-                    if into > 0.0 {
-                        for k in 0..3 {
-                            mv[k] -= b[k] / bn * into;
-                        }
-                    }
-                }
-            }
-        }
-        // PRESSED, TRACKING'S MOVE ALONG THE SURFACE STILL PASSES; only the part into it and out of it is held
-        if o.pressed || move_w < 0.999 {
-            let r = [o.raw[0] - o.sent[0], o.raw[1] - o.sent[1], o.raw[2] - o.sent[2]];
-            let rn = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
-            if rn > 0.003 {
-                let full = [track[0] - o.sent_track[0] - pm[0], track[1] - o.sent_track[1] - pm[1], track[2] - o.sent_track[2] - pm[2]];
-                let fn_: f32 = (0..3).map(|k| full[k] * r[k] / rn).sum();
-                let w = 1.0 - move_w;
-                for k in 0..3 {
-                    mv[k] += (full[k] - r[k] / rn * fn_) * w;
-                }
-            }
-        }
+        let mv = crate::hand_motion::after_step(
+            track, o.sent_track, pm, core::array::from_fn(|k| o.sent[k] - o.raw[k]),
+            o.touching != 0 || o.on_world != 0, o.pressed, move_w,
+        );
         let mut at = [o.body[0] + mv[0] + pm[0], o.body[1] + mv[1] + pm[1], o.body[2] + mv[2] + pm[2]];
         self::soften(d, side, &o, &pending, &mut at, &track, now);
         let dd = [at[0] - entity_position[0], at[1] - entity_position[1], at[2] - entity_position[2]];

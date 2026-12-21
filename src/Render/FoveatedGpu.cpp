@@ -57,7 +57,12 @@ RWTexture2D<float4> Output : register(u3);
     float4 peripheral = Peripheral.SampleLevel(LinearClamp,uv,0);
     float2 local = float2(id.xy)+0.5-region.xy;
     float2 edge = min(local,float2(region.zw)-local);
-    float blend = saturate(min(edge.x,edge.y)/max(1.0,0.04*min(region.z,region.w)));
+    // Like the runtime compositor, feather only where periphery exists beyond the crop.
+    float2 start = float2(region.x == 0 ? 1e9 : local.x, region.y == 0 ? 1e9 : local.y);
+    float2 end = float2(region.x + region.z >= dimensions.z ? 1e9 : region.z - local.x,
+                        region.y + region.w >= dimensions.w ? 1e9 : region.w - local.y);
+    float2 distanceToSeam = min(start, end);
+    float blend = saturate(min(distanceToSeam.x,distanceToSeam.y)/max(1.0,0.04*min(region.z,region.w)));
     float4 value = peripheral;
     if(blend>0) {
         float2 sourcePosition=(id.xy+0.5)*dimensions.xy/dimensions.zw;

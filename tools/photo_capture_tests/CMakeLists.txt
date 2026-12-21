@@ -8,3 +8,6 @@ add_test(NAME capture_request_scope COMMAND photo_capture_tests)
 add_executable(photo_capture_abi abi.cpp abi_probe.asm ../../src/Hooks/PhotoCaptureClampThunk.asm)
 target_compile_features(photo_capture_abi PRIVATE cxx_std_20)
 add_test(NAME capture_leaf_register_contract COMMAND photo_capture_abi)
+
+include(../rust_test_support/ThunkProbe.cmake)
+cvr_test_rust_thunk(capture_leaf_register_contract photo_capture_clamp_thunk)

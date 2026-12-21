@@ -242,7 +242,7 @@ impl Pass {
     }
 
     /// Record: `source` (in PIXEL_SHADER_RESOURCE) drawn into `destination` (in RENDER_TARGET) through descriptor slot
-    /// `index` (< 6: one per submit list and eye, so a list in flight never has its descriptors rewritten).
+    /// `index` (< DESCRIPTORS: one per submit list and eye, so a list in flight never has its descriptors rewritten).
     pub fn record(&self, list: &ID3D12GraphicsCommandList, source: &ID3D12Resource, destination: &ID3D12Resource, index: u32) -> bool {
         let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let Some(st) = s.as_ref() else { return false };

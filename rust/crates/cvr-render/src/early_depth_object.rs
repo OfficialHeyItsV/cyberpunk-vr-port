@@ -1345,8 +1345,11 @@ pub unsafe extern "C-unwind" fn cvr_edo_read(p: *mut c_void, result: *mut Compar
     unsafe { edp::read(&mut s.s, &objects, gate_read, user, &mut *result) }
 }
 /// Restart (mode 2): the pass's work read and done, the gate and arenas restarted, the recording's objects dropped.
+///
+/// # Safety
+/// The handle must designate a live early-depth pass exclusively accessible for restart.
 #[no_mangle]
-pub extern "C-unwind" fn cvr_edo_restart(p: *mut c_void) -> HRESULT {
+pub unsafe extern "C-unwind" fn cvr_edo_restart(p: *mut c_void) -> HRESULT {
     let s = pass(p);
     if !edp::restart_ready(&s.s) {
         return E_UNEXPECTED;

@@ -610,7 +610,7 @@ pub(super) fn install(ctx: &mut Ctx, weapon: &Id16, slot_id: u64, part: &Id16, c
     invalidate(ctx);
     let Some(it) = loadout_item(ctx, weapon).filter(|i| i.allowed && !i.blocked) else { return Install::Refused };
     for sl in slots(ctx, Some(&it)).iter().filter(|s| s.id == slot_id) {
-        for p in parts(ctx, Some(&it), Some(sl)).iter().filter(|p| p.id == *part && p.allowed) {
+        if let Some(p) = parts(ctx, Some(&it), Some(sl)).iter().find(|p| p.id == *part && p.allowed) {
             if p.is_mod && sl.item.is_some() && !confirmed {
                 return Install::Confirm;
             }

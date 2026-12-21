@@ -91,7 +91,10 @@ pub fn policy() -> i32 {
 }
 
 /// `xr_dlss_preset=<n>` from the ini's text (the poller calls this when the file changed); a missing key is auto.
-pub fn read_ini(path: *const c_char) {
+///
+/// # Safety
+/// A non-null path must point to a readable NUL-terminated settings path for this call.
+pub unsafe fn read_ini(path: *const c_char) {
     if path.is_null() {
         return;
     }

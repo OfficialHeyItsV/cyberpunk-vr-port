@@ -131,7 +131,10 @@ pub extern "C" fn one_picture() -> bool {
         && (!crate::engine_stereo::cvr_engine_stereo_rendering() || crate::engine_stereo::cvr_engine_stereo_loading_shown())
 }
 /// projection::Active() && GetAsymmetricEyeWindows (fitting the target).
-pub extern "C" fn asym_windows(out: *mut [EyeWindow; 2]) -> bool {
+///
+/// # Safety
+/// The output must be writable for a complete pair of eye windows.
+pub unsafe extern "C" fn asym_windows(out: *mut [EyeWindow; 2]) -> bool {
     if !projection_active() {
         return false;
     }
@@ -143,7 +146,10 @@ pub extern "C" fn asym_windows(out: *mut [EyeWindow; 2]) -> bool {
     true
 }
 /// ProjectHeadSpacePointToScreen into two floats, written only when it projects.
-pub extern "C" fn project(x: f32, y: f32, z: f32, width: f32, height: f32, out: *mut [f32; 2]) -> bool {
+///
+/// # Safety
+/// The output must be writable for two screen coordinates.
+pub unsafe extern "C" fn project(x: f32, y: f32, z: f32, width: f32, height: f32, out: *mut [f32; 2]) -> bool {
     let Some(w) = overlay_window(width, height) else {
         return false;
     };
@@ -157,7 +163,10 @@ pub extern "C" fn project(x: f32, y: f32, z: f32, width: f32, height: f32, out: 
     true
 }
 /// GetOverlayProjTans.
-pub extern "C" fn proj_tans(width: f32, height: f32, tan_x: *mut f32, tan_y: *mut f32) -> bool {
+///
+/// # Safety
+/// Both output pointers must be writable and distinct.
+pub unsafe extern "C" fn proj_tans(width: f32, height: f32, tan_x: *mut f32, tan_y: *mut f32) -> bool {
     let Some(w) = overlay_window(width, height) else {
         return false;
     };

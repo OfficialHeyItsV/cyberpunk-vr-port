@@ -54,7 +54,6 @@ pub struct Gate {
     armed: Mutex<bool>,
     wake: Condvar,
     reason: AtomicU32,
-    publication: Mutex<()>,
     exports: GateExports,
 }
 // SAFETY: the fence is free-threaded; the exports are process-lifetime atomics.
@@ -65,9 +64,13 @@ impl Gate {
         self.reason.load(Ordering::SeqCst)
     }
     /// Publish: a matched draw's predicate word, only while the gate is closed.
-    pub fn publish(&self, address: *mut u64) -> bool {
-        let _held = self.publication.lock().unwrap_or_else(|e| e.into_inner());
-        if self.reason.load(Ordering::SeqCst) != 0 {
+    ///
+    /// # Safety
+    /// A non-null flag must be aligned and writable until publication completes, with no
+    /// competing CPU writer.
+    pub unsafe fn publish(&self, address: *mut u64) -> bool {
+        let _held = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        if address.is_null() || self.reason() != 0 {
             return false;
         }
         // SAFETY: the predicate word, mapped for the probe's lifetime.
@@ -75,9 +78,14 @@ impl Gate {
         true
     }
     /// Release: once, by its first reason.
-    pub fn release(&self, why: u32, commit: *mut u64) -> bool {
-        let _held = self.publication.lock().unwrap_or_else(|e| e.into_inner());
-        if self.reason.compare_exchange(0, why, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    ///
+    /// # Safety
+    /// The optional mapped commit flag must be aligned and writable through release with no
+    /// competing CPU writer.
+    pub unsafe fn release(&self, why: u32, commit: *mut u64) -> bool {
+        let _held = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        // This mutex also serializes publish and the timeout predicate.
+        if why == 0 || self.reason() != 0 {
             return false;
         }
         // SAFETY: the commit word mapped for the probe's lifetime (or null); the exports live atomics.
@@ -90,7 +98,14 @@ impl Gate {
             core::arch::x86_64::_mm_sfence();
             (*self.exports.release).store(now(), Ordering::SeqCst);
             (*self.exports.reason).store(why, Ordering::SeqCst);
-            let _ = self.fence.Signal(1);
+        }
+        // Export writes must finish before observers see a non-zero reason.
+        self.reason.store(why, Ordering::SeqCst);
+        self.wake.notify_one();
+        // SAFETY: this gate owns the fence for the entire release.
+        if let Err(err) = unsafe { self.fence.Signal(1) } {
+            cvr_host::log!("[gpu probe] gate signal failed: {err:?}\n");
+            return false;
         }
         true
     }
@@ -98,17 +113,27 @@ impl Gate {
         *self.armed.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.wake.notify_one();
     }
-    fn wait_armed(&self) {
-        let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        while !*armed {
-            armed = self.wake.wait(armed).unwrap_or_else(|e| e.into_inner());
-        }
+    fn wait_for_timeout(&self, ms: u32) -> bool {
+        let lock = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        let armed = self.wake.wait_while(lock, |armed| !*armed).unwrap_or_else(|e| e.into_inner());
+        // An early release must also retire the timer's reference to the
+        // fence. The same lock protects both predicates against lost wakes.
+        let delay = std::time::Duration::from_millis(u64::from(ms));
+        let (_held, wait) = self.wake.wait_timeout_while(armed, delay, |_| self.reason() == 0)
+            .unwrap_or_else(|e| e.into_inner());
+        wait.timed_out() && self.reason() == 0
     }
 }
 /// The gate at the producer's submission: its fence on the queue's device, the timer thread (released with reason 2
 /// `ms` after arming), the queue's wait (a failure releases it with reason 3). The gate comes back whenever the timer
 /// thread started, with the wait's result.
-pub fn begin(queue: &ID3D12CommandQueue, ms: u32, exports: GateExports) -> (Option<Arc<Gate>>, i32) {
+///
+/// # Safety
+/// Export pointers must refer to live atomics until release, including on timeout.
+pub unsafe fn begin(queue: &ID3D12CommandQueue, ms: u32, exports: GateExports) -> (Option<Arc<Gate>>, i32) {
+    if exports.start.is_null() || exports.committed.is_null() || exports.release.is_null() || exports.reason.is_null() {
+        return (None, E_INVALIDARG);
+    }
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a live queue; the output a local.
     if let Err(e) = unsafe { queue.GetDevice(&mut device) } {
@@ -120,12 +145,13 @@ pub fn begin(queue: &ID3D12CommandQueue, ms: u32, exports: GateExports) -> (Opti
         Ok(fence) => fence,
         Err(e) => return (None, e.code().0),
     };
-    let gate = Arc::new(Gate { fence, armed: Mutex::new(false), wake: Condvar::new(), reason: AtomicU32::new(0), publication: Mutex::new(()), exports });
+    let gate = Arc::new(Gate { fence, armed: Mutex::new(false), wake: Condvar::new(), reason: AtomicU32::new(0), exports });
     let timer = gate.clone();
     let spawned = std::thread::Builder::new().spawn(move || {
-        timer.wait_armed();
-        std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
-        timer.release(2, core::ptr::null_mut());
+        if timer.wait_for_timeout(ms) {
+            // SAFETY: a timeout has no commit word. A racing producer may win.
+            unsafe { timer.release(2, core::ptr::null_mut()) };
+        }
     });
     if spawned.is_err() {
         return (None, E_OUTOFMEMORY);
@@ -136,7 +162,8 @@ pub fn begin(queue: &ID3D12CommandQueue, ms: u32, exports: GateExports) -> (Opti
     let waited = unsafe { queue.Wait(&gate.fence, 1) }.map_or_else(|e| e.code().0, |_| S_OK);
     gate.arm();
     if waited < 0 {
-        gate.release(3, core::ptr::null_mut());
+        // SAFETY: Cancellation supplies no commit address, so no mapped write is possible.
+        unsafe { gate.release(3, core::ptr::null_mut()) };
     }
     (Some(gate), waited)
 }
@@ -215,10 +242,14 @@ pub unsafe fn read(fence: &ID3D12Fence, readback: &ID3D12Resource, r: &Readback<
 /// A live queue; the exports live atomics; `out` a pointer.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn cvr_sgpg_begin(queue: *mut c_void, ms: u32, exports: *const GateExports, out: *mut *const Gate) -> i32 {
+    // SAFETY: the caller owns the output and export slots for this call.
+    let Some(out) = (unsafe { out.as_mut() }) else { return E_INVALIDARG };
+    *out = core::ptr::null();
     let Some(queue) = borrowed::<ID3D12CommandQueue>(&queue) else { return E_INVALIDARG };
-    // SAFETY: as documented.
-    let (gate, hr) = begin(queue, ms, unsafe { *exports });
-    unsafe { *out = gate.map_or(core::ptr::null(), Arc::into_raw) };
+    // SAFETY: the producer's exports remain live through cancellation.
+    let Some(exports) = (unsafe { exports.as_ref() }) else { return E_INVALIDARG };
+    let (gate, hr) = unsafe { begin(queue, ms, *exports) };
+    *out = gate.map_or(core::ptr::null(), Arc::into_raw);
     hr
 }
 /// Releases the owner's reference (null: nothing).
@@ -323,18 +354,40 @@ mod tests {
         let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }) }.unwrap();
         let (committed, release, reason, start) = (AtomicU32::new(0), AtomicU64::new(0), AtomicU32::new(0), AtomicU64::new(0));
         let exports = GateExports { committed: &committed, release: &release, reason: &reason, start: &start };
-        let (gate, hr) = begin(&queue, 5000, exports);
+        // SAFETY: missing exports return before scheduling a wait. The
+        // complete set remains live until the release assertions below.
+        let missing = GateExports { start: core::ptr::null(), ..exports };
+        assert_eq!(unsafe { begin(&queue, 1, missing) }.1, E_INVALIDARG);
+        let (gate, hr) = unsafe { begin(&queue, 5000, exports) };
         let gate = gate.unwrap();
         assert_eq!((hr, gate.reason(), start.load(Ordering::SeqCst) != 0), (S_OK, 0, true));
+        // SAFETY: null output requests no mapped writes.
+        assert!(!unsafe { gate.release(0, core::ptr::null_mut()) });
+        assert!(!unsafe { gate.publish(core::ptr::null_mut()) });
         let mut predicate = 0u64;
-        assert!(gate.publish(&mut predicate) && predicate == 1, "published while closed");
+        // SAFETY: The local predicate is writable until publish returns.
+        assert!(unsafe { gate.publish(&mut predicate) } && predicate == 1, "published while closed");
         let mut commit = 0u64;
-        assert!(gate.release(1, &mut commit));
+        // SAFETY: The local commit word is writable for the release.
+        assert!(unsafe { gate.release(1, &mut commit) });
         assert_eq!((commit, committed.load(Ordering::SeqCst), reason.load(Ordering::SeqCst)), (1, 1, 1));
-        assert!(!gate.release(4, core::ptr::null_mut()) && gate.reason() == 1, "released once, by its first reason");
+        // SAFETY: Cancellation does not require a commit word.
+        assert!(!unsafe { gate.release(4, core::ptr::null_mut()) } && gate.reason() == 1, "released once, by its first reason");
         let mut late = 0u64;
-        assert!(!gate.publish(&mut late) && late == 0, "nothing published after the release");
-        let (timed_out, _) = begin(&queue, 1, exports);
+        // SAFETY: The local output remains live even for a rejected publication.
+        assert!(!unsafe { gate.publish(&mut late) } && late == 0, "nothing published after the release");
+        // A normal release should retire the timer and its fence promptly,
+        // even with a five-second watchdog. Do not require a particular
+        // interleaving between release and the watchdog's first instruction.
+        let weak = Arc::downgrade(&gate);
+        drop(gate);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while weak.strong_count() != 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(weak.strong_count(), 0, "timer retained a released fence");
+        // SAFETY: keep the atomics alive until the timeout is published.
+        let (timed_out, _) = unsafe { begin(&queue, 1, exports) };
         let timed_out = timed_out.unwrap();
         while timed_out.reason() == 0 {
             std::thread::yield_now();

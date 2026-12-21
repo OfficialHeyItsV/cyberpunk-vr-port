@@ -159,24 +159,30 @@ fn validate_writable_target(list: *mut c_void, resource_ptr: *mut c_void, expect
         fail(82);
         return false;
     };
-    let first = read_state(
-        &native,
-        context.context,
-        context.list,
-        READ,
-        core::ptr::null_mut(),
-    );
+    // SAFETY: Take the first state while the recording owns the writable resource.
+    let first = unsafe {
+        read_state(
+            &native,
+            context.context,
+            context.list,
+            READ,
+            core::ptr::null_mut(),
+        )
+    };
     fail(83);
     if !writable_state(first, expected) {
         return false;
     }
-    let second = read_state(
-        &native,
-        context.context,
-        context.list,
-        READ,
-        core::ptr::null_mut(),
-    );
+    // SAFETY: The second sample is still under the same writable identity lease.
+    let second = unsafe {
+        read_state(
+            &native,
+            context.context,
+            context.list,
+            READ,
+            core::ptr::null_mut(),
+        )
+    };
     fail(84);
     if !writable_state(second, expected)
         || !identity(&native)

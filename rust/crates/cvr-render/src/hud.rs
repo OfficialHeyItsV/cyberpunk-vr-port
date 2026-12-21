@@ -92,7 +92,7 @@ pub struct Runtime {
     hud_consumed_tick: *const AtomicU64,
     vision_tick: *const AtomicU64,
     /// mirror_get_resource_desc (SEH-guarded GetDesc).
-    get_desc: extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
+    get_desc: unsafe extern "C" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> bool,
     /// The composite constants: g_hud_cb_scan_tick, g_hud_cb_copy, g_hud_cb_copy_ptr (SyncStereo.cpp), g_hud_cb,
     /// g_hud_cb_from_ring; the upload ring's maps copied out under their lock.
     hud_cb_scan_tick: *mut u64,
@@ -109,7 +109,7 @@ pub struct Runtime {
     hud_mask_dumped_main: *mut bool,
     hud_mask_dumped_vrcam: *mut bool,
     hud_required_mask_rva: *const usize,
-    stereo_log: extern "C" fn(*const c_char),
+    stereo_log: unsafe extern "C" fn(*const c_char),
 }
 // SAFETY: the table holds addresses of statics and plain functions.
 unsafe impl Sync for Runtime {}
@@ -146,7 +146,8 @@ fn rt() -> &'static Runtime {
 }
 fn stereo_log(text: &str) {
     let line = std::ffi::CString::new(text).unwrap_or_default();
-    (rt().stereo_log)(line.as_ptr());
+    // SAFETY: The local CString remains live through the synchronous log callback.
+    unsafe { (rt().stereo_log)(line.as_ptr()) };
 }
 fn base() -> usize {
     // SAFETY: attached.
@@ -154,7 +155,8 @@ fn base() -> usize {
 }
 fn get_desc(res: *mut c_void) -> Option<D3D12_RESOURCE_DESC> {
     let mut d = D3D12_RESOURCE_DESC::default();
-    (!res.is_null() && (rt().get_desc)(res, &mut d)).then_some(d)
+    // SAFETY: The capture holds the resource while the callback writes to the local descriptor.
+    (!res.is_null() && unsafe { (rt().get_desc)(res, &mut d) }).then_some(d)
 }
 unsafe fn add_ref(res: *mut c_void) {
     if let Some(r) = ID3D12Resource::from_raw_borrowed(&res) {

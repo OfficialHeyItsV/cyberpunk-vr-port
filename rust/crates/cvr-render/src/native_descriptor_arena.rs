@@ -392,7 +392,11 @@ fn advance(state: u64, before: u32, after: u32) -> bool {
         && unsafe { cvr_engine::code::guarded_cmpxchg32((state + 0x14) as usize, after, before) } == Some(before)
 }
 /// CopyTables: the source's tables placed in the camera heap (see the module's documentation).
-pub fn copy_tables(list: *mut c_void, bindings: &cvr_gpu::scene_state::Bindings, tables: &[SourceTable], ordinal: u64, cache: &mut Cache) -> Option<Tables> {
+///
+/// # Safety
+/// The list must be recording with the supplied live bindings and descriptor tables on the
+/// same device.
+pub unsafe fn copy_tables(list: *mut c_void, bindings: &cvr_gpu::scene_state::Bindings, tables: &[SourceTable], ordinal: u64, cache: &mut Cache) -> Option<Tables> {
     set_failure(failure::ARGUMENTS);
     if cvr_host::probe::internal() || list.is_null() || tables.is_empty() || tables.len() > 64 || bindings.root == 0 || bindings.heap_count == 0 || bindings.heap_count > 2 {
         return None;
@@ -677,7 +681,10 @@ fn same_tables(tables: &Tables, owner: &Owner) -> bool {
     tables.bindings == owner.bindings
 }
 /// Bind: the owner's tables set on the list.
-pub fn bind(list: *mut c_void, tables: &Tables) -> bool {
+///
+/// # Safety
+/// The command list must be live and recording on the device owning the tables.
+pub unsafe fn bind(list: *mut c_void, tables: &Tables) -> bool {
     let Some(owner) = owner_of(tables.owner.as_ref()) else { return false };
     let o = owner.get();
     let object = owner.unknown();
@@ -711,7 +718,10 @@ pub fn bind(list: *mut c_void, tables: &Tables) -> bool {
     true
 }
 /// ValidateSubmission: the owner, its recording and its rings alive at the queue.
-pub fn validate_submission(tables: &Tables, queue: *mut c_void) -> bool {
+///
+/// # Safety
+/// The submission queue must remain live on the device owning these descriptor tables.
+pub unsafe fn validate_submission(tables: &Tables, queue: *mut c_void) -> bool {
     let Some(owner) = owner_of(tables.owner.as_ref()) else { return false };
     let o = owner.get();
     let raw = o.recording.raw();

@@ -340,15 +340,6 @@ pub(super) fn mesh_shape(path: &str, at: V3) -> Option<Compound> {
     Some(Compound { parts: vec![(part, at.map(|x| x as f32), [0.0, 0.0, 0.0, 1.0])] })
 }
 
-/// The component the entity is moved by: found by its kind, else the engine's own root among its components.
-pub(super) fn root_of(e: &Handle) -> Handle {
-    let r = super::holster::root_of(e);
-    if !r.is_null() {
-        return r;
-    }
-    let root = cvr_rig::vrik::entity_attach::root_component(e.instance);
-    crate::engine_objects::entity_components(e).into_iter().find(|c| root != 0 && c.instance as usize == root).unwrap_or_else(Handle::null)
-}
 
 /// A frame's balls, the wrists a frame ago and now, the hands' slots.
 pub(super) type Balls = (Vec<Sphere>, [Option<[(V3, Q); 2]>; 2], [Option<(V3, Q)>; 2]);

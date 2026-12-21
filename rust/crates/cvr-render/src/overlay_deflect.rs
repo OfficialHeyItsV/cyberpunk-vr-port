@@ -76,7 +76,8 @@ pub fn draw() {
     // the point from one eye: half the eyes' distance along the camera's own x
     let dot_for_eye = |sign: f32| -> Option<[f32; 2]> {
         let mut out = [0.0f32; 2];
-        ew::project(local[0] - half * sign, local[2], -local[1], display[0], display[1], &mut out).then_some(out)
+        // SAFETY: Projection writes the two coordinates of this local point.
+        unsafe { ew::project(local[0] - half * sign, local[2], -local[1], display[0], display[1], &mut out) }.then_some(out)
     };
     let s_main = main_sign(engine_stereo, main_is_right, eye_sign);
     let Some(sc) = dot_for_eye(s_main) else { return };
@@ -90,7 +91,8 @@ pub fn draw() {
     let main_eye = usize::from(main_is_right);
     let [mut x2, mut y2] = ndc(sc_second, display);
     let mut windows = [EyeWindow::default(); 2];
-    if ew::asym_windows(&mut windows) {
+    // SAFETY: The local array holds both eye windows.
+    if unsafe { ew::asym_windows(&mut windows) } {
         x2 = map_ndc_x(x2, &windows[main_eye], &windows[1 - main_eye]);
         y2 = map_ndc_y(y2, &windows[main_eye], &windows[1 - main_eye]);
     }
