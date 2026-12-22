@@ -1,6 +1,6 @@
-# Install CyberpunkVR Port - V's Tweaks · r177
+# Install CyberpunkVR Port - V's Tweaks · r178
 
-See [changes since r176](RELEASE-177.md) and [the previous release](RELEASE-176.md). Install the complete overlay to get the matching plugin, lock marker and audio files.
+See [changes since r177](RELEASE-178.md) and [the previous release](RELEASE-177.md). Install the complete overlay to get the matching plugin, lock marker and audio files.
 
 This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires [Cyberpunk VR Port 0.2.8.5](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5). Keep the matching loader. Game 2.51 and newer port binaries use a different build.
 
@@ -9,7 +9,7 @@ This is an unofficial fan-made patch for Cyberpunk 2077 PC **2.50**. It requires
 1. Back up your active profile. Confirm the game starts in VR with the 0.2.8.5 port and an active OpenXR runtime.
 2. Use 2.50-compatible versions of RED4ext, redscript, Cyber Engine Tweaks, Codeware, ArchiveXL and TweakXL. Follow each mod’s own prerequisites.
 3. Close the game. Use a clean overlay so the previous drink archive cannot remain active after an upgrade.
-4. Download **[CyberpunkVR-Port-Vs-Tweaks-2.50-r177-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r177/CyberpunkVR-Port-Vs-Tweaks-2.50-r177-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
+4. Download **[CyberpunkVR-Port-Vs-Tweaks-2.50-r178-MO2.zip](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r178/CyberpunkVR-Port-Vs-Tweaks-2.50-r178-MO2.zip)** from the release assets. GitHub’s automatic source archives are for developers.
 5. In MO2, choose **Install a new mod from an archive**, choose the ZIP, and enable it at higher priority than the base port. If upgrading, use a fresh mod entry and disable the prior Beta Patch and overlapping standalone Eating and Drinking scripts. Keep one active copy of each VRConsume script. The bundled plugin and `VRWorldConsume.reds` must come from the same installation.
 6. Launch through your manager. Check a can, a bottle and a lidded coffee. Open one, take a sip, set it down and recover it. The remaining drink should stay with that object. Pull another unused item and release grip over either shoulder to stow it. Open the scanner and hold right trigger while looking away to check target lock.
 
@@ -83,22 +83,22 @@ Download the [upstream 0.3.1.5 release ZIP](https://github.com/dariulone/cyberpu
 Use Windows x64, Git, Python 3.11 or later and WolvenKit CLI. The packaging pipeline uses the included native plugin. Supply a new output directory and replace the example paths below.
 
 ```powershell
-git clone --branch cp2077-2.50-r177 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
+git clone --branch cp2077-2.50-r178 https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 -B edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r177-public"
+py -3 -B edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --out "D:\Builds\r178-public"
 ```
 
 Use `--mods "D:\MO2\mods"` to verify the original port’s files. That check looks for the folder `CyberpunkVRPort-0.2.8.5`. The packaged assets include the mod’s own models, game-derived resources for this patch, the scripts and the native plugin. Install the game and the 0.2.8.5 loader separately.
 
 ## Rebuild the native plugin
 
-For a native build use the pinned submodules, Windows x64 MSVC tooling, CMake, Rust and the [project build instructions](../CONTRIBUTING.md). The workspace pins Rust 1.93.0. The production DLL was built with Rust 1.100.0. The component tests also build with the pinned toolchain. The build uses Python 3.11 or newer for source path remapping and post-link checks. Keep debugging symbols outside the distributable folder. See the [native build notes](BACKPORT-030.md).
+For a native build use the pinned submodules, Windows x64 MSVC tooling, CMake, Rust and the [project build instructions](../CONTRIBUTING.md). The r178 DLL and component tests use the workspace toolchain, Rust 1.93.0. The build uses Python 3.11 or newer for source path remapping and post-link checks. Keep debugging symbols outside the distributable folder. See the [native build notes](BACKPORT-030.md).
 
 ```powershell
 git submodule update --init --recursive
-rustup toolchain install 1.100.0 --profile minimal
+rustup toolchain install 1.93.0 --profile minimal
 Set-Location rust
-$env:RUSTUP_TOOLCHAIN = "1.100.0"
+$env:RUSTUP_TOOLCHAIN = "1.93.0"
 cargo xtask build --config Release
 Set-Location ..
 ```

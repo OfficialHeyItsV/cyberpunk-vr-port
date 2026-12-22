@@ -295,3 +295,7 @@ See the [release notes, downloads and known limitations](RELEASE-166.md).
 ## Changes in r177
 
 - [Wrist link](RELEASE-177.md#wrist-link) uses the socket position and orientation on supported access points. The two side-mounted antenna ports and the underside of the large router now seat the plug along the visible connector. Unknown models keep the existing slot placement logic.
+
+## Changes in r178
+
+- [Mantis wallrunning](RELEASE-178.md#wallrunning) keeps the running hand in control through lighter grip pressure, contact with the other blade and outward wall bends. Look toward your landing to steer a wall jump.

@@ -1,6 +1,6 @@
 # CyberpunkVR Port - V's Tweaks
 
-**[Download r177 for MO2](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r177/CyberpunkVR-Port-Vs-Tweaks-2.50-r177-MO2.zip)** · [Install](edition/INSTALL.md) · [Controls](edition/README.md#controls) · [Release notes](edition/RELEASE-177.md) · [Release and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r177)
+**[Download r178 for MO2](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r178/CyberpunkVR-Port-Vs-Tweaks-2.50-r178-MO2.zip)** · [Install](edition/INSTALL.md) · [Controls](edition/README.md#controls) · [Release notes](edition/RELEASE-178.md) · [Release and checksum](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/tag/cp2077-2.50-r178)
 
 This community fork runs on **Cyberpunk 2077 PC 2.50** with the [original VR port 0.2.8.5](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) and an OpenXR headset. Install the base port first, then give this patch higher priority in MO2. Keep just one version enabled and back up your saves.
 
@@ -70,5 +70,5 @@ This branch keeps the **2.50** game interface and **0.2.8.5** loader. It incorpo
 ### Build and verify
 
 - [Build the native plugin](edition/INSTALL.md#rebuild-the-native-plugin) or [rebuild the public ZIP](edition/INSTALL.md#build-the-public-zip-from-source). The [packager](edition/package.py) checks distributed files against the [runtime manifest](edition/runtime.json).
-- Run the [development checks](edition/README.md#development-and-checks). The [wrist regression test](tools/hand_tests/wrist_link.lua) runs from the repository root with Lua. [r177 validation](edition/RELEASE-177.md#validation) separates simulated game tests from physical headset checks.
+- Run the [development checks](edition/README.md#development-and-checks). The [wrist regression test](tools/hand_tests/wrist_link.lua) runs from the repository root with Lua. [r178 validation](edition/RELEASE-178.md#validation) separates simulated game tests from physical headset checks.
 - See the [source layout](CONTRIBUTING.md), [change history](edition/HISTORY.md), [edition credits](edition/CREDITS.md) and [original port guide and credits](UPSTREAM-README.md). Use the installation instructions at the top of this page for this fork.

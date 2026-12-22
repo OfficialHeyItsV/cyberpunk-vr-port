@@ -1,10 +1,10 @@
 # CyberpunkVR Port - V's Tweaks · PC 2.50
 
-**[r177 wrist link](RELEASE-177.md)** · **[r176 physical shards](RELEASE-176.md)** · **[r175 katana executions](RELEASE-175.md)** · **[r174 blade contacts, hand motion and stability](RELEASE-174.md)** · **[r173 tracking, blade contacts and session safety](RELEASE-173.md)** · **[r172 reflections, knife executions and impact sounds](RELEASE-172.md)** · **[r171 tracking and session reliability](RELEASE-171.md)** · **[r170 gesture finishers, wall movement and lunge landings](RELEASE-170.md)** · **[r169 gesture finishers, wall jumps and katana heat](RELEASE-169.md)** · **[r167 Hybrid mode, wall jumps and finishers](RELEASE-167.md)** · **[r166 traversal, combat and rendering](RELEASE-166.md)** · **[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
+**[r178 wallrunning](RELEASE-178.md)** · **[r177 wrist link](RELEASE-177.md)** · **[r176 physical shards](RELEASE-176.md)** · **[r175 katana executions](RELEASE-175.md)** · **[r174 blade contacts, hand motion and stability](RELEASE-174.md)** · **[r173 tracking, blade contacts and session safety](RELEASE-173.md)** · **[r172 reflections, knife executions and impact sounds](RELEASE-172.md)** · **[r171 tracking and session reliability](RELEASE-171.md)** · **[r170 gesture finishers, wall movement and lunge landings](RELEASE-170.md)** · **[r169 gesture finishers, wall jumps and katana heat](RELEASE-169.md)** · **[r167 Hybrid mode, wall jumps and finishers](RELEASE-167.md)** · **[r166 traversal, combat and rendering](RELEASE-166.md)** · **[r160 leap lock and ceiling traversal](RELEASE-160.md)** · [r159 Mantis Blade traversal](RELEASE-159.md) · [r158 controls, optics and validation](RELEASE-158.md) · [r157 scanner and eye tracking](SCANNER-157.md) · [r156 camera and vehicle quickhacking](SCANNER-156.md) · [r155 scanner and quickhacking](SCANNER-155.md) · [r154 hammers and hand combat](CONTACT-154.md) · [r153 katana and cyberware tests](CONTACT-153.md) · [r152 katana fixes](CONTACT-152.md) · [r151 fixes](CONTACT-151.md) · [r150 controls](INJECTOR-150.md) · [Pulling and stowing items](PICKUP-149.md)
 
-**[Download the r177 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r177/CyberpunkVR-Port-Vs-Tweaks-2.50-r177-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-176.md)
+**[Download the r178 MO2 ZIP](https://github.com/OfficialHeyItsV/cyberpunk-vr-port/releases/download/cp2077-2.50-r178/CyberpunkVR-Port-Vs-Tweaks-2.50-r178-MO2.zip)** · [Installation](INSTALL.md) · [Previous release](RELEASE-177.md)
 
-**[r177](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
+**[r178](INSTALL.md)** runs on the [0.2.8.5 release](https://github.com/dariulone/cyberpunk-vr-port/releases/tag/0.2.8.5) of the VR port. Use the `cyberpunk-2.50` branch. This branch starts at [50d005d9](https://github.com/dariulone/cyberpunk-vr-port/commit/50d005d9b7ebc5b84e8a1c8892eef413eafcf67f). The game reports version 2.5. Never apply the 2.51 offsets or replace the loader with 0.2.9.
 
 [Controls](#controls) · [Items](CATALOG.md) · [Feature register](FEATURES.md) · [History](HISTORY.md) · [Backports](#backports) · [Add-ons](#optional-integrations) · [Attribution](CREDITS.md)
 
@@ -19,10 +19,10 @@ Install the upstream port for game 2.50 and verify it works first. Install [Pyth
 ```powershell
 git clone --branch cyberpunk-2.50 --single-branch https://github.com/OfficialHeyItsV/cyberpunk-vr-port.git
 Set-Location cyberpunk-vr-port
-py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r177"
+py -3 edition/package.py --upstream "D:\Downloads\VR-Port-0.3.1.5.zip" --wk "D:\Tools\WolvenKit.CLI.exe" --game "D:\Games\Cyberpunk 2077" --mods "D:\MO2\mods" --out "D:\VR-pack-r178"
 ```
 
-4. Install **CyberpunkVR-Port-Vs-Tweaks-2.50-r177-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
+4. Install **CyberpunkVR-Port-Vs-Tweaks-2.50-r178-MO2.zip** at higher priority than the base port. Use a fresh entry and disable older overlays. Keep one active copy of the scripts under `r6/scripts/VRConsume`. Install all the archives and their configuration files together.
 5. Start the game through MO2 with an active OpenXR runtime. For rollback disable the overlay and optional patches and restore the prior load order.
 
 The packager reads the game and mod folders. It writes new ZIPs without installing them. It verifies stock hashes when `--mods` is supplied, packs [1,030 item resources](resources.json) including 508 meshes, 359 material instances and 163 textures, and extracts 236 distinct audio sources into 241 checked sound files. It includes the six existing supplemental archives, three liquid archives, the six processed VRConsume recordings, 260 shader overrides, the Flash lock archive and companion WAV, the execution cue, the r176 DLL, input XML, CET and redscript files. The stock check verifies the original [0.2.8.5 files](stock.json) before building. The overlay supplies the compact sight archive, Blade Protocol model, scanner bindings and neural rendering bridge. [runtime.json](runtime.json) pins the distributed files. WolvenKit may generate different archive hashes on separate runs. Compare the extracted resource hashes.
@@ -81,7 +81,7 @@ Approach the top, seal or portion with your free hand. One strong pulse marks en
 | Flash and Thunderclap | Face a visible enemy, including an unaware combatant, within the 2–40 m targeting window. With the perk and a katana or Mantis Blades, hold the weapon trigger for the orange lock, charge sound and pulse. Release to jump, then swing. Turn away to cancel. |
 | Climb and mantle | Touch the wall with an extended Mantis Blade, hold grip and pull down. Push or pull to change distance. Pull up toward a clear ledge or launch into reach to mantle. |
 | Hybrid blade | Disabled in r170. Equip Mantis Blades directly to use them. |
-| [Wall run](RELEASE-167.md#wall-running) | Plant one blade while airborne and hold grip and trigger on that hand. Look along the wall, pull sideways opposite your direction of travel or carry speed in from a parallel jump. |
+| [Wall run](RELEASE-178.md#wallrunning) | While airborne alongside a wall, hold grip and trigger together on the wall-side hand. Look along the wall or pull sideways opposite your direction of travel. From a hanging grip, add trigger to run. Release trigger and keep gripping to climb. |
 | [Katana execution](RELEASE-175.md#executions) | With Bladerunner rank 3, hold the weapon trigger (right by default) while you slash or stab a marked enemy. The opening hit counts as strike one. You can release the trigger after contact. |
 | [Mantis Blade execution](RELEASE-175.md#executions) | With Bladerunner rank 3 and Mantis Blades drawn, face a marked enemy within 3 meters. Release both grips and triggers, then thrust both hands forward together. No contact is required. The first hit comes after the gesture. |
 | [Knife execution](RELEASE-175.md#executions) | With Act of Mercy unlocked, hold the weapon trigger and stab a marked enemy. The first stab counts. Pull back between stabs. Throws keep their instant finisher. |
@@ -163,7 +163,7 @@ r108 ported selected fixes from [0.2.9](https://github.com/dariulone/cyberpunk-v
 
 ## Optional integrations
 
-These integrations are separate from the r177 installer. [Build the Aftermath 1.0.1 override](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md)
+These integrations are separate from the r178 installer. [Build the Aftermath 1.0.1 override](optional/Aftermath%20-%20VR%20Melee%20Patch/README.md)
 
 Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.json](addons.json). Repeat the option for multiple entries. Use `--addon all` only with all matching inputs. Install each resulting ZIP separately above its prerequisite. The five integrations with file patches require Git and the exact original versions in the MO2 mods directory. When an input differs the tool stops before creating an incompatible overlay.
 
@@ -191,7 +191,7 @@ Pass `--addon "Computer Anywhere - VR Patch"` or another exact key from [addons.
 
 ## Development and checks
 
-The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. This release used Rust 1.100.0 with the 2.50 branch dependencies. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
+The [Rust handler](../rust/crates/cvr-ffi/src/mechanics/consume.rs), [model lookup](../rust/crates/cvr-ffi/src/mechanics/consume_data.rs), [host geometry](../rust/crates/cvr-host/src/consume.rs) and [script bridge](core/r6/scripts/VRConsume/VRConsume.reds) work together. The base release supplies the remaining SDK and engine components. Follow the upstream [build instructions](../CONTRIBUTING.md) with the 0.2.8.5 submodules and Windows x64 toolchain if rebuilding the plugin. This release used Rust 1.93.0 with the 2.50 branch dependencies. Build the Release target `cyberpunkvrport_stereo`, then pass the result via `--dll`. Keep the checked-in runtime intact while validating a local build.
 
 ```powershell
 py -3 -B edition/tests/beverages.py
