@@ -232,7 +232,7 @@ The first 176 entries come from the r123 native build checklist. Later entries i
 
 - The weapon trigger locks Flash and Thunderclap onto a visible enemy with a gold chest marker and a single pulse. The leap preserves the selected target through release.
 - The direction of a trigger-held flick controls whether each Mantis Blade opens or folds. The two hinges animate in sequence without scaling the skinned joints.
-- A sideways pull or a running catch starts a wall run. Slide detection requires sustained movement. Overhead grips support wall-to-ceiling transfers and hand-over-hand travel.
+- Grip alone plants a blade. Add trigger on the same hand while off the ground to run. Entry momentum, a sideways pull or your gaze chooses the direction. Jump steers with your head, banking an inward aim away from the wall. Slide detection requires sustained movement. Overhead grips support wall-to-ceiling transfers and hand-over-hand travel.
 - The VR port initializes attachment reticles independently of trigger pressure and keeps strict body alignment during interruptions in locomotion tracking.
 
 See the [controls, technical changes and verification](RELEASE-160.md).

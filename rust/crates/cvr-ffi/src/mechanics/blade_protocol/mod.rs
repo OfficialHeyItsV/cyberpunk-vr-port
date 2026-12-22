@@ -1044,6 +1044,8 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     let weapon_eid = if weapon.is_null() { 0 } else { crate::mechanics::frame_entity_id(&weapon).unwrap_or(0) };
     let weapon_in_left = crate::mechanics::weapon_in_left_hand();
     let mut triggers = [shared(154), shared(160)];
+    // The shared action bits drop at half pressure. Traversal needs the
+    // controller's analog release threshold, respecting ladder and wire ownership.
     let mut grips = [shared(155), shared(49)];
     let shared_162 = shared(162);
     // Medical trigger and grip releases should never also arm a flick or a wall hold.
@@ -1051,6 +1053,9 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     for side in 0..2 {
         if busy[side] { triggers[side]=0.0; grips[side]=0.0; }
     }
+    let wall_grips = [0, 1].map(|s| if busy[s] { 0. } else {
+        cvr_rig::vrik::xinput::grip_analog(s).unwrap_or(grips[s])
+    });
     let snap = read_hand_world_snapshot();
     // gamePSMLocomotionStates: Jump=4, DoubleJump=5, HoverJump=6, ChargeJump=7, Fall=8 (published by vrik::tick).
     let airborne = matches!(crate::mechanics::vrik::locomotion_snapshot().0, 4..=8);
@@ -1071,7 +1076,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
             || !CFG.climb_enabled.load(Ordering::Relaxed)
             || !st
                 .traversal
-                .resume_hold(&snap, grips, [st.deploy.is_open(0), st.deploy.is_open(1)], now)
+                .resume_hold(&snap, wall_grips, triggers, [st.deploy.is_open(0), st.deploy.is_open(1)], dt, now)
         {
             st.traversal.interrupt();
         }
@@ -1310,8 +1315,8 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     // state for several frames. Continue consulting actual ground contact
     // until the wall jump deadline, without keeping the hand poses active.
     let airborne = airborne
-        || ((grips.iter().any(|g| *g >= 0.55) || traversal::is_active() || traversal::jump_window_active())
-            && blades.iter().any(Option::is_some)
+        || ((traversal::is_active() || traversal::jump_window_active()
+            || (wall_grips.iter().any(|g| *g >= 0.55) && blades.iter().any(Option::is_some)))
             && super::boards::psm_board(&player).is_ok_and(|bb| {
                 !bb.is_null()
                     && super::boards::cached_field("PlayerStateMachine", "IsOnGround")
@@ -1321,7 +1326,7 @@ pub(in crate::mechanics) fn tick(dt: f32) {
     let deployed = std::array::from_fn(|side| is_mantis && !busy[side] && st.deploy.is_open(side));
     let slide_heat = st
         .traversal
-        .tick(&CFG, &player, &snap, &blades, &contacts, grips, triggers, deployed, airborne, dt, now);
+        .tick(&CFG, &player, &snap, &blades, &contacts, wall_grips, triggers, deployed, airborne, dt, now);
     st.traversal.update_feet(&snap);
     let ns_trav = t3.elapsed().as_nanos().min(u32::MAX as u128) as u32;
 

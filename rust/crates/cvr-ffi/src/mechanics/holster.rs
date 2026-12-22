@@ -2436,7 +2436,10 @@ fn grip_owned_elsewhere(pl: &Handle, left: bool) -> bool {
         return true;
     }
     let side = usize::from(!left);
-    if BELT_REACH[side].load(Ordering::Relaxed)
+    // Blade traversal runs before holsters. Never draw over the planted
+    // hand, even when a tucked elbow passes through the shoulder holster.
+    if super::blade_protocol::traversal::climbing(side)
+        || BELT_REACH[side].load(Ordering::Relaxed)
         || super::reload::mag_held_by(side)
         || super::vr_healing::holding_hand(side)
     {
@@ -3286,7 +3289,8 @@ fn simple_update(s: &mut Simple, dt: f64) {
     if !edge || s.cooldown > 0.0 {
         return;
     }
-    if BELT_REACH[usize::from(!left)].load(Ordering::Relaxed) {
+    let side = usize::from(!left);
+    if super::blade_protocol::traversal::climbing(side) || BELT_REACH[side].load(Ordering::Relaxed) {
         return;
     }
     let w = active_weapon(&pl);

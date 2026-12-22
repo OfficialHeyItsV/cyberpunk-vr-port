@@ -360,6 +360,9 @@ pub struct HandWorldSnapshot {
     pub tracking_yaw: f32,
     pub head_world: [f32; 3],
     pub head_fwd: [f32; 3],
+    /// Current tracking sample for gestures that steer on the button edge.
+    /// The published view may still belong to a previous rendered pose.
+    pub tracked_head_fwd: [f32; 3],
     pub head_right: [f32; 3],
     pub hand_valid: [bool; 2],
     pub hand_track_pos: [[f32; 3]; 2],
@@ -443,16 +446,22 @@ pub fn read_hand_world_snapshot() -> HandWorldSnapshot {
     out.body_origin = body_pos;
     out.tracking_yaw = yaw;
     let head_q = head.ori;
+    let tracked = dir_to_world(rotate(&head_q, &[0.0, 0.0, -1.0]));
     if view_ok {
         out.head_world = [vw[0], vw[1], vw[2]];
         out.head_fwd = rotate(&vr, &[0.0, 1.0, 0.0]);
         out.head_right = rotate(&vr, &[1.0, 0.0, 0.0]);
     } else {
         out.head_world = to_world_eye(head.pos);
-        out.head_fwd = dir_to_world(rotate(&head_q, &[0.0, 0.0, -1.0]));
+        out.head_fwd = tracked;
         out.head_right = dir_to_world(rotate(&head_q, &[1.0, 0.0, 0.0]));
     }
 
+    out.tracked_head_fwd = if head.valid && valid_quat(&head_q) && finite3(&tracked) {
+        tracked
+    } else {
+        out.head_fwd
+    };
     for side in 0..2 {
         if !hands[side].valid {
             continue;

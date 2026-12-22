@@ -24,7 +24,7 @@ This community fork runs on **Cyberpunk 2077 PC 2.50** with the [original VR por
 ### Climb and leap with Mantis Blades
 
 - Equip Mantis Blades. Hold the trigger and flick that hand outward to extend a blade, inward to fold it. Plant a blade and hold grip to climb. Pull with both arms and let go for a stronger launch.
-- Move across ceilings, pull over ledges or slide down a wall. To wallrun, plant a blade while airborne, hold grip and trigger, then look along the wall. Look where you want to go and press Jump to kick off. Release Jump and press again for an air jump.
+- Move across ceilings, pull over ledges or slide down a wall. To wallrun, jump alongside a wall and hold grip and trigger together on the wall-side hand with a Mantis Blade out. You can also add trigger while hanging. Look where you want to go and press Jump to kick off. Release Jump and press again for an air jump.
 - With **Flash and Thunderclap** unlocked, face a visible enemy with a katana or Mantis Blades drawn. Hold the weapon trigger for the orange lock, sound and pulse. Release to leap, then swing.
 
 ### Finish a marked enemy
